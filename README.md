@@ -13,5 +13,8 @@ A transition picks one of the shapes the renderer knows (`plane`, `cube`, `fold`
 and animates it with a camera move. A look is a grade. JSON cannot introduce new geometry — that
 would mean running arbitrary code from a file.
 
+**Making one?** Read [AGENTS.md](AGENTS.md) — it is the complete specification, written for a
+language model, including every validation message the app can produce.
+
 See any file under `app/src/main/assets/effects/` for the shape, and
 `app/src/test/java/com/editpro/effects/EffectParserTest.kt` for every rule that is enforced.
