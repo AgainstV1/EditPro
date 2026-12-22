@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -32,7 +31,7 @@ class MainActivity : ComponentActivity() {
             ) {
                 Text("Effects", color = Color(0xFFEDEDED), fontSize = 15.sp)
                 LazyColumn {
-                    items(remember { loaded.effects }) { effect ->
+                    items(loaded.effects) { effect ->
                         Text(
                             "${effect.name}   ${effect.kind.name.lowercase()}",
                             color = Color(0xFF9A9A9A),

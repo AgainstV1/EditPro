@@ -21,7 +21,8 @@ object EffectLibrary {
             if (!name.endsWith(".json")) continue
             val text = runCatching {
                 context.assets.open("$dir/$name").bufferedReader().use { it.readText() }
-            }.getOrElse {
+            }.getOrNull()
+            if (text == null) {
                 errors += "$name: could not be read"
                 continue
             }
