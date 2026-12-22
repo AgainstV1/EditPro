@@ -1,0 +1,8 @@
+{
+  "format": "editpro-effect",
+  "version": 1,
+  "id": "warm-film",
+  "name": "Warm Film",
+  "kind": "look",
+  "grade": { "brightness": 102, "contrast": 112, "saturation": 92, "temperature": 12, "vignette": 18 }
+}

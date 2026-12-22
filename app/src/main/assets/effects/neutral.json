@@ -1,0 +1,8 @@
+{
+  "format": "editpro-effect",
+  "version": 1,
+  "id": "neutral",
+  "name": "Neutral",
+  "kind": "look",
+  "grade": { "brightness": 100, "contrast": 100, "saturation": 100, "temperature": 0, "vignette": 0 }
+}

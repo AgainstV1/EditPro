@@ -1,0 +1,19 @@
+{
+  "format": "editpro-effect",
+  "version": 1,
+  "id": "cube-spin",
+  "name": "Cube Spin",
+  "kind": "transition",
+  "durationSec": 0.8,
+  "easing": "easeInOut",
+  "primitive": "cube",
+  "layers": [
+    { "source": "outgoing", "face": "front" },
+    { "source": "incoming", "face": "back" }
+  ],
+  "camera": {
+    "start": { "distance": 3.0, "yawDeg": 0, "pitchDeg": 0 },
+    "end":   { "distance": 3.0, "yawDeg": 90, "pitchDeg": 0 }
+  },
+  "params": { "segments": 1 }
+}
