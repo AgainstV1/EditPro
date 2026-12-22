@@ -1,0 +1,429 @@
+package com.editpro.viewmodel
+
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.editpro.media.GalleryPublisher
+import com.editpro.media.MediaEngine
+import com.editpro.media.NativeVideoExporter
+import com.editpro.model.ExportSettings
+import com.editpro.model.MediaAsset
+import com.editpro.model.ProjectSerializer
+import com.editpro.model.ResolvedClip
+import com.editpro.model.TimelineClip
+import com.editpro.model.TimelineEngine
+import com.editpro.model.TimelineMarker
+import com.editpro.model.TimelineTrack
+import com.editpro.model.TrackState
+import com.editpro.model.generateUid
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+data class EditorUiState(
+    val projectName: String = "Untitled",
+    val assets: List<MediaAsset> = emptyList(),
+    val clips: List<TimelineClip> = emptyList(),
+    val trackStates: Map<TimelineTrack, TrackState> = TimelineTrack.entries.associateWith { TrackState() },
+    val markers: List<TimelineMarker> = emptyList(),
+    val playheadSec: Double = 0.0,
+    val isPlaying: Boolean = false,
+    val durationSec: Double = 0.0,
+    val selectedClipId: String? = null,
+    val isExporting: Boolean = false,
+    val exportProgress: Int = 0,
+    val exportStatus: String = "",
+    val toast: String? = null,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val exportSettings: ExportSettings = ExportSettings()
+) {
+    val assetsById: Map<String, MediaAsset> get() = assets.associateBy { it.id }
+    val resolvedClips: List<ResolvedClip> get() = TimelineEngine.starts(clips, assetsById)
+    val selectedClip: TimelineClip? get() = clips.find { it.id == selectedClipId }
+    val playheadResolved: List<ResolvedClip>
+        get() = resolvedClips.filter { playheadSec >= it.start && playheadSec <= it.end }
+}
+
+class EditorViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val _ui = MutableStateFlow(EditorUiState())
+    val ui: StateFlow<EditorUiState> = _ui.asStateFlow()
+
+    private val undoStack = ArrayDeque<EditorUiState>()
+    private val redoStack = ArrayDeque<EditorUiState>()
+    private var playJob: Job? = null
+    private var toastJob: Job? = null
+
+    private var playAnchorSec = 0.0
+    private var playAnchorNanos = 0L
+
+    // ---------------------------------------------------------------- history
+
+    fun snap() {
+        undoStack.addLast(_ui.value.copy(toast = null, isExporting = false, exportProgress = 0))
+        while (undoStack.size > 40) undoStack.removeFirst()
+        redoStack.clear()
+        _ui.value = _ui.value.copy(canUndo = true, canRedo = false)
+    }
+
+    fun undo() {
+        val previous = undoStack.removeLastOrNull() ?: return
+        redoStack.addLast(_ui.value.copy(toast = null))
+        _ui.value = previous.copy(canUndo = undoStack.isNotEmpty(), canRedo = redoStack.isNotEmpty())
+        recalc()
+    }
+
+    fun redo() {
+        val next = redoStack.removeLastOrNull() ?: return
+        undoStack.addLast(_ui.value.copy(toast = null))
+        _ui.value = next.copy(canUndo = undoStack.isNotEmpty(), canRedo = redoStack.isNotEmpty())
+        recalc()
+    }
+
+    private fun recalc() {
+        val s = _ui.value
+        val dur = TimelineEngine.calcProjectDuration(s.clips, s.assetsById)
+        _ui.value = s.copy(durationSec = dur, playheadSec = min(s.playheadSec, max(0.0, dur)))
+    }
+
+    private fun toast(message: String) {
+        toastJob?.cancel()
+        _ui.value = _ui.value.copy(toast = message)
+        toastJob = viewModelScope.launch {
+            delay(2200)
+            if (_ui.value.toast == message) _ui.value = _ui.value.copy(toast = null)
+        }
+    }
+
+    // ------------------------------------------------------------------ media
+
+    fun importMedia(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            var added = 0
+            for (uri in uris) {
+                val asset = withContext(Dispatchers.IO) {
+                    MediaEngine.importMediaUri(getApplication(), uri)
+                }
+                if (asset != null) {
+                    _ui.value = _ui.value.copy(assets = _ui.value.assets + asset)
+                    added++
+                }
+            }
+            toast(if (added == 1) "1 clip imported" else "$added clips imported")
+        }
+    }
+
+    fun addToTimeline(asset: MediaAsset) {
+        snap()
+        val track = if (asset.kind.id == "audio") TimelineTrack.AUDIO else TimelineTrack.VIDEO
+        val end = _ui.value.resolvedClips.filter { it.clip.track == track }.maxOfOrNull { it.end } ?: 0.0
+        val clip = TimelineClip(
+            id = generateUid(),
+            assetId = asset.id,
+            track = track,
+            startAt = end,
+            trimIn = 0.0,
+            trimOut = asset.durationSec,
+            label = asset.name
+        )
+        _ui.value = _ui.value.copy(clips = _ui.value.clips + clip, selectedClipId = clip.id)
+        recalc()
+    }
+
+    fun addText() {
+        snap()
+        val start = _ui.value.playheadSec
+        val clip = TimelineClip(
+            id = generateUid(),
+            track = TimelineTrack.TEXT,
+            startAt = start,
+            trimIn = 0.0,
+            trimOut = 3.0,
+            text = "Text",
+            label = "Text"
+        )
+        _ui.value = _ui.value.copy(clips = _ui.value.clips + clip, selectedClipId = clip.id)
+        recalc()
+    }
+
+    // -------------------------------------------------------------- selection
+
+    fun select(id: String?) {
+        _ui.value = _ui.value.copy(selectedClipId = id)
+    }
+
+    fun updateSelected(mutate: (TimelineClip) -> TimelineClip) {
+        val id = _ui.value.selectedClipId ?: return
+        _ui.value = _ui.value.copy(
+            clips = _ui.value.clips.map { if (it.id == id) mutate(it) else it }
+        )
+        recalc()
+    }
+
+    fun moveClip(id: String, track: TimelineTrack, startAt: Double) {
+        _ui.value = _ui.value.copy(
+            clips = _ui.value.clips.map {
+                if (it.id == id) it.copy(track = track, startAt = max(0.0, startAt)) else it
+            }
+        )
+        recalc()
+    }
+
+    fun trimClip(id: String, newStart: Double, newEnd: Double) {
+        _ui.value = _ui.value.copy(
+            clips = _ui.value.clips.map { c ->
+                if (c.id != id) return@map c
+                val deltaStart = newStart - c.startAt
+                val newTrimIn = (c.trimIn + deltaStart * c.speed).coerceAtLeast(0.0)
+                val span = max(0.1, (newEnd - newStart) * c.speed)
+                c.copy(startAt = max(0.0, newStart), trimIn = newTrimIn, trimOut = newTrimIn + span)
+            }
+        )
+        recalc()
+    }
+
+    // ---------------------------------------------------------------- editing
+
+    fun splitAtPlayhead() {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        val resolved = s.resolvedClips.find { it.clip.id == clip.id } ?: return
+        val t = s.playheadSec
+        if (t <= resolved.start + 0.05 || t >= resolved.end - 0.05) {
+            toast("Playhead is outside the clip")
+            return
+        }
+        snap()
+        val localSec = (t - resolved.start) * clip.speed
+        val cut = clip.trimIn + localSec
+        val left = clip.copy(id = generateUid(), trimOut = cut)
+        val right = clip.copy(id = generateUid(), startAt = t, trimIn = cut)
+        _ui.value = _ui.value.copy(
+            clips = _ui.value.clips.flatMap { if (it.id == clip.id) listOf(left, right) else listOf(it) },
+            selectedClipId = right.id
+        )
+        recalc()
+        toast("Split")
+    }
+
+    fun deleteSelected() {
+        val id = _ui.value.selectedClipId ?: return
+        snap()
+        _ui.value = _ui.value.copy(
+            clips = _ui.value.clips.filterNot { it.id == id },
+            selectedClipId = null
+        )
+        recalc()
+    }
+
+    fun duplicateSelected() {
+        val clip = _ui.value.selectedClip ?: return
+        snap()
+        val resolved = _ui.value.resolvedClips.find { it.clip.id == clip.id }
+        val copy = clip.copy(id = generateUid(), startAt = resolved?.end ?: clip.startAt)
+        _ui.value = _ui.value.copy(clips = _ui.value.clips + copy, selectedClipId = copy.id)
+        recalc()
+    }
+
+    fun rippleDeleteSelected() {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        val resolved = s.resolvedClips.find { it.clip.id == clip.id } ?: return
+        val gap = resolved.duration
+        snap()
+        _ui.value = _ui.value.copy(
+            clips = s.clips.filterNot { it.id == clip.id }.map { c ->
+                if (c.track == clip.track && c.startAt >= resolved.end) c.copy(startAt = c.startAt - gap) else c
+            },
+            selectedClipId = null
+        )
+        recalc()
+        toast("Ripple delete")
+    }
+
+    // -------------------------------------------------------------- transport
+
+    fun seek(seconds: Double) {
+        val clamped = seconds.coerceIn(0.0, max(0.0, _ui.value.durationSec))
+        _ui.value = _ui.value.copy(playheadSec = clamped)
+        if (_ui.value.isPlaying) {
+            playAnchorSec = clamped
+            playAnchorNanos = System.nanoTime()
+        }
+    }
+
+    fun togglePlay() {
+        val s = _ui.value
+        if (s.isPlaying) { pause(); return }
+        if (s.durationSec <= 0.0) { toast("Add a clip first"); return }
+        if (s.playheadSec >= s.durationSec - 0.02) _ui.value = _ui.value.copy(playheadSec = 0.0)
+        playAnchorSec = _ui.value.playheadSec
+        playAnchorNanos = System.nanoTime()
+        _ui.value = _ui.value.copy(isPlaying = true)
+        playJob?.cancel()
+        playJob = viewModelScope.launch {
+            var lastWritten = playAnchorSec
+            while (isActive && _ui.value.isPlaying) {
+                delay(16)
+                val cur = _ui.value
+                if (abs(cur.playheadSec - lastWritten) > 0.05) {
+                    playAnchorSec = cur.playheadSec
+                    playAnchorNanos = System.nanoTime()
+                }
+                val elapsed = (System.nanoTime() - playAnchorNanos) / 1_000_000_000.0
+                val next = playAnchorSec + elapsed
+                if (next >= cur.durationSec) {
+                    _ui.value = cur.copy(playheadSec = cur.durationSec, isPlaying = false)
+                    break
+                }
+                _ui.value = cur.copy(playheadSec = next)
+                lastWritten = next
+            }
+        }
+    }
+
+    private fun pause() {
+        playJob?.cancel()
+        playJob = null
+        _ui.value = _ui.value.copy(isPlaying = false)
+    }
+
+    // ----------------------------------------------------------------- export
+
+    fun setExportSettings(settings: ExportSettings) {
+        _ui.value = _ui.value.copy(exportSettings = settings)
+    }
+
+    fun export() {
+        val s = _ui.value
+        if (s.isExporting) return
+        if (s.clips.isEmpty()) { toast("Nothing to export"); return }
+        pause()
+        _ui.value = s.copy(isExporting = true, exportProgress = 0, exportStatus = "Preparing")
+        viewModelScope.launch {
+            val result = runCatching {
+                NativeVideoExporter.exportProjectToMp4(
+                    context = getApplication(),
+                    projectName = _ui.value.projectName,
+                    clips = _ui.value.clips,
+                    assetsById = _ui.value.assetsById,
+                    trackStates = _ui.value.trackStates,
+                    settings = _ui.value.exportSettings
+                ) { pct, status ->
+                    _ui.value = _ui.value.copy(exportProgress = pct, exportStatus = status)
+                }
+            }.getOrElse { error ->
+                com.editpro.media.ExportResult(
+                    success = false,
+                    message = error.message ?: "Export failed"
+                )
+            }
+            val file = result.outputFile
+            if (result.success && file != null) {
+                val published = withContext(Dispatchers.IO) {
+                    runCatching { GalleryPublisher.publish(getApplication(), file, "${_ui.value.projectName}.mp4") }
+                }
+                _ui.value = _ui.value.copy(
+                    isExporting = false,
+                    exportProgress = 100,
+                    exportStatus = if (published.isSuccess) "Saved to Photos" else "Saved to app storage"
+                )
+                toast("Export complete")
+            } else {
+                _ui.value = _ui.value.copy(
+                    isExporting = false,
+                    exportStatus = result.message.ifBlank { "Export failed" }
+                )
+            }
+        }
+    }
+
+    fun cancelExport() {
+        _ui.value = _ui.value.copy(isExporting = false, exportStatus = "Cancelled")
+    }
+
+    // ---------------------------------------------------------------- project
+
+    fun setProjectName(name: String) {
+        _ui.value = _ui.value.copy(projectName = name)
+    }
+
+    private fun projectFile(): File =
+        File(getApplication<Application>().filesDir, "projects/${_ui.value.projectName.safe()}.filmcraft").also {
+            it.parentFile?.mkdirs()
+        }
+
+    fun saveProject(): Boolean {
+        val s = _ui.value
+        val json = ProjectSerializer.serializeProject(
+            name = s.projectName,
+            settings = com.editpro.model.ProjectSettings(),
+            clips = s.clips,
+            markers = s.markers,
+            assets = s.assets
+        )
+        return runCatching {
+            val file = projectFile()
+            file.writeText(json)
+            toast("Saved")
+            true
+        }.getOrDefault(false)
+    }
+
+    fun loadProject(name: String) {
+        viewModelScope.launch {
+            val file = File(getApplication<Application>().filesDir, "projects/${name.safe()}.filmcraft")
+            if (!file.exists()) { toast("Project not found"); return@launch }
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching { ProjectSerializer.deserializeProject(file.readText()) }.getOrNull()
+            }
+            if (loaded == null) { toast("Could not open project"); return@launch }
+            undoStack.clear()
+            redoStack.clear()
+            _ui.value = EditorUiState(
+                projectName = loaded.name,
+                assets = loaded.assets,
+                clips = loaded.clips,
+                markers = loaded.markers,
+                playheadSec = 0.0
+            )
+            recalc()
+            toast("Opened ${loaded.name}")
+        }
+    }
+
+    fun newProject() {
+        pause()
+        undoStack.clear()
+        redoStack.clear()
+        _ui.value = EditorUiState()
+    }
+
+    fun listProjects(): List<String> {
+        val dir = File(getApplication<Application>().filesDir, "projects")
+        return dir.listFiles { f -> f.extension == "filmcraft" }
+            ?.map { it.nameWithoutExtension }
+            ?.sorted()
+            ?: emptyList()
+    }
+
+    fun deleteProject(name: String) {
+        File(getApplication<Application>().filesDir, "projects/${name.safe()}.filmcraft").delete()
+    }
+
+    private fun String.safe() = replace(Regex("[^A-Za-z0-9 _-]"), "_").trim().ifEmpty { "Untitled" }
+}
