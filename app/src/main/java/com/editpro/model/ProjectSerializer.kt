@@ -15,16 +15,6 @@ data class ProjectDocument(
     val assets: List<MediaAsset>
 )
 
-data class UniversalPresetBundle(
-    val format: String = "editpro-preset-bundle",
-    val version: Int = 2,
-    val name: String = "Edit Pro Universal Equipment Bundle",
-    val styles: Map<String, TimelineClip>,
-    val motions: Map<String, List<Keyframe>>,
-    val equipment: Map<String, EquipmentRigPreset>,
-    val audioPresets: Map<String, AudioGearPreset>
-)
-
 object ProjectSerializer {
 
     fun serializeProject(
@@ -353,69 +343,4 @@ object ProjectSerializer {
         )
     }
 
-    fun exportPresetBundleJson(
-        customStyles: Map<String, ClipFilters>,
-        customMotions: Map<String, List<MotionKeyframeStep>>,
-        customEquipment: Map<String, EquipmentRigPreset>,
-        customAudioGear: Map<String, AudioGearPreset>
-    ): String {
-        val root = JSONObject()
-        root.put("format", "editpro-preset-bundle")
-        root.put("version", 2)
-        root.put("name", "Edit Pro Universal Equipment Bundle")
-        root.put("createdAt", Instant.now().toString())
-
-        val stylesObj = JSONObject()
-        customStyles.forEach { (name, f) ->
-            stylesObj.put(name, JSONObject().apply {
-                put("style", JSONObject().apply {
-                    put("filters", filtersToJson(f))
-                })
-                put("updatedAt", Instant.now().toString())
-            })
-        }
-        root.put("styles", stylesObj)
-
-        val motionsObj = JSONObject()
-        customMotions.forEach { (name, steps) ->
-            motionsObj.put(name, JSONArray().apply {
-                steps.forEach { st ->
-                    put(JSONObject().apply {
-                        put("t", st.timeSec)
-                        st.scale?.let { put("scale", it) }
-                        st.opacity?.let { put("opacity", it) }
-                        st.rotation?.let { put("rotation", it) }
-                        st.x?.let { put("x", it) }
-                        st.y?.let { put("y", it) }
-                    })
-                }
-            })
-        }
-        root.put("motions", motionsObj)
-
-        val eqObj = JSONObject()
-        (PresetCatalog.builtinEquipmentRigs + customEquipment).forEach { (name, eq) ->
-            eqObj.put(name, JSONObject().apply {
-                put("category", eq.category)
-                put("scale", eq.scale)
-                eq.filters?.let { put("filters", filtersToJson(it)) }
-                put("rig", rigToJson(eq.rig))
-            })
-        }
-        root.put("equipment", eqObj)
-
-        val audObj = JSONObject()
-        (PresetCatalog.builtinAudioGear + customAudioGear).forEach { (name, a) ->
-            audObj.put(name, JSONObject().apply {
-                put("eq", JSONArray(a.eq))
-                put("comp", a.comp)
-                put("pan", a.pan)
-                put("deess", a.deess)
-                put("reverb", a.reverb)
-                put("volume", a.volume)
-            })
-        }
-        root.put("audioPresets", audObj)
-        return root.toString(2)
-    }
 }
