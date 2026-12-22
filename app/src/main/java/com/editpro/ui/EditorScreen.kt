@@ -494,9 +494,9 @@ private fun NumberRow(label: String, value: Double, onChange: (Double) -> Unit) 
             Text(String.format("%.2f", value), color = TextMain, fontSize = 10.sp)
         }
         Box(Modifier.width(6.dp))
-        BarButton("-") { onChange(value - 0.1) }
+        BarButton("-", onClick = { onChange(value - 0.1) })
         Box(Modifier.width(3.dp))
-        BarButton("+") { onChange(value + 0.1) }
+        BarButton("+", onClick = { onChange(value + 0.1) })
     }
 }
 
