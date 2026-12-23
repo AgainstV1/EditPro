@@ -81,6 +81,9 @@ sealed interface PremiereCommand {
     data object SaveProject : PremiereCommand
     data object ImportMedia : PremiereCommand
     data object ToggleShortcutsOverlay : PremiereCommand
+    data object ToggleKeyframe : PremiereCommand
+    data object PrevKeyframe : PremiereCommand
+    data object NextKeyframe : PremiereCommand
 }
 
 /**
@@ -126,7 +129,7 @@ fun mapPremiereShortcut(
         }
     }
 
-    // Alt (+ optional Shift) workspace switching (Premiere Alt+Shift+1..5 and EditPro Alt+1..5)
+    // Alt (+ optional Shift) workspace switching & Alt+K keyframe toggle
     if (alt && !ctrl) {
         return when (k) {
             "1" -> PremiereCommand.SelectWorkspace(PremiereWorkspace.EDITING)
@@ -134,6 +137,7 @@ fun mapPremiereShortcut(
             "3" -> PremiereCommand.SelectWorkspace(PremiereWorkspace.EFFECTS)
             "4" -> PremiereCommand.SelectWorkspace(PremiereWorkspace.AUDIO)
             "5" -> PremiereCommand.SelectWorkspace(PremiereWorkspace.EXPORT)
+            "k" -> PremiereCommand.ToggleKeyframe
             else -> null
         }
     }
@@ -143,11 +147,12 @@ fun mapPremiereShortcut(
         return if (shift) PremiereCommand.RippleDelete else PremiereCommand.DeleteSelected
     }
 
-    // Shift-modified navigation & zoom chords (US keyboards send Shift+- for '_' and Shift+= for '+')
+    // Shift-modified navigation, keyframe & zoom chords (US keyboards send Shift+- for '_' and Shift+= for '+')
     if (shift && !ctrl && !alt) {
         return when {
             k == "arrowleft" || k == "left" -> PremiereCommand.StepFrames(-5)
             k == "arrowright" || k == "right" -> PremiereCommand.StepFrames(5)
+            k == "k" -> PremiereCommand.ToggleKeyframe
             k == "i" -> PremiereCommand.GoToIn
             k == "o" -> PremiereCommand.GoToOut
             k == "z" -> PremiereCommand.ZoomFit
@@ -185,6 +190,11 @@ fun mapPremiereShortcut(
         k == "z" -> PremiereCommand.SelectTool(PremiereTool.ZOOM)
         k == "t" -> PremiereCommand.SelectTool(PremiereTool.TYPE)
 
+        // Keyframes
+        k == "f9" -> PremiereCommand.ToggleKeyframe
+        k == "[" || k == "leftbracket" -> PremiereCommand.PrevKeyframe
+        k == "]" || k == "rightbracket" -> PremiereCommand.NextKeyframe
+
         // Marks, Trim, Snap, Zoom
         k == "i" -> PremiereCommand.MarkIn
         k == "o" -> PremiereCommand.MarkOut
@@ -221,6 +231,14 @@ object PremiereShortcutReference {
         Group(
             "Tools",
             PremiereTool.entries.map { Entry(it.hotkey, it.label) }
+        ),
+        Group(
+            "Keyframes",
+            listOf(
+                Entry("Alt + K / Shift + K / F9", "Add / Remove Keyframe at Playhead"),
+                Entry("P", "Pen Tool (also toggles keyframe)"),
+                Entry("[ / ]", "Previous / Next Keyframe")
+            )
         ),
         Group(
             "Playback & Shuttle",

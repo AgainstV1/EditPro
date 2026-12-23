@@ -115,17 +115,33 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             effectErrors = loaded.errors
         )
         viewModelScope.launch {
+            var lastClips: List<ResolvedClip>? = null
+            var lastAssets: Map<String, MediaAsset>? = null
+            var lastTracks: Map<TimelineTrack, TrackState>? = null
+            var lastRate = 1.0
             _ui.collect { s ->
-                liveAudioEngine.updateState(
-                    LiveAudioEngine.Snapshot(
-                        isPlaying = s.isPlaying,
-                        playheadSec = s.playheadSec,
-                        playbackRate = s.playbackRate,
-                        clips = s.resolvedClips,
-                        assetsById = s.assetsById,
-                        trackStates = s.trackStates
+                if (s.resolvedClips !== lastClips ||
+                    s.assetsById !== lastAssets ||
+                    s.trackStates !== lastTracks ||
+                    s.playbackRate != lastRate
+                ) {
+                    lastClips = s.resolvedClips
+                    lastAssets = s.assetsById
+                    lastTracks = s.trackStates
+                    lastRate = s.playbackRate
+                    liveAudioEngine.updateState(
+                        LiveAudioEngine.Snapshot(
+                            isPlaying = s.isPlaying,
+                            playheadSec = s.playheadSec,
+                            playbackRate = s.playbackRate,
+                            clips = s.resolvedClips,
+                            assetsById = s.assetsById,
+                            trackStates = s.trackStates
+                        )
                     )
-                )
+                } else {
+                    liveAudioEngine.updatePlayhead(s.playheadSec, s.isPlaying)
+                }
             }
         }
     }
@@ -144,6 +160,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             activeTransitionId = id,
             activeSimpleTransitionId = if (id != null) null else _ui.value.activeSimpleTransitionId
         )
+        if (id != null) {
+            val fx = _ui.value.activeTransition
+            if (fx != null) {
+                jumpPlayheadToNearestCutIfFar(fx.durationSec)
+                toast("${fx.name} · %.1fs".format(fx.durationSec))
+            }
+        }
     }
 
     fun setSimpleTransition(id: String?) {
@@ -151,6 +174,38 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             activeSimpleTransitionId = id,
             activeTransitionId = if (id != null) null else _ui.value.activeTransitionId
         )
+        if (id != null) {
+            val tr = _ui.value.activeSimpleTransition
+            if (tr != null) {
+                jumpPlayheadToNearestCutIfFar(tr.durationSec)
+                toast("${tr.label} · %.1fs".format(tr.durationSec))
+            }
+        }
+    }
+
+    private fun jumpPlayheadToNearestCutIfFar(durationSec: Double) {
+        val s = _ui.value
+        val half = max(0.08, durationSec / 2.0)
+        val cuts = mutableListOf<Double>()
+        listOf(TimelineTrack.VIDEO, TimelineTrack.VIDEO2, TimelineTrack.OVERLAY).forEach { tr ->
+            if (s.trackStates[tr]?.hidden == true) return@forEach
+            val list = s.resolvedClips.filter { it.clip.track == tr }.sortedBy { it.start }
+            for (i in 0 until list.size - 1) {
+                val cut = list[i].end
+                if (abs(list[i + 1].start - cut) <= 0.40) cuts.add(cut)
+            }
+        }
+        if (cuts.isNotEmpty()) {
+            val nearest = cuts.minByOrNull { abs(it - s.playheadSec) } ?: return
+            if (abs(nearest - s.playheadSec) > half) {
+                seek(nearest)
+            }
+        } else {
+            val first = s.resolvedClips.firstOrNull { it.clip.track.isVisual } ?: return
+            if (s.playheadSec > first.start + durationSec && s.playheadSec < first.end - durationSec) {
+                seek(first.start + durationSec * 0.25)
+            }
+        }
     }
 
     fun setTextLane(clipId: String, lane: Int) {
@@ -946,6 +1001,60 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         startPlayback(1.0)
     }
 
+    @Volatile
+    private var lastFrameClockNanos: Long = 0L
+
+    /** Called on each Choreographer `withFrameNanos` VSync pulse for locked 90Hz/120Hz playback. */
+    fun advancePlaybackFrame(nowNanos: Long) {
+        if (!_ui.value.isPlaying) return
+        lastFrameClockNanos = nowNanos
+        stepPlayback(nowNanos)
+    }
+
+    private var lastWrittenPlayhead = 0.0
+
+    private fun stepPlayback(nowNanos: Long): Boolean {
+        val cur = _ui.value
+        if (!cur.isPlaying) return false
+        val r = cur.playbackRate
+        if (abs(cur.playheadSec - lastWrittenPlayhead) > 0.05) {
+            playAnchorSec = cur.playheadSec
+            playAnchorNanos = nowNanos
+        }
+        val elapsed = (nowNanos - playAnchorNanos) / 1_000_000_000.0
+        val next = playAnchorSec + elapsed * r
+        val boundStart = cur.markInSec ?: 0.0
+        val boundEnd = cur.markOutSec ?: cur.durationSec
+        if (r > 0 && next >= boundEnd) {
+            if (cur.loopPlayback && boundEnd > boundStart) {
+                playAnchorSec = boundStart
+                playAnchorNanos = nowNanos
+                _ui.value = cur.copy(playheadSec = boundStart)
+                lastWrittenPlayhead = boundStart
+            } else {
+                _ui.value = cur.copy(playheadSec = boundEnd, isPlaying = false, playbackRate = 1.0)
+                return false
+            }
+        } else if (r < 0 && next <= boundStart) {
+            if (cur.loopPlayback && boundEnd > boundStart) {
+                playAnchorSec = boundEnd
+                playAnchorNanos = nowNanos
+                _ui.value = cur.copy(playheadSec = boundEnd)
+                lastWrittenPlayhead = boundEnd
+            } else {
+                _ui.value = cur.copy(playheadSec = boundStart, isPlaying = false, playbackRate = 1.0)
+                return false
+            }
+        } else {
+            val clamped = next.coerceIn(0.0, max(0.0, cur.durationSec))
+            if (abs(clamped - cur.playheadSec) >= 0.001) {
+                _ui.value = cur.copy(playheadSec = clamped)
+                lastWrittenPlayhead = clamped
+            }
+        }
+        return true
+    }
+
     private fun startPlayback(rate: Double) {
         val s = _ui.value
         if (s.durationSec <= 0.0) { toast("Add a clip first"); return }
@@ -956,46 +1065,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
         playAnchorSec = _ui.value.playheadSec
         playAnchorNanos = System.nanoTime()
+        lastWrittenPlayhead = playAnchorSec
+        lastFrameClockNanos = 0L
         _ui.value = _ui.value.copy(isPlaying = true, playbackRate = rate)
         playJob?.cancel()
         playJob = viewModelScope.launch {
-            var lastWritten = playAnchorSec
             while (isActive && _ui.value.isPlaying) {
-                delay(16)
-                val cur = _ui.value
-                val r = cur.playbackRate
-                if (abs(cur.playheadSec - lastWritten) > 0.05) {
-                    playAnchorSec = cur.playheadSec
-                    playAnchorNanos = System.nanoTime()
-                }
-                val elapsed = (System.nanoTime() - playAnchorNanos) / 1_000_000_000.0
-                val next = playAnchorSec + elapsed * r
-                val boundStart = cur.markInSec ?: 0.0
-                val boundEnd = cur.markOutSec ?: cur.durationSec
-                if (r > 0 && next >= boundEnd) {
-                    if (cur.loopPlayback && boundEnd > boundStart) {
-                        playAnchorSec = boundStart
-                        playAnchorNanos = System.nanoTime()
-                        _ui.value = cur.copy(playheadSec = boundStart)
-                        lastWritten = boundStart
-                    } else {
-                        _ui.value = cur.copy(playheadSec = boundEnd, isPlaying = false, playbackRate = 1.0)
-                        break
-                    }
-                } else if (r < 0 && next <= boundStart) {
-                    if (cur.loopPlayback && boundEnd > boundStart) {
-                        playAnchorSec = boundEnd
-                        playAnchorNanos = System.nanoTime()
-                        _ui.value = cur.copy(playheadSec = boundEnd)
-                        lastWritten = boundEnd
-                    } else {
-                        _ui.value = cur.copy(playheadSec = boundStart, isPlaying = false, playbackRate = 1.0)
-                        break
-                    }
-                } else {
-                    val clamped = next.coerceIn(0.0, max(0.0, cur.durationSec))
-                    _ui.value = cur.copy(playheadSec = clamped)
-                    lastWritten = clamped
+                delay(10) // 90Hz+ safe fallback when UI frame clock is inactive
+                val now = System.nanoTime()
+                if (now - lastFrameClockNanos > 25_000_000L) {
+                    if (!stepPlayback(now)) break
                 }
             }
         }

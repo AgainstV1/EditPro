@@ -54,6 +54,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -661,16 +662,33 @@ fun PrTimelinePanel(
                                     }
                                     val laneBg = if (idx % 2 == 0) PrTheme.BgTimelineLane else PrTheme.BgTimelineLaneAlt
                                     val trackState = state.trackStates[track] ?: TrackState()
-                                    val trackClips = resolved.filter { rc ->
-                                        if (track == TimelineTrack.TEXT) {
-                                            rc.clip.track == TimelineTrack.TEXT &&
-                                                (state.textLaneByClipId[rc.clip.id] ?: 0) == row.textLane
-                                        } else {
-                                            rc.clip.track == track
+                                    val trackClips = remember(resolved, track, row.textLane, state.textLaneByClipId) {
+                                        resolved.filter { rc ->
+                                            if (track == TimelineTrack.TEXT) {
+                                                rc.clip.track == TimelineTrack.TEXT &&
+                                                    (state.textLaneByClipId[rc.clip.id] ?: 0) == row.textLane
+                                            } else {
+                                                rc.clip.track == track
+                                            }
                                         }
                                     }
                                     val throughEditPairs = remember(trackClips) {
                                         PremiereEditOps.findThroughEditPairs(trackClips)
+                                    }
+                                    val activeTrDur = state.activeTransition?.durationSec
+                                        ?: state.activeSimpleTransition?.durationSec
+                                        ?: 0.0
+                                    val transitionCuts = remember(trackClips, activeTrDur, track) {
+                                        if (activeTrDur <= 0.0 || !track.isVisual) emptyList()
+                                        else {
+                                            val sorted = trackClips.sortedBy { it.start }
+                                            buildList {
+                                                for (i in 0 until sorted.size - 1) {
+                                                    val cut = sorted[i].end
+                                                    if (abs(sorted[i + 1].start - cut) <= 0.40) add(cut)
+                                                }
+                                            }
+                                        }
                                     }
                                     val isDropTarget = activeDrag?.resolvedTrack == track &&
                                         (track != TimelineTrack.TEXT || row.textLane == 0)
@@ -798,6 +816,40 @@ fun PrTimelinePanel(
                                             }
                                         }
 
+                                        // Visible transition window badge over every cut when a transition is active
+                                        if (transitionCuts.isNotEmpty() && activeTrDur > 0.0) {
+                                            val trLabel = state.activeSimpleTransition?.label
+                                                ?: state.activeTransition?.name
+                                                ?: "FX"
+                                            val trHalfW = ((activeTrDur / 2.0) * pxPerSec).toFloat().coerceAtLeast(10f)
+                                            transitionCuts.forEach { cutSec ->
+                                                val cutX = (cutSec * pxPerSec).toFloat()
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier
+                                                        .offset(x = (cutX - trHalfW).dp, y = 2.dp)
+                                                        .width((trHalfW * 2f).dp)
+                                                        .height(trackHeight - 4.dp)
+                                                        .clip(RoundedCornerShape(2.dp))
+                                                        .background(PrTheme.BlueBright.copy(alpha = 0.28f))
+                                                        .border(1.dp, PrTheme.BlueTimecode.copy(alpha = 0.9f), RoundedCornerShape(2.dp))
+                                                        .clickable { vm.seek(cutSec) }
+                                                ) {
+                                                    if (trHalfW * 2f >= 36f) {
+                                                        Text(
+                                                            trLabel,
+                                                            color = Color.White,
+                                                            fontSize = 7.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.padding(horizontal = 3.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
                                         // Live drag-and-drop highlight border + translucent ghost clip preview
                                         if (isDropTarget && activeDrag != null) {
                                             val hlColor = if (dropLocked) PrTheme.Danger else PrTheme.BlueBright
@@ -909,41 +961,36 @@ fun PrTimelinePanel(
                         }
                     }
 
-                    // Blue Vertical Playhead + Classic Flat-Top Pentagon Handle (crisp 1dp stem w/ dark casing)
-                    val playheadX = (state.playheadSec * pxPerSec).dp - with(density) { hScroll.value.toDp() }
-                    if (playheadX >= (-8).dp && playheadX <= 2200.dp) {
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset((playheadX.toPx() - 1.5f).roundToInt(), 0) }
-                                .width(3.dp)
-                                .fillMaxHeight()
-                                .background(Color(0x88000000))
-                        )
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset((playheadX.toPx() - 0.5f).roundToInt(), 0) }
-                                .width(1.dp)
-                                .fillMaxHeight()
-                                .background(PrTheme.BlueBright)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset((playheadX.toPx() - 6f).roundToInt(), if (compact) 34 else 36) }
-                                .size(12.dp, 13.dp)
-                        ) {
-                            Canvas(Modifier.fillMaxSize()) {
-                                val p = Path().apply {
-                                    moveTo(0f, 0f)
-                                    lineTo(size.width, 0f)
-                                    lineTo(size.width, size.height * 0.58f)
-                                    lineTo(size.width / 2f, size.height)
-                                    lineTo(0f, size.height * 0.58f)
-                                    close()
-                                }
-                                drawPath(p, PrTheme.BlueTimecode)
-                                drawPath(p, Color(0x66000000), style = Stroke(width = 1f))
+                    // Blue Vertical Playhead + Classic Flat-Top Pentagon Handle (GPU-composited translationX for 90Hz)
+                    val playheadPx = with(density) { (state.playheadSec * pxPerSec).dp.toPx() - hScroll.value }
+                    val pentagonPath = remember { Path() }
+                    val headTopPx = if (compact) 34f else 36f
+                    val headWPx = with(density) { 12.dp.toPx() }
+                    val headHPx = with(density) { 13.dp.toPx() }
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .width(14.dp)
+                            .graphicsLayer {
+                                translationX = playheadPx - size.width / 2f
                             }
-                        }
+                    ) {
+                        val cx = size.width / 2f
+                        drawRect(Color(0x88000000), Offset(cx - 1.5f, 0f), Size(3f, size.height))
+                        drawRect(PrTheme.BlueBright, Offset(cx - 0.5f, 0f), Size(1.2f, size.height))
+                        val left = cx - headWPx / 2f
+                        val right = cx + headWPx / 2f
+                        val midY = headTopPx + headHPx * 0.58f
+                        val botY = headTopPx + headHPx
+                        pentagonPath.reset()
+                        pentagonPath.moveTo(left, headTopPx)
+                        pentagonPath.lineTo(right, headTopPx)
+                        pentagonPath.lineTo(right, midY)
+                        pentagonPath.lineTo(cx, botY)
+                        pentagonPath.lineTo(left, midY)
+                        pentagonPath.close()
+                        drawPath(pentagonPath, PrTheme.BlueTimecode)
+                        drawPath(pentagonPath, Color(0x66000000), style = Stroke(width = 1f))
                     }
                 }
             }

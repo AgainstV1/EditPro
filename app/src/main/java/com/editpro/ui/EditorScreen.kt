@@ -127,6 +127,14 @@ fun EditorScreen(
     LaunchedEffect(showShortcuts) {
         if (!showShortcuts) runCatching { focusRequester.requestFocus() }
     }
+    // Locked Choreographer VSync loop so playhead glides at native 90Hz/120Hz without delay() judder
+    LaunchedEffect(state.isPlaying) {
+        while (state.isPlaying) {
+            androidx.compose.runtime.withFrameNanos { nowNanos ->
+                vm.advancePlaybackFrame(nowNanos)
+            }
+        }
+    }
 
     val onAssetDragStart: (com.editpro.model.MediaAsset, Offset) -> Unit = { asset, pos ->
         dragController.start(asset, pos)
@@ -210,6 +218,9 @@ fun EditorScreen(
             PremiereCommand.SaveProject -> vm.saveProject()
             PremiereCommand.ImportMedia -> onImport()
             PremiereCommand.ToggleShortcutsOverlay -> showShortcuts = !showShortcuts
+            PremiereCommand.ToggleKeyframe -> { vm.toggleKeyframeAtPlayhead(); haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
+            PremiereCommand.PrevKeyframe -> vm.jumpKeyframe(-1)
+            PremiereCommand.NextKeyframe -> vm.jumpKeyframe(1)
         }
     }
 
@@ -1277,6 +1288,9 @@ private fun keyEventToName(event: androidx.compose.ui.input.key.KeyEvent): Strin
         Key.NumPadEquals -> "="
         Key.Z -> "z"
         Key.F1 -> "f1"
+        Key.F9 -> "f9"
+        Key.LeftBracket -> "["
+        Key.RightBracket -> "]"
         else -> {
             val cp = event.utf16CodePoint
             if (cp in 32..126) cp.toChar().toString()

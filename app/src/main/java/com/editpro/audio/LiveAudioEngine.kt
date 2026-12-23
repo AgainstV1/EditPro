@@ -83,6 +83,22 @@ class LiveAudioEngine {
         startAudioThread()
     }
 
+    fun updatePlayhead(playheadSec: Double, isPlaying: Boolean) {
+        val prev = snapshotRef.get()
+        if (prev.playheadSec == playheadSec && prev.isPlaying == isPlaying) return
+        val next = prev.copy(playheadSec = playheadSec, isPlaying = isPlaying)
+        snapshotRef.set(next)
+        if (!prev.isPlaying && isPlaying) {
+            audioCursorSec = playheadSec
+            lastObservedPlayhead = playheadSec
+            pendingSeekFlush = true
+        } else if (isPlaying && abs(playheadSec - lastObservedPlayhead) > 0.18) {
+            audioCursorSec = playheadSec
+            pendingSeekFlush = true
+        }
+        lastObservedPlayhead = playheadSec
+    }
+
     fun updateState(snapshot: Snapshot) {
         val prev = snapshotRef.getAndSet(snapshot)
         if (!prev.isPlaying && snapshot.isPlaying) {
@@ -95,11 +111,13 @@ class LiveAudioEngine {
         }
         lastObservedPlayhead = snapshot.playheadSec
 
-        // Warm decode cache for any audio-bearing clips in background
-        for (rc in snapshot.clips) {
-            val asset = rc.clip.assetId?.let { snapshot.assetsById[it] } ?: continue
-            if (AudioMixMath.hasPreviewAudio(rc.clip.track, asset)) {
-                prefetchAsset(asset)
+        // Only scan/prefetch PCM cache when clip list or assets actually change
+        if (prev.clips !== snapshot.clips || prev.assetsById !== snapshot.assetsById) {
+            for (rc in snapshot.clips) {
+                val asset = rc.clip.assetId?.let { snapshot.assetsById[it] } ?: continue
+                if (AudioMixMath.hasPreviewAudio(rc.clip.track, asset)) {
+                    prefetchAsset(asset)
+                }
             }
         }
     }

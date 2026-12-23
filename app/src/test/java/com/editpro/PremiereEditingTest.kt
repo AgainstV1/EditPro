@@ -449,4 +449,16 @@ class PremiereEditingTest {
         assertEquals(listOf(vo), PremiereEditOps.filterBinAssets(assets, PremiereEditOps.BinCategory.VOICEOVERS, ""))
         assertEquals(listOf(sfx), PremiereEditOps.filterBinAssets(assets, PremiereEditOps.BinCategory.SFX, ""))
     }
+
+    @Test
+    fun `maps dedicated keyframe add remove and navigation shortcuts`() {
+        assertEquals(PremiereCommand.ToggleKeyframe, mapPremiereShortcut("k", alt = true))
+        assertEquals(PremiereCommand.ToggleKeyframe, mapPremiereShortcut("k", shift = true))
+        assertEquals(PremiereCommand.ToggleKeyframe, mapPremiereShortcut("f9"))
+        assertEquals(PremiereCommand.PrevKeyframe, mapPremiereShortcut("["))
+        assertEquals(PremiereCommand.NextKeyframe, mapPremiereShortcut("]"))
+        assertNull(mapPremiereShortcut("[", textFieldFocused = true))
+        assertNull(mapPremiereShortcut("]", textFieldFocused = true))
+        assertNull(mapPremiereShortcut("f9", textFieldFocused = true))
+    }
 }

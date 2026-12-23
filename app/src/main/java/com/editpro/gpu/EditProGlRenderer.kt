@@ -28,6 +28,8 @@ class EditProGlRenderer {
     private var programOes: ShaderProgram? = null
     private var texPrimary: Int = 0
     private var texSecondary: Int = 0
+    private var lastPrimaryKey: Long = 0L
+    private var lastSecondaryKey: Long = 0L
 
     fun init() {
         program2d = ShaderProgram(externalOes = false)
@@ -35,10 +37,36 @@ class EditProGlRenderer {
         programOes = runCatching { ShaderProgram(externalOes = true) }.getOrNull()
         texPrimary = ShaderProgram.createTexture2D()
         texSecondary = ShaderProgram.createTexture2D()
+        lastPrimaryKey = 0L
+        lastSecondaryKey = 0L
         GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
         GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+    }
+
+    private fun bitmapKey(bmp: Bitmap): Long =
+        (System.identityHashCode(bmp).toLong() shl 32) or (bmp.generationId.toLong() and 0xFFFF_FFFFL)
+
+    private fun bindBitmapIfChanged(useSecondary: Boolean, bitmap: Bitmap): Int {
+        val key = bitmapKey(bitmap)
+        val texId = if (useSecondary) texSecondary else texPrimary
+        if (useSecondary) {
+            if (key != lastSecondaryKey) {
+                ShaderProgram.uploadBitmap(texId, bitmap)
+                lastSecondaryKey = key
+            } else {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+            }
+        } else {
+            if (key != lastPrimaryKey) {
+                ShaderProgram.uploadBitmap(texId, bitmap)
+                lastPrimaryKey = key
+            } else {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+            }
+        }
+        return texId
     }
 
     fun clear(viewportW: Int, viewportH: Int) {
@@ -61,7 +89,8 @@ class EditProGlRenderer {
         scaleY: Float = 1f,
         grade: GpuMath.GradeUniforms = GpuMath.GradeUniforms(),
         animation: EffectDefinition? = null,
-        animProgress: Float = 0f
+        animProgress: Float = 0f,
+        useSecondaryTexture: Boolean = false
     ) {
         // Never draw an uninitialized black texture when frame decode returned null.
         if (flatColorRgba == null && externalTextureId == 0 && (bitmap == null || bitmap.isRecycled)) {
@@ -124,8 +153,7 @@ class EditProGlRenderer {
             if (useOes) {
                 GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, externalTextureId)
             } else {
-                ShaderProgram.uploadBitmap(texPrimary, bitmap!!)
-                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texPrimary)
+                bindBitmapIfChanged(useSecondaryTexture, bitmap!!)
             }
             GLES20.glUniform1i(program.uTexture, 0)
         }
@@ -147,43 +175,49 @@ class EditProGlRenderer {
     ) {
         val p = GpuMath.ease(rawProgress.toDouble(), "easeInOut").coerceIn(0f, 1f)
         when (transition) {
-            SimpleTransition.CROSS_DISSOLVE, SimpleTransition.WIPE_FADE -> {
-                drawClip(viewportW, viewportH, outgoing, grade = grade.copy(opacity = 1f))
-                drawClip(viewportW, viewportH, incoming, grade = grade.copy(opacity = p))
+            SimpleTransition.CROSS_DISSOLVE -> {
+                if (outgoing != null) drawClip(viewportW, viewportH, outgoing, grade = grade.copy(opacity = 1f), useSecondaryTexture = false)
+                if (incoming != null) drawClip(viewportW, viewportH, incoming, grade = grade.copy(opacity = p), useSecondaryTexture = true)
+            }
+            SimpleTransition.WIPE_FADE -> {
+                // Fast directional wipe-fade distinct from Cross Dissolve
+                val wp = p * p * (3f - 2f * p)
+                if (outgoing != null) drawClip(viewportW, viewportH, outgoing, tx = -wp * 0.25f, grade = grade.copy(opacity = 1f - wp), useSecondaryTexture = false)
+                if (incoming != null) drawClip(viewportW, viewportH, incoming, tx = (1f - wp) * 0.25f, grade = grade.copy(opacity = wp), useSecondaryTexture = true)
             }
             SimpleTransition.DIP_TO_BLACK -> {
                 if (p < 0.5f) {
                     val alpha = 1f - p * 2f
-                    drawClip(viewportW, viewportH, outgoing, grade = grade.copy(opacity = alpha))
+                    if (outgoing != null) drawClip(viewportW, viewportH, outgoing, grade = grade.copy(opacity = alpha), useSecondaryTexture = false)
                 } else {
                     val alpha = (p - 0.5f) * 2f
-                    drawClip(viewportW, viewportH, incoming, grade = grade.copy(opacity = alpha))
+                    if (incoming != null) drawClip(viewportW, viewportH, incoming, grade = grade.copy(opacity = alpha), useSecondaryTexture = true)
                 }
             }
             SimpleTransition.DIP_TO_WHITE -> {
                 if (p < 0.5f) {
-                    drawClip(viewportW, viewportH, outgoing, grade = grade.copy(opacity = 1f))
+                    if (outgoing != null) drawClip(viewportW, viewportH, outgoing, grade = grade.copy(opacity = 1f), useSecondaryTexture = false)
                     drawClip(viewportW, viewportH, null, flatColorRgba = floatArrayOf(1f, 1f, 1f, p * 2f))
                 } else {
-                    drawClip(viewportW, viewportH, incoming, grade = grade.copy(opacity = 1f))
+                    if (incoming != null) drawClip(viewportW, viewportH, incoming, grade = grade.copy(opacity = 1f), useSecondaryTexture = true)
                     drawClip(viewportW, viewportH, null, flatColorRgba = floatArrayOf(1f, 1f, 1f, (1f - p) * 2f))
                 }
             }
             SimpleTransition.SLIDE_LEFT -> {
-                drawClip(viewportW, viewportH, outgoing, tx = -p, grade = grade)
-                drawClip(viewportW, viewportH, incoming, tx = 1f - p, grade = grade)
+                if (outgoing != null) drawClip(viewportW, viewportH, outgoing, tx = -p, grade = grade, useSecondaryTexture = false)
+                if (incoming != null) drawClip(viewportW, viewportH, incoming, tx = 1f - p, grade = grade, useSecondaryTexture = true)
             }
             SimpleTransition.SLIDE_RIGHT -> {
-                drawClip(viewportW, viewportH, outgoing, tx = p, grade = grade)
-                drawClip(viewportW, viewportH, incoming, tx = -1f + p, grade = grade)
+                if (outgoing != null) drawClip(viewportW, viewportH, outgoing, tx = p, grade = grade, useSecondaryTexture = false)
+                if (incoming != null) drawClip(viewportW, viewportH, incoming, tx = -1f + p, grade = grade, useSecondaryTexture = true)
             }
             SimpleTransition.PUSH_UP -> {
-                drawClip(viewportW, viewportH, outgoing, ty = -p, grade = grade)
-                drawClip(viewportW, viewportH, incoming, ty = 1f - p, grade = grade)
+                if (outgoing != null) drawClip(viewportW, viewportH, outgoing, ty = -p, grade = grade, useSecondaryTexture = false)
+                if (incoming != null) drawClip(viewportW, viewportH, incoming, ty = 1f - p, grade = grade, useSecondaryTexture = true)
             }
             SimpleTransition.ZOOM_IN -> {
-                drawClip(viewportW, viewportH, outgoing, scaleX = 1f + p * 0.45f, scaleY = 1f + p * 0.45f, grade = grade.copy(opacity = 1f - p))
-                drawClip(viewportW, viewportH, incoming, scaleX = 0.72f + p * 0.28f, scaleY = 0.72f + p * 0.28f, grade = grade.copy(opacity = p))
+                if (outgoing != null) drawClip(viewportW, viewportH, outgoing, scaleX = 1f + p * 0.45f, scaleY = 1f + p * 0.45f, grade = grade.copy(opacity = 1f - p), useSecondaryTexture = false)
+                if (incoming != null) drawClip(viewportW, viewportH, incoming, scaleX = 0.72f + p * 0.28f, scaleY = 0.72f + p * 0.28f, grade = grade.copy(opacity = p), useSecondaryTexture = true)
             }
         }
     }
@@ -229,8 +263,8 @@ class EditProGlRenderer {
         GLES20.glUniform1f(program.uUseLighting, 1f)
         GLES20.glUniform1f(program.uUseFlatColor, 0f)
 
-        if (outgoing != null) ShaderProgram.uploadBitmap(texPrimary, outgoing)
-        if (incoming != null) ShaderProgram.uploadBitmap(texSecondary, incoming)
+        if (outgoing != null) bindBitmapIfChanged(useSecondary = false, outgoing)
+        if (incoming != null) bindBitmapIfChanged(useSecondary = true, incoming)
 
         val frontBinding = transition.layers.firstOrNull { it.face == "front" }?.source ?: LayerSource.OUTGOING
         val backBinding = transition.layers.firstOrNull { it.face == "back" }?.source ?: LayerSource.INCOMING
@@ -303,6 +337,8 @@ class EditProGlRenderer {
         if (ids.isNotEmpty()) GLES20.glDeleteTextures(ids.size, ids, 0)
         texPrimary = 0
         texSecondary = 0
+        lastPrimaryKey = 0L
+        lastSecondaryKey = 0L
         vertexBuffer = null
         program2d?.release()
         program2d = null

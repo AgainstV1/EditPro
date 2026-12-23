@@ -364,7 +364,46 @@ object GpuVideoExporter {
                     drawOverlaysAt(tSec)
                 } else {
                     val layers = TimelineEngine.activeVisualLayers(started, tSec, trackStates)
-                    for (rc in layers) {
+                    val simpleFade = activeSimpleTransition?.takeIf {
+                        layers.size == 1 && (
+                            it == SimpleTransition.DIP_TO_BLACK ||
+                                it == SimpleTransition.DIP_TO_WHITE ||
+                                it == SimpleTransition.WIPE_FADE ||
+                                it == SimpleTransition.CROSS_DISSOLVE
+                            )
+                    }
+                    if (simpleFade != null) {
+                        val solo = layers.first()
+                        val fadeLen = simpleFade.durationSec.coerceAtMost(solo.duration * 0.45)
+                        val localT = tSec - solo.start
+                        val rem = solo.end - tSec
+                        val bmp = fetchFrameWithFallback(solo, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip)
+                        val anim = TimelineEngine.animatedProps(solo.clip, localT.coerceAtLeast(0.0))
+                        val grade = GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity)
+                        if (fadeLen > 0.05 && localT in 0.0..fadeLen) {
+                            val p = (0.5f + 0.5f * (localT / fadeLen).toFloat()).coerceIn(0f, 1f)
+                            renderer.drawSimpleTransition(width, height, simpleFade, p, null, bmp, grade)
+                            if (bmp != null) renderedVisualDraws++
+                        } else if (fadeLen > 0.05 && rem in 0.0..fadeLen) {
+                            val p = (0.5f * (1.0 - rem / fadeLen).toFloat()).coerceIn(0f, 0.5f)
+                            renderer.drawSimpleTransition(width, height, simpleFade, p, bmp, null, grade)
+                            if (bmp != null) renderedVisualDraws++
+                        } else if (bmp != null) {
+                            val sc = (anim.scale / 100.0).toFloat()
+                            renderer.drawClip(
+                                viewportW = width,
+                                viewportH = height,
+                                bitmap = bmp,
+                                tx = (anim.x / 100.0).toFloat(),
+                                ty = (anim.y / 100.0).toFloat(),
+                                rotZDeg = anim.rotation.toFloat(),
+                                scaleX = sc * (if (solo.clip.flipH) -1f else 1f),
+                                scaleY = sc * (if (solo.clip.flipV) -1f else 1f),
+                                grade = grade
+                            )
+                            renderedVisualDraws++
+                        }
+                    } else for (rc in layers) {
                         val asset = rc.clip.assetId?.let { assetsById[it] } ?: continue
                         val localT = tSec - rc.start
                         val anim = TimelineEngine.animatedProps(rc.clip, localT)
@@ -473,12 +512,12 @@ object GpuVideoExporter {
         tSec: Double,
         durationSec: Double
     ): TransitionPair? {
-        val half = max(0.05, durationSec / 2.0)
+        val half = max(0.08, durationSec / 2.0)
         for (i in 0 until clips.size - 1) {
             val outClip = clips[i]
             val inClip = clips[i + 1]
             val cut = outClip.end
-            if (abs(inClip.start - cut) > 0.25) continue
+            if (abs(inClip.start - cut) > 0.40) continue
             val winStart = cut - half
             val winEnd = cut + half
             if (tSec in winStart..winEnd) {
