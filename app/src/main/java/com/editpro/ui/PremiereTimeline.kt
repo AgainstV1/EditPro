@@ -33,7 +33,9 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import com.editpro.audio.AudioMixMath
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -976,7 +978,11 @@ fun PrTimelinePanel(
         // Right-side Premiere Audio Meters VU Strip (honest calibrated -∞ dB scale)
         if (showAudioMeters) {
             Box(Modifier.width(PrTheme.Hairline).fillMaxHeight().background(PrTheme.BorderHairline))
-            PrAudioMetersStrip(modifier = Modifier.width(42.dp).fillMaxHeight())
+            val meterLevels by vm.audioMeters.collectAsState()
+            PrAudioMetersStrip(
+                levels = meterLevels,
+                modifier = Modifier.width(44.dp).fillMaxHeight()
+            )
         }
     }
 }
@@ -1676,11 +1682,18 @@ private fun PrContextMenuDivider() {
 
 /**
  * Right-side calibrated stereo dB Audio Meters strip matching Premiere's Timeline layout.
- * Honestly displays static `-∞ dB` scale — no fake animated sine waves while live preview audio is unimplemented.
+ * Driven directly by real mixed stereo PCM peak levels published from [com.editpro.audio.LiveAudioEngine].
  */
 @Composable
-private fun PrAudioMetersStrip(modifier: Modifier = Modifier) {
+private fun PrAudioMetersStrip(
+    levels: AudioMixMath.AudioMeterLevels,
+    modifier: Modifier = Modifier
+) {
     val dbMarks = listOf("0", "-6", "-12", "-18", "-24", "-30", "-36", "-42", "-48", "-54")
+    val peakDb = maxOf(levels.leftDb, levels.rightDb)
+    val peakLabel = if (peakDb <= AudioMixMath.MIN_DB + 0.5f) "−∞" else "%.0f".format(peakDb)
+    val isLive = peakDb > AudioMixMath.MIN_DB + 0.5f
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
@@ -1688,7 +1701,27 @@ private fun PrAudioMetersStrip(modifier: Modifier = Modifier) {
             .padding(vertical = 6.dp, horizontal = 3.dp)
     ) {
         Text("dB", color = PrTheme.TextDim, fontSize = 8.sp)
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(3.dp))
+        // Clip LED indicators (red when either channel hits near 0 dBFS)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, bottom = 2.dp)
+        ) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(1.dp))
+                    .background(if (levels.leftClip) Color(0xFFFF3B30) else Color(0xFF281212))
+            )
+            Box(
+                Modifier
+                    .weight(1f)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(1.dp))
+                    .background(if (levels.rightClip) Color(0xFFFF3B30) else Color(0xFF281212))
+            )
+        }
         Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             Column(
                 verticalArrangement = Arrangement.SpaceBetween,
@@ -1698,14 +1731,52 @@ private fun PrAudioMetersStrip(modifier: Modifier = Modifier) {
                     Text(m, color = PrTheme.TextDim, fontSize = 6.5.sp, fontFamily = FontFamily.Monospace)
                 }
             }
-            // Left & Right passive meter wells
+            // Left & Right live peak meter wells
             Row(modifier = Modifier.weight(1f).fillMaxHeight(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(1.dp)).background(Color(0xFF0E0E0E)).border(0.5.dp, PrTheme.BorderSubtle))
-                Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(1.dp)).background(Color(0xFF0E0E0E)).border(0.5.dp, PrTheme.BorderSubtle))
+                PrMeterChannelBar(fraction = levels.leftNorm, modifier = Modifier.weight(1f).fillMaxHeight())
+                PrMeterChannelBar(fraction = levels.rightNorm, modifier = Modifier.weight(1f).fillMaxHeight())
             }
         }
-        Spacer(Modifier.height(4.dp))
-        Text("−∞", color = PrTheme.TextDim, fontSize = 8.sp, fontFamily = FontFamily.Monospace)
-        Text("MUTE", color = PrTheme.TextDim, fontSize = 6.5.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(3.dp))
+        Text(
+            peakLabel,
+            color = if (levels.leftClip || levels.rightClip) Color(0xFFFF453A) else if (isLive) PrTheme.TextPrimary else PrTheme.TextDim,
+            fontSize = 8.sp,
+            fontFamily = FontFamily.Monospace
+        )
+        Text(
+            if (isLive) "L / R" else "IDLE",
+            color = if (isLive) Color(0xFF3AC49F) else PrTheme.TextDim,
+            fontSize = 6.5.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+private fun PrMeterChannelBar(fraction: Float, modifier: Modifier = Modifier) {
+    Canvas(
+        modifier = modifier
+            .clip(RoundedCornerShape(1.dp))
+            .background(Color(0xFF0E0E0E))
+            .border(0.5.dp, PrTheme.BorderSubtle)
+    ) {
+        val clamped = fraction.coerceIn(0f, 1f)
+        if (clamped <= 0.005f) return@Canvas
+        val barH = size.height * clamped
+        val top = size.height - barH
+        val brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+            0f to Color(0xFFFF3B30),   // 0 dB red
+            0.16f to Color(0xFFFFCC00), // -10 dB yellow
+            0.35f to Color(0xFF30D158), // -20 dB bright green
+            1f to Color(0xFF1B8A5A),    // -60 dB deep green
+            startY = 0f,
+            endY = size.height
+        )
+        drawRect(
+            brush = brush,
+            topLeft = Offset(0f, top),
+            size = Size(size.width, barH)
+        )
     }
 }

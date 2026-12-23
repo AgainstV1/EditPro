@@ -1,0 +1,381 @@
+package com.editpro.audio
+
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.os.Process
+import com.editpro.model.AssetKind
+import com.editpro.model.MediaAsset
+import com.editpro.model.ResolvedClip
+import com.editpro.model.TimelineTrack
+import com.editpro.model.TrackState
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+import kotlin.math.max
+
+/**
+ * Real-time low-latency stereo `AudioTrack` preview engine for EditPro.
+ *
+ * - Decodes audio tracks (`AUDIO`, `AUDIO2`) and embedded audio inside `VIDEO` clips
+ *   asynchronously into a byte-bounded (~64 MB) PCM cache using `MediaExtractor` + `MediaCodec`.
+ * - Mixes active clips in `1024`-frame (~23 ms) chunks with linear resampling, volume, fades,
+ *   volume automation keyframes, stereo pan, mute/solo, and JKL forward/reverse shuttle.
+ * - Publishes real stereo peak dBFS levels via [meterLevels] directly from the mixed PCM output.
+ */
+class LiveAudioEngine {
+
+    data class Snapshot(
+        val isPlaying: Boolean = false,
+        val playheadSec: Double = 0.0,
+        val playbackRate: Double = 1.0,
+        val clips: List<ResolvedClip> = emptyList(),
+        val assetsById: Map<String, MediaAsset> = emptyMap(),
+        val trackStates: Map<TimelineTrack, TrackState> = emptyMap()
+    )
+
+    private val _meterLevels = MutableStateFlow(AudioMixMath.AudioMeterLevels.SILENT)
+    val meterLevels: StateFlow<AudioMixMath.AudioMeterLevels> = _meterLevels.asStateFlow()
+
+    private val snapshotRef = AtomicReference(Snapshot())
+    private val released = AtomicBoolean(false)
+    private val decodeInFlight = HashSet<String>()
+    private val noAudioAssets = HashSet<String>()
+
+    // Byte-bounded LRU cache for decoded PCM (~64 MB budget)
+    private val maxCacheBytes = 64L * 1024L * 1024L
+    private val maxSingleAssetBytes = 24L * 1024L * 1024L // ~68s of 44.1kHz stereo 16-bit PCM per clip
+    private var cachedBytes = 0L
+    private val pcmCache = object : LinkedHashMap<String, AudioMixMath.DecodedPcm>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AudioMixMath.DecodedPcm>?): Boolean {
+            if (eldest != null && cachedBytes > maxCacheBytes && size > 1) {
+                cachedBytes -= eldest.value.byteSize
+                return true
+            }
+            return false
+        }
+    }
+
+    private val decodeExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "EditPro-Audio-Decode").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 }
+    }
+
+    private var audioThread: Thread? = null
+
+    @Volatile
+    private var audioCursorSec = 0.0
+
+    @Volatile
+    private var pendingSeekFlush = false
+
+    @Volatile
+    private var lastObservedPlayhead = 0.0
+
+    init {
+        startAudioThread()
+    }
+
+    fun updateState(snapshot: Snapshot) {
+        val prev = snapshotRef.getAndSet(snapshot)
+        if (!prev.isPlaying && snapshot.isPlaying) {
+            audioCursorSec = snapshot.playheadSec
+            lastObservedPlayhead = snapshot.playheadSec
+            pendingSeekFlush = true
+        } else if (snapshot.isPlaying && abs(snapshot.playheadSec - lastObservedPlayhead) > 0.18) {
+            audioCursorSec = snapshot.playheadSec
+            pendingSeekFlush = true
+        }
+        lastObservedPlayhead = snapshot.playheadSec
+
+        // Warm decode cache for any audio-bearing clips in background
+        for (rc in snapshot.clips) {
+            val asset = rc.clip.assetId?.let { snapshot.assetsById[it] } ?: continue
+            if (AudioMixMath.hasPreviewAudio(rc.clip.track, asset)) {
+                prefetchAsset(asset)
+            }
+        }
+    }
+
+    fun notifySeek(seconds: Double) {
+        audioCursorSec = max(0.0, seconds)
+        lastObservedPlayhead = audioCursorSec
+        pendingSeekFlush = true
+    }
+
+    fun prefetchAsset(asset: MediaAsset) {
+        if (released.get()) return
+        if (asset.kind != AssetKind.AUDIO && asset.kind != AssetKind.VIDEO) return
+        val path = asset.localPath ?: return
+        if (path.isBlank()) return
+
+        synchronized(pcmCache) {
+            if (pcmCache.containsKey(asset.id) || asset.id in noAudioAssets || asset.id in decodeInFlight) {
+                return
+            }
+            decodeInFlight.add(asset.id)
+        }
+
+        decodeExecutor.execute {
+            val decoded = runCatching { decodeAudioToPcm(path, maxSingleAssetBytes) }.getOrNull()
+            synchronized(pcmCache) {
+                decodeInFlight.remove(asset.id)
+                if (decoded == null || decoded.frameCount == 0) {
+                    noAudioAssets.add(asset.id)
+                } else {
+                    val prev = pcmCache.put(asset.id, decoded)
+                    if (prev != null) cachedBytes -= prev.byteSize
+                    cachedBytes += decoded.byteSize
+                }
+            }
+        }
+    }
+
+    private fun startAudioThread() {
+        val thread = Thread({
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
+            val blockFrames = 1024
+            val pcmBlock = ShortArray(blockFrames * AudioMixMath.CHANNELS)
+            var track: AudioTrack? = null
+            var wasPlaying = false
+
+            try {
+                track = createAudioTrack(blockFrames)
+                track?.play()
+
+                while (!released.get()) {
+                    val snap = snapshotRef.get()
+                    if (!snap.isPlaying || snap.playbackRate == 0.0) {
+                        if (wasPlaying) {
+                            runCatching {
+                                track?.pause()
+                                track?.flush()
+                            }
+                            wasPlaying = false
+                        }
+                        val curMeters = _meterLevels.value
+                        if (curMeters.leftDb > AudioMixMath.MIN_DB || curMeters.rightDb > AudioMixMath.MIN_DB) {
+                            _meterLevels.value = AudioMixMath.decayMeters(curMeters)
+                        }
+                        Thread.sleep(24)
+                        continue
+                    }
+
+                    if (!wasPlaying) {
+                        runCatching { track?.play() }
+                        wasPlaying = true
+                    }
+
+                    if (pendingSeekFlush) {
+                        pendingSeekFlush = false
+                        runCatching {
+                            track?.pause()
+                            track?.flush()
+                            track?.play()
+                        }
+                    }
+
+                    // Keep audio cursor gently locked to monotonic playhead clock (within ~80ms)
+                    val drift = snap.playheadSec - audioCursorSec
+                    if (abs(drift) > 0.14) {
+                        audioCursorSec = snap.playheadSec
+                    }
+
+                    val cacheSnapshot: Map<String, AudioMixMath.DecodedPcm> = synchronized(pcmCache) {
+                        HashMap(pcmCache)
+                    }
+
+                    val startSec = audioCursorSec
+                    val mixed = AudioMixMath.mixBlock(
+                        clips = snap.clips,
+                        assetsById = snap.assetsById,
+                        decodedByAssetId = cacheSnapshot,
+                        trackStates = snap.trackStates,
+                        startTimelineSec = startSec,
+                        frameCount = blockFrames,
+                        outPcm = pcmBlock,
+                        sampleRate = AudioMixMath.SAMPLE_RATE,
+                        playbackRate = snap.playbackRate
+                    )
+
+                    if (mixed) {
+                        _meterLevels.value = AudioMixMath.computeMeterLevels(
+                            pcm = pcmBlock,
+                            frameCount = blockFrames,
+                            previous = _meterLevels.value
+                        )
+                    } else {
+                        pcmBlock.fill(0)
+                        val curMeters = _meterLevels.value
+                        if (curMeters.leftDb > AudioMixMath.MIN_DB || curMeters.rightDb > AudioMixMath.MIN_DB) {
+                            _meterLevels.value = AudioMixMath.decayMeters(curMeters, decayDb = 3.2f)
+                        }
+                    }
+
+                    val at = track
+                    if (at != null && at.state == AudioTrack.STATE_INITIALIZED) {
+                        at.write(pcmBlock, 0, pcmBlock.size, AudioTrack.WRITE_BLOCKING)
+                    } else {
+                        Thread.sleep(22)
+                    }
+
+                    audioCursorSec = max(0.0, startSec + (blockFrames.toDouble() / AudioMixMath.SAMPLE_RATE) * snap.playbackRate)
+                }
+            } catch (_: InterruptedException) {
+                // Clean exit
+            } finally {
+                runCatching { track?.stop() }
+                runCatching { track?.release() }
+                _meterLevels.value = AudioMixMath.AudioMeterLevels.SILENT
+            }
+        }, "EditPro-Live-Audio").apply {
+            isDaemon = true
+        }
+        audioThread = thread
+        thread.start()
+    }
+
+    private fun createAudioTrack(blockFrames: Int): AudioTrack? = runCatching {
+        val minBuf = AudioTrack.getMinBufferSize(
+            AudioMixMath.SAMPLE_RATE,
+            AudioFormat.CHANNEL_OUT_STEREO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(blockFrames * AudioMixMath.CHANNELS * 2)
+        val bufferSize = max(minBuf, blockFrames * AudioMixMath.CHANNELS * 2 * 3)
+        AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(AudioMixMath.SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                    .build()
+            )
+            .setBufferSizeInBytes(bufferSize)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+    }.getOrNull()
+
+    private fun decodeAudioToPcm(path: String, maxBytes: Long): AudioMixMath.DecodedPcm? {
+        if (!File(path).exists()) return null
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        try {
+            extractor.setDataSource(path)
+            var trackIndex = -1
+            var format: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                val mime = f.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("audio/")) {
+                    trackIndex = i
+                    format = f
+                    break
+                }
+            }
+            if (trackIndex < 0 || format == null) return null
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
+
+            extractor.selectTrack(trackIndex)
+            codec = MediaCodec.createDecoderByType(mime)
+            codec.configure(format, null, null, 0)
+            codec.start()
+
+            var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            val chunks = ArrayList<ShortArray>()
+            var totalShorts = 0L
+            val maxShorts = maxBytes / 2L
+            val info = MediaCodec.BufferInfo()
+            var inputDone = false
+            var outputDone = false
+
+            while (!outputDone && !released.get() && totalShorts < maxShorts) {
+                if (!inputDone) {
+                    val inIdx = codec.dequeueInputBuffer(10_000L)
+                    if (inIdx >= 0) {
+                        val buffer = codec.getInputBuffer(inIdx)
+                        val size = if (buffer != null) extractor.readSampleData(buffer, 0) else -1
+                        if (size < 0) {
+                            codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            codec.queueInputBuffer(inIdx, 0, size, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+
+                val outIdx = codec.dequeueOutputBuffer(info, 10_000L)
+                when {
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val of = codec.outputFormat
+                        sampleRate = of.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        channels = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    }
+                    outIdx >= 0 -> {
+                        if (info.size > 0) {
+                            val outBuf = codec.getOutputBuffer(outIdx)
+                            if (outBuf != null) {
+                                outBuf.position(info.offset)
+                                outBuf.limit(info.offset + info.size)
+                                val count = info.size / 2
+                                val remaining = (maxShorts - totalShorts).toInt().coerceAtLeast(0)
+                                val copyCount = count.coerceAtMost(remaining)
+                                if (copyCount > 0) {
+                                    val shorts = ShortArray(copyCount)
+                                    outBuf.asShortBuffer().get(shorts, 0, copyCount)
+                                    chunks.add(shorts)
+                                    totalShorts += copyCount
+                                }
+                            }
+                        }
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
+                    }
+                }
+            }
+
+            if (chunks.isEmpty()) return null
+            val pcm = ShortArray(totalShorts.toInt())
+            var offset = 0
+            for (chunk in chunks) {
+                chunk.copyInto(pcm, offset)
+                offset += chunk.size
+            }
+            return AudioMixMath.DecodedPcm(
+                pcm = pcm,
+                sampleRate = sampleRate.coerceAtLeast(8000),
+                channels = channels.coerceIn(1, 2)
+            )
+        } catch (_: Exception) {
+            return null
+        } finally {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            runCatching { extractor.release() }
+        }
+    }
+
+    fun release() {
+        if (!released.compareAndSet(false, true)) return
+        audioThread?.interrupt()
+        decodeExecutor.shutdownNow()
+        synchronized(pcmCache) {
+            pcmCache.clear()
+            cachedBytes = 0L
+        }
+    }
+}

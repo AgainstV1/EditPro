@@ -1444,7 +1444,7 @@ fun PrAudioPanel(state: EditorUiState, vm: EditorViewModel) {
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
-            "Audio export encodes AAC via MediaCodec. Live preview audio playback is not yet implemented.",
+            "Live stereo AudioTrack preview plays audio tracks and video clip audio with volume, fades, pan, mute/solo, and JKL shuttle. Export uses AAC via MediaCodec.",
             color = PrTheme.TextMuted,
             fontSize = 9.5.sp,
             modifier = Modifier
@@ -1473,15 +1473,23 @@ fun PrAudioPanel(state: EditorUiState, vm: EditorViewModel) {
                     PrToggleChip("M", ts.muted, activeColor = PrTheme.Danger) { vm.toggleTrackMute(track) }
                     PrToggleChip("S", ts.solo, activeColor = PrTheme.Warning) { vm.toggleTrackSolo(track) }
                     Spacer(Modifier.weight(1f))
-                    Text("Exported", color = PrTheme.TextDim, fontSize = 9.sp)
+                    Text(if (ts.muted) "Muted" else if (ts.solo) "Solo" else "Live", color = PrTheme.TextDim, fontSize = 9.sp)
                 }
             }
         }
 
         if (clip != null) {
-            PrAccordionSection(title = "Clip Gain & Fades · ${clip.label}", defaultOpen = true) {
+            PrAccordionSection(title = "Clip Gain, Pan & Fades · ${clip.label}", defaultOpen = true) {
                 PrParamRow("Volume", "${clip.volume.roundToInt()}%") {
                     PrSlimSlider(clip.volume.toFloat(), 0f..200f) { v -> vm.updateSelected { it.copy(volume = v.toDouble()) } }
+                }
+                val panLabel = when {
+                    clip.audioPan < -2.0 -> "L ${(-clip.audioPan).roundToInt()}"
+                    clip.audioPan > 2.0 -> "R ${clip.audioPan.roundToInt()}"
+                    else -> "Center"
+                }
+                PrParamRow("Pan", panLabel) {
+                    PrSlimSlider(clip.audioPan.toFloat(), -100f..100f) { v -> vm.updateSelected { it.copy(audioPan = v.toDouble()) } }
                 }
                 PrParamRow("Fade In", "%.1fs".format(clip.fadeInAudio)) {
                     PrSlimSlider(clip.fadeInAudio.toFloat(), 0f..5f) { v -> vm.updateSelected { it.copy(fadeInAudio = v.toDouble()) } }

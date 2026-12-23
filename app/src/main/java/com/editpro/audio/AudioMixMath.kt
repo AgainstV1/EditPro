@@ -1,0 +1,235 @@
+package com.editpro.audio
+
+import com.editpro.model.AssetKind
+import com.editpro.model.MediaAsset
+import com.editpro.model.ResolvedClip
+import com.editpro.model.TimelineEngine
+import com.editpro.model.TimelineTrack
+import com.editpro.model.TrackState
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.log10
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+
+/**
+ * Pure-Kotlin real-time stereo PCM mixer, panner, resampler, and dBFS peak meter math
+ * shared by [LiveAudioEngine].
+ *
+ * Kept completely free of `android.*` imports so every math path is directly unit-testable on JVM.
+ */
+object AudioMixMath {
+
+    const val SAMPLE_RATE = 44_100
+    const val CHANNELS = 2
+    const val MIN_DB = -60f
+    const val CLIP_THRESHOLD = 32_760
+
+    /** Decoded interleaved 16-bit signed PCM buffer for one media asset. */
+    class DecodedPcm(
+        val pcm: ShortArray,
+        val sampleRate: Int,
+        val channels: Int
+    ) {
+        val frameCount: Int get() = if (channels > 0) pcm.size / channels else 0
+        val byteSize: Long get() = pcm.size.toLong() * 2L
+    }
+
+    /** Real-time stereo peak levels computed directly from mixed PCM samples written to AudioTrack. */
+    data class AudioMeterLevels(
+        val leftDb: Float = MIN_DB,
+        val rightDb: Float = MIN_DB,
+        val leftNorm: Float = 0f,
+        val rightNorm: Float = 0f,
+        val leftClip: Boolean = false,
+        val rightClip: Boolean = false
+    ) {
+        companion object {
+            val SILENT = AudioMeterLevels()
+        }
+    }
+
+    /** Returns true when a clip on [track] should be audible under current mute/hidden/solo flags. */
+    fun isTrackAudible(
+        track: TimelineTrack,
+        trackStates: Map<TimelineTrack, TrackState>
+    ): Boolean {
+        val ts = trackStates[track]
+        if (ts?.muted == true || ts?.hidden == true) return false
+        val anySolo = TimelineTrack.entries.any { t ->
+            (t.isAudio || t.isVisual) && trackStates[t]?.solo == true
+        }
+        return !anySolo || ts?.solo == true
+    }
+
+    /** Returns true for clips that can contribute live preview audio (`AUDIO`, `AUDIO2`, or `VIDEO` assets). */
+    fun hasPreviewAudio(clipTrack: TimelineTrack, asset: MediaAsset?): Boolean {
+        if (asset == null) return false
+        return clipTrack.isAudio || (clipTrack.isVisual && asset.kind == AssetKind.VIDEO)
+    }
+
+    /** Maps dBFS in `[MIN_DB, 0]` to normalized bar height `[0f, 1f]` using a gentle pro-meter curve. */
+    fun dbToMeterFraction(db: Float): Float {
+        if (!db.isFinite() || db <= MIN_DB) return 0f
+        if (db >= 0f) return 1f
+        return ((db - MIN_DB) / -MIN_DB).coerceIn(0f, 1f)
+    }
+
+    private fun linearToDb(peak: Float): Float {
+        if (peak <= 1e-4f) return MIN_DB
+        val db = (20.0 * log10(peak.toDouble())).toFloat()
+        return db.coerceIn(MIN_DB, 0f)
+    }
+
+    /**
+     * Mixes [frameCount] stereo frames starting at [startTimelineSec] advancing by [playbackRate]
+     * per frame into [outPcm] (length must be >= `frameCount * CHANNELS`).
+     *
+     * Supports:
+     * - Linear-interpolation resampling (handles any source sample rate & `clip.speed`)
+     * - Forward (`> 0`) and reverse (`< 0`) JKL shuttle playback
+     * - Per-clip `volume`, `audioPan` (`-100..+100`), fades, and `volumeKeyframes`
+     * - Track mute, hidden, and solo resolution
+     *
+     * Returns `true` if at least one clip wrote non-silent samples into [outPcm].
+     */
+    fun mixBlock(
+        clips: List<ResolvedClip>,
+        assetsById: Map<String, MediaAsset>,
+        decodedByAssetId: Map<String, DecodedPcm>,
+        trackStates: Map<TimelineTrack, TrackState>,
+        startTimelineSec: Double,
+        frameCount: Int,
+        outPcm: ShortArray,
+        sampleRate: Int = SAMPLE_RATE,
+        playbackRate: Double = 1.0
+    ): Boolean {
+        val needed = frameCount * CHANNELS
+        if (frameCount <= 0 || outPcm.size < needed || playbackRate == 0.0 || !startTimelineSec.isFinite()) {
+            return false
+        }
+
+        val accL = FloatArray(frameCount)
+        val accR = FloatArray(frameCount)
+        var mixedAny = false
+
+        val dt = playbackRate / sampleRate.coerceAtLeast(8000).toDouble()
+        val endTimelineSec = startTimelineSec + dt * frameCount
+        val winMin = min(startTimelineSec, endTimelineSec)
+        val winMax = max(startTimelineSec, endTimelineSec)
+
+        for (rc in clips) {
+            val clip = rc.clip
+            if (!isTrackAudible(clip.track, trackStates)) continue
+            val asset = clip.assetId?.let { assetsById[it] } ?: continue
+            if (!hasPreviewAudio(clip.track, asset)) continue
+            if (rc.end < winMin || rc.start > winMax) continue
+            val decoded = decodedByAssetId[asset.id] ?: continue
+            if (decoded.frameCount <= 0) continue
+
+            val baseGain = (clip.volume / 100.0).coerceIn(0.0, 2.0)
+            if (baseGain <= 0.0) continue
+
+            // Constant-power stereo pan law from clip.audioPan in [-100, +100]
+            val panNorm = (clip.audioPan / 100.0).coerceIn(-1.0, 1.0)
+            val angle = (panNorm + 1.0) * (Math.PI * 0.25)
+            val panL = cos(angle).toFloat() * 1.4142135f
+            val panR = sin(angle).toFloat() * 1.4142135f
+
+            val srcRate = decoded.sampleRate
+            val srcCh = decoded.channels
+            val srcPcm = decoded.pcm
+            val maxSrcFrame = decoded.frameCount - 1
+
+            for (n in 0 until frameCount) {
+                val timelineSec = startTimelineSec + n * dt
+                val localT = timelineSec - rc.start
+                if (localT < 0.0 || localT > rc.duration) continue
+
+                val srcSec = clip.trimIn + localT * clip.speed
+                if (srcSec < 0.0) continue
+                val srcFrameF = srcSec * srcRate
+                val i0 = floor(srcFrameF).toInt()
+                if (i0 < 0 || i0 > maxSrcFrame) continue
+                val i1 = min(i0 + 1, maxSrcFrame)
+                val frac = (srcFrameF - i0).toFloat()
+
+                val gain = (baseGain * TimelineEngine.audioEnvelope(clip, localT, rc.duration)).toFloat()
+                if (gain <= 0f) continue
+
+                val s0Base = i0 * srcCh
+                val s1Base = i1 * srcCh
+                val rawL = srcPcm[s0Base] + (srcPcm[s1Base] - srcPcm[s0Base]) * frac
+                val rawR = if (srcCh >= 2) {
+                    srcPcm[s0Base + 1] + (srcPcm[s1Base + 1] - srcPcm[s0Base + 1]) * frac
+                } else {
+                    rawL
+                }
+
+                accL[n] += (rawL / 32768f) * gain * panL
+                accR[n] += (rawR / 32768f) * gain * panR
+                mixedAny = true
+            }
+        }
+
+        if (!mixedAny) {
+            for (i in 0 until needed) outPcm[i] = 0
+            return false
+        }
+
+        for (n in 0 until frameCount) {
+            val l = (accL[n].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+            val r = (accR[n].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+            val base = n * CHANNELS
+            outPcm[base] = l
+            outPcm[base + 1] = r
+        }
+        return true
+    }
+
+    /** Computes smoothed stereo peak dBFS meter levels directly from interleaved 16-bit PCM. */
+    fun computeMeterLevels(
+        pcm: ShortArray,
+        frameCount: Int,
+        previous: AudioMeterLevels = AudioMeterLevels.SILENT,
+        decayDbPerBlock: Float = 2.6f
+    ): AudioMeterLevels {
+        var maxL = 0
+        var maxR = 0
+        val count = min(frameCount, pcm.size / CHANNELS)
+        for (n in 0 until count) {
+            val l = abs(pcm[n * CHANNELS].toInt())
+            val r = abs(pcm[n * CHANNELS + 1].toInt())
+            if (l > maxL) maxL = l
+            if (r > maxR) maxR = r
+        }
+        val instL = linearToDb(maxL / 32768f)
+        val instR = linearToDb(maxR / 32768f)
+        val lDb = max(instL, (previous.leftDb - decayDbPerBlock).coerceAtLeast(MIN_DB))
+        val rDb = max(instR, (previous.rightDb - decayDbPerBlock).coerceAtLeast(MIN_DB))
+        return AudioMeterLevels(
+            leftDb = lDb,
+            rightDb = rDb,
+            leftNorm = dbToMeterFraction(lDb),
+            rightNorm = dbToMeterFraction(rDb),
+            leftClip = maxL >= CLIP_THRESHOLD,
+            rightClip = maxR >= CLIP_THRESHOLD
+        )
+    }
+
+    /** Smoothly decays meter bars toward `-60 dB` when playback stops or is silent. */
+    fun decayMeters(previous: AudioMeterLevels, decayDb: Float = 4.5f): AudioMeterLevels {
+        val lDb = (previous.leftDb - decayDb).coerceAtLeast(MIN_DB)
+        val rDb = (previous.rightDb - decayDb).coerceAtLeast(MIN_DB)
+        return AudioMeterLevels(
+            leftDb = lDb,
+            rightDb = rDb,
+            leftNorm = dbToMeterFraction(lDb),
+            rightNorm = dbToMeterFraction(rDb),
+            leftClip = false,
+            rightClip = false
+        )
+    }
+}

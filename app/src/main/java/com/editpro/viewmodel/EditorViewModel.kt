@@ -5,6 +5,8 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.editpro.audio.AudioMixMath
+import com.editpro.audio.LiveAudioEngine
 import com.editpro.effects.EffectDefinition
 import com.editpro.effects.EffectKind
 import com.editpro.effects.EffectLibrary
@@ -90,6 +92,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val _ui = MutableStateFlow(EditorUiState())
     val ui: StateFlow<EditorUiState> = _ui.asStateFlow()
 
+    private val liveAudioEngine = LiveAudioEngine()
+    val audioMeters: StateFlow<AudioMixMath.AudioMeterLevels> = liveAudioEngine.meterLevels
+
     private val undoStack = ArrayDeque<EditorUiState>()
     private val redoStack = ArrayDeque<EditorUiState>()
     private var playJob: Job? = null
@@ -105,6 +110,25 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             effects = loaded.effects,
             effectErrors = loaded.errors
         )
+        viewModelScope.launch {
+            _ui.collect { s ->
+                liveAudioEngine.updateState(
+                    LiveAudioEngine.Snapshot(
+                        isPlaying = s.isPlaying,
+                        playheadSec = s.playheadSec,
+                        playbackRate = s.playbackRate,
+                        clips = s.resolvedClips,
+                        assetsById = s.assetsById,
+                        trackStates = s.trackStates
+                    )
+                )
+            }
+        }
+    }
+
+    override fun onCleared() {
+        liveAudioEngine.release()
+        super.onCleared()
     }
 
     fun setLook(id: String?) {
@@ -851,6 +875,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun seek(seconds: Double) {
         val clamped = seconds.coerceIn(0.0, max(0.0, _ui.value.durationSec))
         _ui.value = _ui.value.copy(playheadSec = clamped)
+        liveAudioEngine.notifySeek(clamped)
         if (_ui.value.isPlaying) {
             playAnchorSec = clamped
             playAnchorNanos = System.nanoTime()
