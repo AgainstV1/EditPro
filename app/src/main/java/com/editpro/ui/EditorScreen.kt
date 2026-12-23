@@ -1,6 +1,5 @@
 package com.editpro.ui
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,28 +22,26 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.editpro.media.MediaBitmapCache
-import com.editpro.model.AssetKind
+import com.editpro.effects.EffectKind
+import com.editpro.gpu.GpuPreviewView
 import com.editpro.model.ExportSettings
 import com.editpro.model.ResolvedClip
 import com.editpro.model.TimelineClip
@@ -102,7 +99,7 @@ fun EditorScreen(
                     modifier = Modifier.height(190.dp).fillMaxWidth()
                 )
             }
-            if (showMedia || state.selectedClip != null) {
+            if (showMedia || state.selectedClip != null || state.effects.isNotEmpty()) {
                 Inspector(vm = vm, state = state, showMedia = showMedia, onAdd = vm::addToTimeline)
             }
         }
@@ -111,11 +108,14 @@ fun EditorScreen(
     if (showExport) {
         ExportSheet(
             settings = state.exportSettings,
+            useGpu = state.useGpuExport,
             exporting = state.isExporting,
             progress = state.exportProgress,
             status = state.exportStatus,
             onChange = vm::setExportSettings,
+            onToggleGpu = vm::setUseGpuExport,
             onExport = vm::export,
+            onCancel = vm::cancelExport,
             onDismiss = { showExport = false }
         )
     }
@@ -206,51 +206,22 @@ private fun BarButton(label: String, onClick: () -> Unit, enabled: Boolean = tru
 @Composable
 private fun Preview(state: EditorUiState, modifier: Modifier = Modifier) {
     val active = state.playheadResolved
-    val visual = active.firstOrNull { it.clip.track.isVisual && it.clip.assetId != null }
+    val hasVisual = active.any { it.clip.track.isVisual && it.clip.assetId != null }
     val texts = active.filter { it.clip.track == TimelineTrack.TEXT }
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier.background(Color.Black)
     ) {
-        if (visual == null) {
+        if (!hasVisual) {
             Text("No clip at playhead", color = TextDim, fontSize = 11.sp)
         } else {
-            val clip = visual.clip
-            val asset = clip.assetId?.let { state.assetsById[it] }
-            val local = state.playheadSec - visual.start
-            val anim = TimelineEngine.animatedProps(clip, local)
-            val frame by produceState<ImageBitmap?>(null, clip.id, (state.playheadSec * 8).toInt()) {
-                value = when {
-                    asset == null -> null
-                    asset.kind == AssetKind.IMAGE -> MediaBitmapCache.loadImage(asset.localPath)
-                    else -> MediaBitmapCache.loadVideoFrame(
-                        asset.localPath,
-                        local * clip.speed + clip.trimIn,
-                        asset.filmstripPaths,
-                        asset.durationSec
-                    )
-                }
-            }
-            frame?.let {
-                Image(
-                    bitmap = it,
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(6.dp)
-                        .graphicsLayer {
-                            alpha = (anim.opacity / 100.0).toFloat().coerceIn(0f, 1f)
-                            val sc = (anim.scale / 100.0).toFloat()
-                            scaleX = sc * if (clip.flipH) -1f else 1f
-                            scaleY = sc * if (clip.flipV) -1f else 1f
-                            rotationZ = anim.rotation.toFloat()
-                            translationX = (anim.x / 100.0 * size.width).toFloat()
-                            translationY = (anim.y / 100.0 * size.height).toFloat()
-                        }
-                )
-            }
+            GpuPreviewView(
+                state = state,
+                activeLook = state.activeLook,
+                activeTransition = state.activeTransition,
+                modifier = Modifier.fillMaxSize().padding(6.dp)
+            )
             texts.forEach { rc ->
                 val textAnim = TimelineEngine.animatedProps(rc.clip, state.playheadSec - rc.start)
                 Text(
@@ -272,7 +243,7 @@ private fun Preview(state: EditorUiState, modifier: Modifier = Modifier) {
             }
         }
         Text(
-            "${formatTimecode(state.playheadSec)} / ${formatTimecode(state.durationSec)}",
+            "${formatTimecode(state.playheadSec)} / ${formatTimecode(state.durationSec)} · GLES",
             color = TextDim,
             fontSize = 10.sp,
             fontFamily = FontFamily.Monospace,
@@ -426,6 +397,9 @@ private fun ClipBox(
 
 @Composable
 private fun Inspector(vm: EditorViewModel, state: EditorUiState, showMedia: Boolean, onAdd: (com.editpro.model.MediaAsset) -> Unit) {
+    val looks = state.effects.filter { it.kind == EffectKind.LOOK }
+    val transitions = state.effects.filter { it.kind == EffectKind.TRANSITION }
+
     Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier
@@ -433,6 +407,7 @@ private fun Inspector(vm: EditorViewModel, state: EditorUiState, showMedia: Bool
             .fillMaxHeight()
             .background(Panel)
             .border(0.5.dp, Line)
+            .verticalScroll(rememberScrollState())
             .padding(10.dp)
     ) {
         if (showMedia) {
@@ -452,6 +427,30 @@ private fun Inspector(vm: EditorViewModel, state: EditorUiState, showMedia: Bool
                 }
             }
             if (state.assets.isEmpty()) Text("No media imported", color = TextDim, fontSize = 10.sp)
+        }
+
+        if (looks.isNotEmpty()) {
+            SectionLabel("LOOKS (GPU)")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                BarButton("None", onClick = { vm.setLook(null) }, primary = state.activeLookId == null)
+                looks.forEach { eff ->
+                    BarButton(eff.name, onClick = { vm.setLook(eff.id) }, primary = state.activeLookId == eff.id)
+                }
+            }
+        }
+
+        if (transitions.isNotEmpty()) {
+            SectionLabel("3D TRANSITIONS (GPU)")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                BarButton("None", onClick = { vm.setTransition(null) }, primary = state.activeTransitionId == null)
+                transitions.forEach { eff ->
+                    BarButton(eff.name, onClick = { vm.setTransition(eff.id) }, primary = state.activeTransitionId == eff.id)
+                }
+            }
+        }
+
+        if (state.effectErrors.isNotEmpty()) {
+            Text("${state.effectErrors.size} effect file(s) failed validation", color = TextDim, fontSize = 9.sp)
         }
 
         val clip = state.selectedClip
@@ -532,11 +531,14 @@ private fun SectionLabel(text: String) {
 @Composable
 private fun ExportSheet(
     settings: ExportSettings,
+    useGpu: Boolean,
     exporting: Boolean,
     progress: Int,
     status: String,
     onChange: (ExportSettings) -> Unit,
+    onToggleGpu: (Boolean) -> Unit,
     onExport: () -> Unit,
+    onCancel: () -> Unit,
     onDismiss: () -> Unit
 ) {
     Box(
@@ -554,6 +556,10 @@ private fun ExportSheet(
         ) {
             Text("Export", color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                BarButton("GPU (GLES)", onClick = { onToggleGpu(true) }, enabled = !exporting, primary = useGpu)
+                BarButton("CPU Fallback", onClick = { onToggleGpu(false) }, enabled = !exporting, primary = !useGpu)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("854x480", "1280x720", "1920x1080").forEach { res ->
                     BarButton(res, onClick = { onChange(settings.copy(resolution = res)) }, primary = settings.resolution == res)
                 }
@@ -567,7 +573,11 @@ private fun ExportSheet(
                 Text("$status  $progress%", color = TextDim, fontSize = 11.sp)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BarButton(if (exporting) "Working..." else "Export", onClick = onExport, enabled = !exporting, primary = true)
+                if (exporting) {
+                    BarButton("Cancel", onClick = onCancel)
+                } else {
+                    BarButton("Export", onClick = onExport, primary = true)
+                }
                 BarButton("Close", onClick = onDismiss)
             }
             if (!exporting && status.isNotEmpty()) {

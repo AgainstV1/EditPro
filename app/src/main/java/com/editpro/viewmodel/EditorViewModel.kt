@@ -5,6 +5,10 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.editpro.effects.EffectDefinition
+import com.editpro.effects.EffectKind
+import com.editpro.effects.EffectLibrary
+import com.editpro.gpu.GpuVideoExporter
 import com.editpro.media.GalleryPublisher
 import com.editpro.media.MediaEngine
 import com.editpro.media.NativeVideoExporter
@@ -48,13 +52,22 @@ data class EditorUiState(
     val toast: String? = null,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
-    val exportSettings: ExportSettings = ExportSettings()
+    val exportSettings: ExportSettings = ExportSettings(),
+    val effects: List<EffectDefinition> = emptyList(),
+    val effectErrors: List<String> = emptyList(),
+    val activeLookId: String? = null,
+    val activeTransitionId: String? = null,
+    val useGpuExport: Boolean = true
 ) {
     val assetsById: Map<String, MediaAsset> get() = assets.associateBy { it.id }
     val resolvedClips: List<ResolvedClip> get() = TimelineEngine.starts(clips, assetsById)
     val selectedClip: TimelineClip? get() = clips.find { it.id == selectedClipId }
     val playheadResolved: List<ResolvedClip>
         get() = resolvedClips.filter { playheadSec >= it.start && playheadSec <= it.end }
+    val activeLook: EffectDefinition?
+        get() = effects.firstOrNull { it.id == activeLookId && it.kind == EffectKind.LOOK }
+    val activeTransition: EffectDefinition?
+        get() = effects.firstOrNull { it.id == activeTransitionId && it.kind == EffectKind.TRANSITION }
 }
 
 class EditorViewModel(application: Application) : AndroidViewModel(application) {
@@ -65,10 +78,31 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val undoStack = ArrayDeque<EditorUiState>()
     private val redoStack = ArrayDeque<EditorUiState>()
     private var playJob: Job? = null
+    private var exportJob: Job? = null
     private var toastJob: Job? = null
 
     private var playAnchorSec = 0.0
     private var playAnchorNanos = 0L
+
+    init {
+        val loaded = EffectLibrary.load(application)
+        _ui.value = _ui.value.copy(
+            effects = loaded.effects,
+            effectErrors = loaded.errors
+        )
+    }
+
+    fun setLook(id: String?) {
+        _ui.value = _ui.value.copy(activeLookId = id)
+    }
+
+    fun setTransition(id: String?) {
+        _ui.value = _ui.value.copy(activeTransitionId = id)
+    }
+
+    fun setUseGpuExport(enabled: Boolean) {
+        _ui.value = _ui.value.copy(useGpuExport = enabled)
+    }
 
     // ---------------------------------------------------------------- history
 
@@ -314,19 +348,39 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (s.clips.isEmpty()) { toast("Nothing to export"); return }
         pause()
         _ui.value = s.copy(isExporting = true, exportProgress = 0, exportStatus = "Preparing")
-        viewModelScope.launch {
-            val result = runCatching {
-                NativeVideoExporter.exportProjectToMp4(
-                    context = getApplication(),
-                    projectName = _ui.value.projectName,
-                    clips = _ui.value.clips,
-                    assetsById = _ui.value.assetsById,
-                    trackStates = _ui.value.trackStates,
-                    settings = _ui.value.exportSettings
-                ) { pct, status ->
-                    _ui.value = _ui.value.copy(exportProgress = pct, exportStatus = status)
+        exportJob?.cancel()
+        exportJob = viewModelScope.launch {
+            val result = try {
+                val cur = _ui.value
+                if (cur.useGpuExport) {
+                    GpuVideoExporter.exportProjectToMp4(
+                        context = getApplication(),
+                        projectName = cur.projectName,
+                        clips = cur.clips,
+                        assetsById = cur.assetsById,
+                        trackStates = cur.trackStates,
+                        settings = cur.exportSettings,
+                        activeLook = cur.activeLook,
+                        activeTransition = cur.activeTransition
+                    ) { pct, status ->
+                        _ui.value = _ui.value.copy(exportProgress = pct, exportStatus = status)
+                    }
+                } else {
+                    NativeVideoExporter.exportProjectToMp4(
+                        context = getApplication(),
+                        projectName = cur.projectName,
+                        clips = cur.clips,
+                        assetsById = cur.assetsById,
+                        trackStates = cur.trackStates,
+                        settings = cur.exportSettings
+                    ) { pct, status ->
+                        _ui.value = _ui.value.copy(exportProgress = pct, exportStatus = status)
+                    }
                 }
-            }.getOrElse { error ->
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _ui.value = _ui.value.copy(isExporting = false, exportStatus = "Cancelled")
+                throw e
+            } catch (error: Exception) {
                 com.editpro.media.ExportResult(
                     success = false,
                     message = error.message ?: "Export failed"
@@ -353,6 +407,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun cancelExport() {
+        exportJob?.cancel()
+        exportJob = null
         _ui.value = _ui.value.copy(isExporting = false, exportStatus = "Cancelled")
     }
 
