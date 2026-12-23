@@ -115,16 +115,98 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun undo() {
         val previous = undoStack.removeLastOrNull() ?: return
-        redoStack.addLast(_ui.value.copy(toast = null))
-        _ui.value = previous.copy(canUndo = undoStack.isNotEmpty(), canRedo = redoStack.isNotEmpty())
+        val cur = _ui.value
+        redoStack.addLast(cur.copy(toast = null))
+        _ui.value = previous.copy(
+            canUndo = undoStack.isNotEmpty(),
+            canRedo = redoStack.isNotEmpty(),
+            effects = cur.effects,
+            effectErrors = cur.effectErrors,
+            useGpuExport = cur.useGpuExport
+        )
         recalc()
     }
 
     fun redo() {
         val next = redoStack.removeLastOrNull() ?: return
-        undoStack.addLast(_ui.value.copy(toast = null))
-        _ui.value = next.copy(canUndo = undoStack.isNotEmpty(), canRedo = redoStack.isNotEmpty())
+        val cur = _ui.value
+        undoStack.addLast(cur.copy(toast = null))
+        _ui.value = next.copy(
+            canUndo = undoStack.isNotEmpty(),
+            canRedo = redoStack.isNotEmpty(),
+            effects = cur.effects,
+            effectErrors = cur.effectErrors,
+            useGpuExport = cur.useGpuExport
+        )
         recalc()
+    }
+
+    fun toggleTrackLock(track: TimelineTrack) {
+        val cur = _ui.value.trackStates[track] ?: TrackState()
+        _ui.value = _ui.value.copy(trackStates = _ui.value.trackStates + (track to cur.copy(locked = !cur.locked)))
+    }
+
+    fun toggleTrackHidden(track: TimelineTrack) {
+        val cur = _ui.value.trackStates[track] ?: TrackState()
+        _ui.value = _ui.value.copy(trackStates = _ui.value.trackStates + (track to cur.copy(hidden = !cur.hidden)))
+    }
+
+    fun toggleTrackMute(track: TimelineTrack) {
+        val cur = _ui.value.trackStates[track] ?: TrackState()
+        _ui.value = _ui.value.copy(trackStates = _ui.value.trackStates + (track to cur.copy(muted = !cur.muted)))
+    }
+
+    fun toggleTrackSolo(track: TimelineTrack) {
+        val cur = _ui.value.trackStates[track] ?: TrackState()
+        _ui.value = _ui.value.copy(trackStates = _ui.value.trackStates + (track to cur.copy(solo = !cur.solo)))
+    }
+
+    fun addMarker() {
+        snap()
+        val t = _ui.value.playheadSec
+        val m = TimelineMarker(time = t, label = "M${_ui.value.markers.size + 1}")
+        _ui.value = _ui.value.copy(markers = (_ui.value.markers + m).sortedBy { it.time })
+        toast("Marker added")
+    }
+
+    fun addSolidColor(hex: String = "#1E293B", name: String = "Color Matte") {
+        snap()
+        val asset = MediaAsset(
+            id = generateUid(),
+            name = name,
+            kind = com.editpro.model.AssetKind.COLOR,
+            durationSec = 4.0,
+            colorHex = hex
+        )
+        val end = _ui.value.resolvedClips.filter { it.clip.track == TimelineTrack.VIDEO }.maxOfOrNull { it.end } ?: 0.0
+        val clip = TimelineClip(
+            id = generateUid(),
+            assetId = asset.id,
+            track = TimelineTrack.VIDEO,
+            startAt = end,
+            trimIn = 0.0,
+            trimOut = 4.0,
+            label = name
+        )
+        _ui.value = _ui.value.copy(
+            assets = _ui.value.assets + asset,
+            clips = _ui.value.clips + clip,
+            selectedClipId = clip.id
+        )
+        recalc()
+        toast("Added $name")
+    }
+
+    fun stepFrames(frames: Int) {
+        val fps = _ui.value.exportSettings.fps.coerceIn(24, 60)
+        seek(_ui.value.playheadSec + frames.toDouble() / fps)
+    }
+
+    fun removeKeyframeAt(index: Int) {
+        val clip = _ui.value.selectedClip ?: return
+        if (index !in clip.keyframes.indices) return
+        snap()
+        updateSelected { c -> c.copy(keyframes = c.keyframes.filterIndexed { i, _ -> i != index }) }
     }
 
     private fun recalc() {
@@ -448,6 +530,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 runCatching { ProjectSerializer.deserializeProject(file.readText()) }.getOrNull()
             }
             if (loaded == null) { toast("Could not open project"); return@launch }
+            val prev = _ui.value
             undoStack.clear()
             redoStack.clear()
             _ui.value = EditorUiState(
@@ -455,7 +538,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 assets = loaded.assets,
                 clips = loaded.clips,
                 markers = loaded.markers,
-                playheadSec = 0.0
+                playheadSec = 0.0,
+                effects = prev.effects,
+                effectErrors = prev.effectErrors,
+                useGpuExport = prev.useGpuExport
             )
             recalc()
             toast("Opened ${loaded.name}")
@@ -464,9 +550,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun newProject() {
         pause()
+        val prev = _ui.value
         undoStack.clear()
         redoStack.clear()
-        _ui.value = EditorUiState()
+        _ui.value = EditorUiState(
+            effects = prev.effects,
+            effectErrors = prev.effectErrors,
+            useGpuExport = prev.useGpuExport
+        )
     }
 
     fun listProjects(): List<String> {
