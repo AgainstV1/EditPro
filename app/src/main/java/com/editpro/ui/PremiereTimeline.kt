@@ -1,6 +1,7 @@
 package com.editpro.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,21 +30,28 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -52,6 +60,8 @@ import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
@@ -61,17 +71,158 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.ExperimentalFoundationApi
+import com.editpro.model.AssetKind
+import com.editpro.model.MediaAsset
 import com.editpro.model.ResolvedClip
 import com.editpro.model.TimelineClip
+import com.editpro.model.TimelineEngine
 import com.editpro.model.TimelineTrack
 import com.editpro.model.TrackState
 import com.editpro.viewmodel.EditorUiState
 import com.editpro.viewmodel.EditorViewModel
+import com.editpro.viewmodel.PremiereEditOps
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+/** Active cross-panel drag state from Project Bin into the Timeline. */
+data class BinDragState(
+    val asset: MediaAsset,
+    val pointerInRoot: Offset,
+    val hoveredTrack: TimelineTrack? = null,
+    val resolvedTrack: TimelineTrack? = null,
+    val targetStartSec: Double? = null,
+    val snappedToSec: Double? = null,
+    val isLockedTarget: Boolean = false
+)
+
+/** Hoisted root-coordinate coordinator enabling sibling Project Bin → Timeline drag-and-drop. */
+class BinDragController {
+    var active by mutableStateOf<BinDragState?>(null)
+        private set
+
+    var timelineViewportInRoot: Rect? = null
+    val laneBoundsInRoot = mutableStateMapOf<TimelineTrack, Rect>()
+    var pxPerSec: Float = 46f
+    var hScrollPx: Int = 0
+    var density: Float = 1f
+
+    fun start(asset: MediaAsset, startInRoot: Offset) {
+        active = BinDragState(asset = asset, pointerInRoot = startInRoot)
+    }
+
+    fun move(pointerInRoot: Offset, state: EditorUiState) {
+        val current = active ?: return
+        val vp = timelineViewportInRoot
+        if (vp == null || !vp.contains(pointerInRoot)) {
+            active = current.copy(
+                pointerInRoot = pointerInRoot,
+                hoveredTrack = null,
+                resolvedTrack = null,
+                targetStartSec = null,
+                snappedToSec = null,
+                isLockedTarget = false
+            )
+            return
+        }
+
+        val hoveredTrack = OrderedTracks.firstOrNull { track ->
+            laneBoundsInRoot[track]?.let { r -> pointerInRoot.y in r.top..r.bottom } == true
+        }
+        if (hoveredTrack == null) {
+            active = current.copy(
+                pointerInRoot = pointerInRoot,
+                hoveredTrack = null,
+                resolvedTrack = null,
+                targetStartSec = null,
+                snappedToSec = null,
+                isLockedTarget = false
+            )
+            return
+        }
+
+        val resolvedTrack = PremiereEditOps.resolveDropTrack(
+            asset = current.asset,
+            rawTrack = hoveredTrack,
+            sourcePatchVideo = state.sourcePatchVideo,
+            sourcePatchAudio = state.sourcePatchAudio
+        )
+        val isLocked = state.trackStates[resolvedTrack]?.locked == true
+
+        val safeDensity = density.coerceAtLeast(0.5f)
+        val safePxPerSec = pxPerSec.coerceAtLeast(1f)
+        val xInContentPx = (pointerInRoot.x - vp.left) + hScrollPx
+        val desiredSec = max(0.0, (xInContentPx / safeDensity) / safePxPerSec.toDouble())
+        val dur = max(0.1, current.asset.durationSec)
+
+        val snappedTarget = if (state.snapEnabled) {
+            findSnapTargetSec(
+                desiredStartSec = desiredSec,
+                durationSec = dur,
+                track = resolvedTrack,
+                excludeClipId = "",
+                scalePxPerSec = safePxPerSec.toDouble(),
+                resolvedClips = state.resolvedClips,
+                playheadSec = state.playheadSec
+            )
+        } else null
+
+        val targetStart = TimelineEngine.resolveTimelineStart(
+            desired = desiredSec,
+            duration = dur,
+            track = resolvedTrack,
+            clipId = "",
+            scalePxPerSec = safePxPerSec.toDouble(),
+            direction = 0.0,
+            allClips = state.clips,
+            assetsById = state.assetsById,
+            playhead = state.playheadSec,
+            magneticSnap = state.snapEnabled
+        )
+
+        active = current.copy(
+            pointerInRoot = pointerInRoot,
+            hoveredTrack = hoveredTrack,
+            resolvedTrack = resolvedTrack,
+            targetStartSec = targetStart,
+            snappedToSec = snappedTarget,
+            isLockedTarget = isLocked
+        )
+    }
+
+    fun finish(onDrop: (MediaAsset, TimelineTrack, Double) -> Unit) {
+        val cur = active
+        active = null
+        if (cur != null && cur.resolvedTrack != null && cur.targetStartSec != null && !cur.isLockedTarget) {
+            onDrop(cur.asset, cur.resolvedTrack, cur.targetStartSec)
+        }
+    }
+
+    fun cancel() {
+        active = null
+    }
+}
+
+private fun findSnapTargetSec(
+    desiredStartSec: Double,
+    durationSec: Double,
+    track: TimelineTrack,
+    excludeClipId: String,
+    scalePxPerSec: Double,
+    resolvedClips: List<ResolvedClip>,
+    playheadSec: Double
+): Double? {
+    if (scalePxPerSec <= 0.0) return null
+    val candidates = mutableListOf<Pair<Double, Double>>() // (edgeTime, distPx)
+    resolvedClips.filter { it.clip.id != excludeClipId && it.clip.track == track }.forEach { q ->
+        candidates.add(q.start to abs((desiredStartSec + durationSec - q.start) * scalePxPerSec))
+        candidates.add(q.end to abs((desiredStartSec - q.end) * scalePxPerSec))
+    }
+    candidates.add(playheadSec to abs((desiredStartSec - playheadSec) * scalePxPerSec))
+    return candidates.filter { it.second <= 11.0 }.minByOrNull { it.second }?.first
+}
 
 /** Ordered Premiere Pro track stack: titles & upper video above divider, audio below. */
 private val OrderedTracks = listOf(
@@ -110,15 +261,6 @@ private fun TimelineTrack.clipAccent(): Color = when (this) {
     TimelineTrack.AUDIO2 -> PrTheme.ClipAudio2Wave
 }
 
-private fun hasFxApplied(clip: TimelineClip): Boolean {
-    val f = clip.filters
-    return clip.keyframes.isNotEmpty() ||
-        f.brightness != 100.0 || f.contrast != 100.0 || f.saturation != 100.0 ||
-        f.temperature != 0.0 || f.tint != 0.0 || f.vignette != 0.0 ||
-        f.sepia != 0.0 || f.invert != 0.0 ||
-        f.liftR != 0.0 || f.gammaR != 0.0 || f.gainR != 0.0
-}
-
 @Composable
 fun PrTimelinePanel(
     state: EditorUiState,
@@ -131,6 +273,7 @@ fun PrTimelinePanel(
     onFocus: () -> Unit,
     compact: Boolean,
     showAudioMeters: Boolean,
+    dragController: BinDragController? = null,
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
@@ -138,6 +281,14 @@ fun PrTimelinePanel(
     val scope = rememberCoroutineScope()
     val hScroll = rememberScrollState()
     val vScroll = rememberScrollState()
+    var clipDragSnapSec by remember { mutableStateOf<Double?>(null) }
+
+    // Keep drag controller synchronized with live zoom/scroll/density
+    dragController?.let { dc ->
+        dc.pxPerSec = pxPerSec
+        dc.hScrollPx = hScroll.value
+        dc.density = density.density
+    }
 
     val headerWidth = if (compact) 84.dp else 128.dp
     val trackHeight = if (compact) 32.dp else 36.dp
@@ -145,8 +296,11 @@ fun PrTimelinePanel(
     val totalSec = max(20.0, state.durationSec + 8.0)
     val contentWidthDp: Dp = (totalSec * pxPerSec).toFloat().dp
     val resolved = state.resolvedClips
+    val activeDrag = dragController?.active
+    val activeSnapFlashSec = clipDragSnapSec ?: activeDrag?.snappedToSec
 
-    val borderColor = if (focused) PrTheme.BlueFocusBorder else PrTheme.BorderSubtle
+    val borderColor = if (focused) PrTheme.BlueFocusBorder else PrTheme.BorderHairline
+    val panelShape = RoundedCornerShape(PrTheme.RadiusPanel)
     val cursorIcon = when (activeTool) {
         PremiereTool.RAZOR -> PointerIcon.Crosshair
         PremiereTool.HAND -> PointerIcon.Hand
@@ -157,13 +311,13 @@ fun PrTimelinePanel(
     Row(
         modifier = modifier
             .fillMaxSize()
-            .clip(RoundedCornerShape(3.dp))
+            .clip(panelShape)
             .background(PrTheme.BgPanel)
-            .border(if (focused) 1.25.dp else 0.75.dp, borderColor, RoundedCornerShape(3.dp))
+            .border(if (focused) 1.25.dp else PrTheme.Hairline, borderColor, panelShape)
             .clickable(onClick = onFocus)
     ) {
         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-            // Sequence tab header bar
+            // Sequence tab header bar with active blue accent strip
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -172,13 +326,23 @@ fun PrTimelinePanel(
                     .background(PrTheme.BgPanelHeader)
                     .padding(horizontal = 8.dp)
             ) {
-                Box(
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                        .clip(RoundedCornerShape(topStart = PrTheme.RadiusControl, topEnd = PrTheme.RadiusControl))
                         .background(PrTheme.BgPanel)
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(
+                        Modifier
+                            .width(88.dp)
+                            .height(1.5.dp)
+                            .background(PrTheme.BlueBright)
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
                         Text("×", color = PrTheme.TextMuted, fontSize = 10.sp)
                         Text(
                             "Sequence 01 · ${state.projectName}",
@@ -199,7 +363,7 @@ fun PrTimelinePanel(
                 PrGlyph(PrIcon.MENU, tint = PrTheme.TextMuted, size = 10.dp)
             }
 
-            Box(Modifier.fillMaxWidth().height(1.dp).background(PrTheme.Divider))
+            Box(Modifier.fillMaxWidth().height(PrTheme.Hairline).background(PrTheme.BorderHairline))
 
             // Main Timeline Area: Fixed Left Track Headers + Scrollable Track Lanes
             Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -252,7 +416,7 @@ fun PrTimelinePanel(
                         }
                     }
 
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(PrTheme.Divider))
+                    Box(Modifier.fillMaxWidth().height(PrTheme.Hairline).background(PrTheme.BorderHairline))
 
                     // Scrollable track headers (mirrors lane vertical scroll)
                     Column(
@@ -284,7 +448,7 @@ fun PrTimelinePanel(
                     }
                 }
 
-                Box(Modifier.width(1.dp).fillMaxHeight().background(PrTheme.BorderStrong))
+                Box(Modifier.width(PrTheme.Hairline).fillMaxHeight().background(PrTheme.BorderHairline))
 
                 // Right column: Ruler + Tracks + Playhead with Wheel/Pinch Zoom & Scroll
                 Box(
@@ -292,6 +456,9 @@ fun PrTimelinePanel(
                         .weight(1f)
                         .fillMaxHeight()
                         .background(PrTheme.BgTimelineLane)
+                        .onGloballyPositioned { coords ->
+                            dragController?.timelineViewportInRoot = coords.boundsInRoot()
+                        }
                         .pointerHoverIcon(cursorIcon)
                         .pointerInput(pxPerSec) {
                             awaitPointerEventScope {
@@ -375,13 +542,25 @@ fun PrTimelinePanel(
                                     drawLine(PrTheme.Border, Offset(subX, h - 6f), Offset(subX, h - 3f), strokeWidth = 1f)
                                 }
 
-                                // In/Out work area shade on ruler
+                                // In/Out work area shade + crisp `[` / `]` bracket caps on ruler
                                 val mIn = state.markInSec
                                 val mOut = state.markOutSec
                                 if (mIn != null || mOut != null) {
                                     val x1 = ((mIn ?: 0.0) * pxSec).toFloat()
                                     val x2 = ((mOut ?: state.durationSec) * pxSec).toFloat()
-                                    drawRect(PrTheme.InOutShade, Offset(x1, 0f), androidx.compose.ui.geometry.Size(max(2f, x2 - x1), h))
+                                    drawRect(PrTheme.InOutShade, Offset(x1, 0f), Size(max(2f, x2 - x1), h))
+                                    val capLen = 6f
+                                    val capColor = Color(0xFFDCEBFF)
+                                    if (mIn != null) {
+                                        drawRect(capColor, Offset(x1, 0f), Size(2f, h))
+                                        drawLine(capColor, Offset(x1, 1f), Offset(x1 + capLen, 1f), strokeWidth = 2f)
+                                        drawLine(capColor, Offset(x1, h - 1f), Offset(x1 + capLen, h - 1f), strokeWidth = 2f)
+                                    }
+                                    if (mOut != null) {
+                                        drawRect(capColor, Offset(x2 - 2f, 0f), Size(2f, h))
+                                        drawLine(capColor, Offset(x2, 1f), Offset(x2 - capLen, 1f), strokeWidth = 2f)
+                                        drawLine(capColor, Offset(x2, h - 1f), Offset(x2 - capLen, h - 1f), strokeWidth = 2f)
+                                    }
                                 }
 
                                 // Premiere-style thin render status bar along bottom of ruler
@@ -389,7 +568,7 @@ fun PrTimelinePanel(
                                 drawRect(
                                     renderBarColor,
                                     Offset(0f, h - 2.5f),
-                                    androidx.compose.ui.geometry.Size((max(0.0, state.durationSec) * pxSec).toFloat(), 2.5f)
+                                    Size((max(0.0, state.durationSec) * pxSec).toFloat(), 2.5f)
                                 )
                             }
 
@@ -437,7 +616,7 @@ fun PrTimelinePanel(
                             }
                         }
 
-                        Box(Modifier.width(contentWidthDp).height(1.dp).background(PrTheme.Divider))
+                        Box(Modifier.width(contentWidthDp).height(PrTheme.Hairline).background(PrTheme.BorderHairline))
 
                         // Scrollable track lanes
                         Box(
@@ -452,12 +631,28 @@ fun PrTimelinePanel(
                                         Box(Modifier.fillMaxWidth().height(2.dp).background(PrTheme.BorderStrong))
                                     }
                                     val laneBg = if (idx % 2 == 0) PrTheme.BgTimelineLane else PrTheme.BgTimelineLaneAlt
+                                    val trackState = state.trackStates[track] ?: TrackState()
                                     val trackClips = resolved.filter { it.clip.track == track }
+                                    val throughEditPairs = remember(trackClips) {
+                                        PremiereEditOps.findThroughEditPairs(trackClips)
+                                    }
+                                    val isDropTarget = activeDrag?.resolvedTrack == track
+                                    val dropLocked = isDropTarget && activeDrag?.isLockedTarget == true
+
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(trackHeight)
-                                            .background(laneBg)
+                                            .background(
+                                                when {
+                                                    dropLocked -> PrTheme.Danger.copy(alpha = 0.16f)
+                                                    isDropTarget -> PrTheme.BlueSoft
+                                                    else -> laneBg
+                                                }
+                                            )
+                                            .onGloballyPositioned { coords ->
+                                                dragController?.laneBoundsInRoot?.set(track, coords.boundsInRoot())
+                                            }
                                             .clipToBounds()
                                             .pointerInput(activeTool, track, pxPerSec) {
                                                 detectTapGestures { pos ->
@@ -479,6 +674,24 @@ fun PrTimelinePanel(
                                                 }
                                             }
                                     ) {
+                                        // Locked track diagonal hatch (Premiere Pro style)
+                                        if (trackState.locked) {
+                                            Canvas(Modifier.fillMaxSize()) {
+                                                val step = 12f * density.density
+                                                val h = size.height
+                                                var x = -h
+                                                while (x < size.width + h) {
+                                                    drawLine(
+                                                        color = Color(0x16FFFFFF),
+                                                        start = Offset(x, h),
+                                                        end = Offset(x + h, 0f),
+                                                        strokeWidth = 1f
+                                                    )
+                                                    x += step
+                                                }
+                                            }
+                                        }
+
                                         // In/Out column tint
                                         val mIn = state.markInSec
                                         val mOut = state.markOutSec
@@ -495,17 +708,128 @@ fun PrTimelinePanel(
                                         }
 
                                         trackClips.forEach { rc ->
+                                            val partner = throughEditPairs.firstOrNull {
+                                                it.first.clip.id == rc.clip.id || it.second.clip.id == rc.clip.id
+                                            }
                                             PrTimelineClipBlock(
                                                 rc = rc,
                                                 selected = rc.clip.id == state.selectedClipId,
                                                 activeTool = activeTool,
                                                 pxPerSec = pxPerSec,
                                                 trackHeight = trackHeight,
+                                                trackState = trackState,
+                                                throughEditPair = partner,
                                                 state = state,
                                                 vm = vm,
+                                                onSnapFlash = { clipDragSnapSec = it },
                                                 onFocus = onFocus,
                                                 onHaptic = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
                                             )
+                                        }
+
+                                        // Through-edit `⋈` bowtie seam marker (clickable to join!)
+                                        throughEditPairs.forEach { (left, right) ->
+                                            val seamX = (right.start * pxPerSec).dp
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .offset(x = seamX - 8.dp, y = (trackHeight - 14.dp) / 2f)
+                                                    .size(16.dp, 14.dp)
+                                                    .clip(RoundedCornerShape(3.dp))
+                                                    .background(Color(0xCC111113))
+                                                    .border(PrTheme.Hairline, Color(0xAAFFFFFF), RoundedCornerShape(3.dp))
+                                                    .clickable(enabled = !trackState.locked) {
+                                                        vm.joinThroughEdit(left.clip.id, right.clip.id)
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    }
+                                            ) {
+                                                Canvas(Modifier.size(10.dp, 7.dp)) {
+                                                    val p = Path().apply {
+                                                        moveTo(0f, 0f)
+                                                        lineTo(size.width / 2f, size.height / 2f)
+                                                        lineTo(0f, size.height)
+                                                        close()
+                                                        moveTo(size.width, 0f)
+                                                        lineTo(size.width / 2f, size.height / 2f)
+                                                        lineTo(size.width, size.height)
+                                                        close()
+                                                    }
+                                                    drawPath(p, Color.White)
+                                                }
+                                            }
+                                        }
+
+                                        // Live drag-and-drop highlight border + translucent ghost clip preview
+                                        if (isDropTarget && activeDrag != null) {
+                                            val hlColor = if (dropLocked) PrTheme.Danger else PrTheme.BlueBright
+                                            Box(
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .height(1.dp)
+                                                    .align(Alignment.TopCenter)
+                                                    .background(hlColor)
+                                            )
+                                            Box(
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .height(1.dp)
+                                                    .align(Alignment.BottomCenter)
+                                                    .background(hlColor)
+                                            )
+                                            val ghostStart = activeDrag.targetStartSec
+                                            if (ghostStart != null) {
+                                                val gxDp = (ghostStart * pxPerSec).dp
+                                                val gwDp = max(24f, (activeDrag.asset.durationSec * pxPerSec).toFloat()).dp
+                                                Box(
+                                                    modifier = Modifier
+                                                        .offset(x = gxDp, y = 2.dp)
+                                                        .width(gwDp)
+                                                        .height(trackHeight - 4.dp)
+                                                        .alpha(0.72f)
+                                                        .clip(RoundedCornerShape(3.dp))
+                                                        .background(
+                                                            if (dropLocked) PrTheme.Danger.copy(alpha = 0.55f)
+                                                            else track.clipFill().copy(alpha = 0.65f)
+                                                        )
+                                                        .border(
+                                                            width = 1.25.dp,
+                                                            color = if (dropLocked) PrTheme.Danger else Color.White,
+                                                            shape = RoundedCornerShape(3.dp)
+                                                        )
+                                                ) {
+                                                    Box(
+                                                        Modifier
+                                                            .fillMaxWidth()
+                                                            .height(3.dp)
+                                                            .background(if (dropLocked) PrTheme.Danger else track.clipAccent())
+                                                    )
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Text(
+                                                            if (dropLocked) "Locked" else activeDrag.asset.name,
+                                                            color = Color.White,
+                                                            fontSize = 8.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        if (!dropLocked && gwDp > 56.dp) {
+                                                            Text(
+                                                                formatSmpte(activeDrag.asset.durationSec, state.exportSettings.fps).takeLast(5),
+                                                                color = Color(0xDDEEFFFD),
+                                                                fontSize = 7.5.sp,
+                                                                fontFamily = FontFamily.Monospace
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                     Box(Modifier.fillMaxWidth().height(0.75.dp).background(PrTheme.BorderSubtle))
@@ -514,13 +838,52 @@ fun PrTimelinePanel(
                         }
                     }
 
-                    // Blue Vertical Playhead + Classic Flat-Top Pentagon Handle (tracks horizontal scroll)
+                    // Magnetic snap flash line (1.5dp cyan-white vertical guide + tiny diamond cap)
+                    if (activeSnapFlashSec != null) {
+                        val snapX = (activeSnapFlashSec * pxPerSec).dp - with(density) { hScroll.value.toDp() }
+                        val rulerHDp = if (compact) 48.dp else 50.dp
+                        if (snapX >= (-4).dp && snapX <= 2200.dp) {
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset((snapX.toPx() - 0.75.dp.toPx()).roundToInt(), 0) }
+                                    .width(1.5.dp)
+                                    .fillMaxHeight()
+                                    .background(Color(0xEE7CE8FF))
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset((snapX.toPx() - 4.dp.toPx()).roundToInt(), (rulerHDp.toPx() - 4.dp.toPx()).roundToInt()) }
+                                    .size(8.dp)
+                            ) {
+                                Canvas(Modifier.fillMaxSize()) {
+                                    val r = size.width / 2f
+                                    val p = Path().apply {
+                                        moveTo(r, 0f)
+                                        lineTo(size.width, r)
+                                        lineTo(r, size.height)
+                                        lineTo(0f, r)
+                                        close()
+                                    }
+                                    drawPath(p, Color(0xFF7CE8FF))
+                                }
+                            }
+                        }
+                    }
+
+                    // Blue Vertical Playhead + Classic Flat-Top Pentagon Handle (crisp 1dp stem w/ dark casing)
                     val playheadX = (state.playheadSec * pxPerSec).dp - with(density) { hScroll.value.toDp() }
                     if (playheadX >= (-8).dp && playheadX <= 2200.dp) {
                         Box(
                             modifier = Modifier
-                                .offset { IntOffset((playheadX.toPx() - 1f).roundToInt(), 0) }
-                                .width(2.dp)
+                                .offset { IntOffset((playheadX.toPx() - 1.5f).roundToInt(), 0) }
+                                .width(3.dp)
+                                .fillMaxHeight()
+                                .background(Color(0x88000000))
+                        )
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset((playheadX.toPx() - 0.5f).roundToInt(), 0) }
+                                .width(1.dp)
                                 .fillMaxHeight()
                                 .background(PrTheme.BlueBright)
                         )
@@ -539,13 +902,14 @@ fun PrTimelinePanel(
                                     close()
                                 }
                                 drawPath(p, PrTheme.BlueTimecode)
+                                drawPath(p, Color(0x66000000), style = Stroke(width = 1f))
                             }
                         }
                     }
                 }
             }
 
-            // Bottom Premiere-style hollow-circle zoom & scroll bar (○━━━━○)
+            // Bottom Premiere-style interactive hollow-circle zoom bar (○━━━━○)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -555,29 +919,63 @@ fun PrTimelinePanel(
                     .padding(horizontal = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text("−", color = PrTheme.TextMuted, fontSize = 11.sp, modifier = Modifier.clickable { onZoomChange((pxPerSec * 0.78f).coerceIn(10f, 220f)) })
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    Box(Modifier.size(8.dp).border(1.4.dp, PrTheme.TextSecondary, CircleShape))
+                Text(
+                    "−",
+                    color = PrTheme.TextMuted,
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(3.dp))
+                        .clickable { onZoomChange((pxPerSec * 0.78f).coerceIn(10f, 220f)) }
+                        .padding(horizontal = 3.dp)
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .pointerInput(Unit) {
+                            detectTapGestures { pos ->
+                                val frac = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                onZoomChange((10f + frac * 210f).coerceIn(10f, 220f))
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectHorizontalDragGestures { change, _ ->
+                                change.consume()
+                                val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                onZoomChange((10f + frac * 210f).coerceIn(10f, 220f))
+                            }
+                        }
+                ) {
+                    Box(Modifier.size(8.dp).border(1.3.dp, PrTheme.TextSecondary, CircleShape))
                     Box(Modifier.weight(1f).height(4.dp).clip(RoundedCornerShape(2.dp)).background(PrTheme.BgControlHover)) {
-                        val zoomFraction = ((pxPerSec - 10f) / 210f).coerceIn(0.08f, 1f)
+                        val zoomFraction = ((pxPerSec - 10f) / 210f).coerceIn(0.06f, 1f)
                         Box(
                             Modifier
                                 .fillMaxWidth(zoomFraction)
                                 .fillMaxHeight()
                                 .clip(RoundedCornerShape(2.dp))
-                                .background(PrTheme.BorderStrong)
+                                .background(PrTheme.BlueBright.copy(alpha = 0.75f))
                         )
                     }
-                    Box(Modifier.size(8.dp).border(1.4.dp, PrTheme.TextSecondary, CircleShape))
+                    Box(Modifier.size(8.dp).border(1.3.dp, PrTheme.TextSecondary, CircleShape))
                 }
-                Text("+", color = PrTheme.TextMuted, fontSize = 11.sp, modifier = Modifier.clickable { onZoomChange((pxPerSec * 1.28f).coerceIn(10f, 220f)) })
+                Text(
+                    "+",
+                    color = PrTheme.TextMuted,
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(3.dp))
+                        .clickable { onZoomChange((pxPerSec * 1.28f).coerceIn(10f, 220f)) }
+                        .padding(horizontal = 3.dp)
+                )
                 Text("${pxPerSec.roundToInt()}px/s", color = PrTheme.TextDim, fontSize = 8.5.sp, fontFamily = FontFamily.Monospace)
             }
         }
 
         // Right-side Premiere Audio Meters VU Strip (honest calibrated -∞ dB scale)
         if (showAudioMeters) {
-            Box(Modifier.width(1.dp).fillMaxHeight().background(PrTheme.Divider))
+            Box(Modifier.width(PrTheme.Hairline).fillMaxHeight().background(PrTheme.BorderHairline))
             PrAudioMetersStrip(modifier = Modifier.width(42.dp).fillMaxHeight())
         }
     }
@@ -713,230 +1111,567 @@ private fun PrTimelineClipBlock(
     activeTool: PremiereTool,
     pxPerSec: Float,
     trackHeight: Dp,
+    trackState: TrackState,
+    throughEditPair: Pair<ResolvedClip, ResolvedClip>?,
     state: EditorUiState,
     vm: EditorViewModel,
+    onSnapFlash: (Double?) -> Unit,
     onFocus: () -> Unit,
     onHaptic: () -> Unit
 ) {
     val clip = rc.clip
     val density = LocalDensity.current
+    val fps = state.exportSettings.fps
     val xDp = (rc.start * pxPerSec).dp
     val wDp = max(18f, (rc.duration * pxPerSec).toFloat()).dp
+
     var menuOpen by remember { mutableStateOf(false) }
-    var dragAccumX by remember { mutableFloatStateOf(0f) }
+    var dragOriginStartSec by remember { mutableDoubleStateOf(rc.start) }
+    var dragDeltaLabel by remember { mutableStateOf<String?>(null) }
 
     val baseFill = clip.track.clipFill()
     val accent = clip.track.clipAccent()
     val asset = clip.assetId?.let { state.assetsById[it] }
-    val fxOn = hasFxApplied(clip)
+    val isMediaOffline = clip.assetId != null && asset == null
+    val isDimmed = trackState.hidden || trackState.muted
+    val fxState = PremiereEditOps.fxBadgeState(clip)
+
+    val hasMediaLimits = asset != null && asset.kind != AssetKind.COLOR && asset.kind != AssetKind.IMAGE
+    val atMediaHead = hasMediaLimits && clip.trimIn <= 0.02
+    val atMediaTail = hasMediaLimits && asset != null &&
+        (clip.trimOut <= 0.0 || clip.trimOut >= asset.durationSec - 0.02)
+
+    val clipShape = RoundedCornerShape(3.dp)
 
     Box(
         modifier = Modifier
             .offset(x = xDp, y = 2.dp)
             .width(wDp)
             .height(trackHeight - 4.dp)
-            .clip(RoundedCornerShape(2.dp))
-            .background(baseFill)
-            .border(
-                width = if (selected) 1.6.dp else 0.75.dp,
-                color = if (selected) Color.White else Color(0x88000000),
-                shape = RoundedCornerShape(2.dp)
-            )
-            // Secondary-click (mouse right-click) opens Premiere context menu
-            .pointerInput(clip.id) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
-                            vm.select(clip.id)
-                            menuOpen = true
-                            event.changes.forEach { it.consume() }
-                        }
-                    }
-                }
-            }
-            .combinedClickable(
-                onClick = {
-                    onFocus()
-                    when (activeTool) {
-                        PremiereTool.RAZOR -> {
-                            vm.select(clip.id)
-                            vm.splitAtPlayhead()
-                            onHaptic()
-                        }
-                        PremiereTool.PEN -> {
-                            vm.select(clip.id)
-                            vm.toggleKeyframeAtPlayhead()
-                        }
-                        else -> vm.select(clip.id)
-                    }
-                },
-                onLongClick = {
-                    vm.select(clip.id)
-                    menuOpen = true
-                    onHaptic()
-                }
-            )
-            .pointerInput(clip.id, activeTool, pxPerSec) {
-                if (activeTool == PremiereTool.SELECTION || activeTool == PremiereTool.SLIDE || activeTool == PremiereTool.SLIP) {
-                    detectHorizontalDragGestures(
-                        onDragStart = {
-                            vm.select(clip.id)
-                            vm.snap()
-                            dragAccumX = 0f
-                        },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            dragAccumX += dragAmount
-                            val deltaSec = ((dragAmount / density.density) / pxPerSec).toDouble()
-                            if (activeTool == PremiereTool.SLIP) {
-                                vm.slipClip(clip.id, -deltaSec * clip.speed)
-                            } else {
-                                val latest = vm.ui.value.clips.find { it.id == clip.id } ?: clip
-                                vm.moveClip(clip.id, latest.track, latest.startAt + deltaSec)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .alpha(if (isDimmed) 0.42f else 1f)
+                .clip(clipShape)
+                .background(if (isMediaOffline) Color(0xFF4A1B1B) else baseFill)
+                .border(
+                    width = if (selected) 1.5.dp else 0.75.dp,
+                    color = when {
+                        selected -> Color.White
+                        isMediaOffline -> PrTheme.Danger.copy(alpha = 0.85f)
+                        else -> Color(0x88000000)
+                    },
+                    shape = clipShape
+                )
+                // Secondary-click (mouse right-click) opens Premiere context menu
+                .pointerInput(clip.id) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                                vm.select(clip.id)
+                                menuOpen = true
+                                event.changes.forEach { it.consume() }
                             }
                         }
-                    )
+                    }
                 }
-            }
-    ) {
-        // Clip top Premiere label strip
-        Box(Modifier.fillMaxWidth().height(4.dp).background(accent))
-
-        // Audio real waveform peaks (only when MediaAsset has analyzed peaks; flat quiet line otherwise!)
-        if (clip.track.isAudio) {
-            val peaks = asset?.waveformPeaks.orEmpty()
-            Canvas(Modifier.fillMaxSize().padding(top = 12.dp, bottom = 2.dp)) {
-                val midY = size.height / 2f
-                if (peaks.isEmpty()) {
-                    drawLine(accent.copy(alpha = 0.45f), Offset(0f, midY), Offset(size.width, midY), strokeWidth = 1f)
-                } else {
-                    val bars = peaks.size.coerceAtMost(80)
-                    val step = size.width / bars.coerceAtLeast(1)
-                    for (i in 0 until bars) {
-                        val amp = peaks[(i * peaks.size / bars).coerceIn(0, peaks.lastIndex)].coerceIn(0.05f, 1f)
-                        val barH = amp * size.height * 0.85f
-                        drawLine(
-                            accent,
-                            Offset(i * step + step * 0.5f, midY - barH / 2f),
-                            Offset(i * step + step * 0.5f, midY + barH / 2f),
-                            strokeWidth = max(1f, step * 0.65f)
+                .combinedClickable(
+                    onClick = {
+                        onFocus()
+                        when (activeTool) {
+                            PremiereTool.RAZOR -> {
+                                vm.select(clip.id)
+                                vm.splitAtPlayhead()
+                                onHaptic()
+                            }
+                            PremiereTool.PEN -> {
+                                vm.select(clip.id)
+                                vm.toggleKeyframeAtPlayhead()
+                            }
+                            else -> vm.select(clip.id)
+                        }
+                    },
+                    onLongClick = {
+                        vm.select(clip.id)
+                        menuOpen = true
+                        onHaptic()
+                    }
+                )
+                .pointerInput(clip.id, activeTool, pxPerSec) {
+                    if (activeTool == PremiereTool.SELECTION || activeTool == PremiereTool.SLIDE || activeTool == PremiereTool.SLIP) {
+                        var accumSec = 0.0
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                vm.select(clip.id)
+                                if (!trackState.locked) vm.snap()
+                                dragOriginStartSec = rc.start
+                                accumSec = 0.0
+                            },
+                            onDragEnd = {
+                                dragDeltaLabel = null
+                                onSnapFlash(null)
+                            },
+                            onDragCancel = {
+                                dragDeltaLabel = null
+                                onSnapFlash(null)
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                val deltaSec = ((dragAmount / density.density) / pxPerSec).toDouble()
+                                accumSec += deltaSec
+                                val s = vm.ui.value
+                                val latest = s.clips.find { it.id == clip.id } ?: clip
+                                if (activeTool == PremiereTool.SLIP) {
+                                    vm.slipClip(clip.id, -deltaSec * latest.speed)
+                                    val sign = if (accumSec >= 0) "+" else "−"
+                                    dragDeltaLabel = "Slip $sign${formatSmpte(abs(accumSec), fps).takeLast(8)}"
+                                    onSnapFlash(null)
+                                } else {
+                                    val desired = max(0.0, latest.startAt + deltaSec)
+                                    val dur = TimelineEngine.clipDuration(latest, s.assetsById)
+                                    val snapSec = if (s.snapEnabled) {
+                                        findSnapTargetSec(
+                                            desiredStartSec = desired,
+                                            durationSec = dur,
+                                            track = latest.track,
+                                            excludeClipId = clip.id,
+                                            scalePxPerSec = pxPerSec.toDouble(),
+                                            resolvedClips = s.resolvedClips,
+                                            playheadSec = s.playheadSec
+                                        )
+                                    } else null
+                                    onSnapFlash(snapSec)
+                                    vm.moveClip(clip.id, latest.track, desired, scalePxPerSec = pxPerSec.toDouble())
+                                    val after = vm.ui.value.clips.find { it.id == clip.id }?.startAt ?: desired
+                                    val netDelta = after - dragOriginStartSec
+                                    val sign = if (netDelta >= 0) "+" else "−"
+                                    dragDeltaLabel = "$sign${formatSmpte(abs(netDelta), fps)}"
+                                }
+                            }
                         )
                     }
                 }
+        ) {
+            // Clip top Premiere label strip
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .background(if (isMediaOffline) PrTheme.Danger else accent)
+            )
+
+            // Subtle media-offline diagonal stripe cue
+            if (isMediaOffline) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val step = 10f * density.density
+                    val h = size.height
+                    var x = -h
+                    while (x < size.width + h) {
+                        drawLine(
+                            color = PrTheme.Danger.copy(alpha = 0.25f),
+                            start = Offset(x, h),
+                            end = Offset(x + h, 0f),
+                            strokeWidth = 2f
+                        )
+                        x += step
+                    }
+                }
+            }
+
+            // Head/tail white corner media-limit triangles (Premiere Pro media boundary quirk)
+            if (hasMediaLimits && (atMediaHead || atMediaTail)) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val tri = 5.5f * density.density
+                    if (atMediaHead) {
+                        val p = Path().apply {
+                            moveTo(0f, 0f)
+                            lineTo(tri, 0f)
+                            lineTo(0f, tri)
+                            close()
+                        }
+                        drawPath(p, Color(0xEEFFFFFF))
+                    }
+                    if (atMediaTail) {
+                        val p = Path().apply {
+                            moveTo(size.width, 0f)
+                            lineTo(size.width - tri, 0f)
+                            lineTo(size.width, tri)
+                            close()
+                        }
+                        drawPath(p, Color(0xEEFFFFFF))
+                    }
+                }
+            }
+
+            // Audio real waveform peaks (only when MediaAsset has analyzed peaks; flat quiet line otherwise!)
+            if (clip.track.isAudio) {
+                val peaks = asset?.waveformPeaks.orEmpty()
+                Canvas(Modifier.fillMaxSize().padding(top = 12.dp, bottom = 2.dp)) {
+                    val midY = size.height / 2f
+                    if (peaks.isEmpty()) {
+                        drawLine(accent.copy(alpha = 0.45f), Offset(0f, midY), Offset(size.width, midY), strokeWidth = 1f)
+                    } else {
+                        val bars = peaks.size.coerceAtMost(80)
+                        val step = size.width / bars.coerceAtLeast(1)
+                        for (i in 0 until bars) {
+                            val amp = peaks[(i * peaks.size / bars).coerceIn(0, peaks.lastIndex)].coerceIn(0.05f, 1f)
+                            val barH = amp * size.height * 0.85f
+                            drawLine(
+                                accent,
+                                Offset(i * step + step * 0.5f, midY - barH / 2f),
+                                Offset(i * step + step * 0.5f, midY + barH / 2f),
+                                strokeWidth = max(1f, step * 0.65f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Clip filename + speed + color-coded fx badge
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 7.dp, end = 7.dp, top = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = when {
+                        isMediaOffline -> "Offline · ${clip.label}"
+                        clip.track == TimelineTrack.TEXT -> clip.text.ifBlank { "Title" }
+                        else -> clip.label
+                    },
+                    color = Color.White,
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (abs(clip.speed - 1.0) > 0.001 && wDp > 64.dp) {
+                    Text(
+                        "%.1fx".format(clip.speed),
+                        color = Color(0xFFDDEEFF),
+                        fontSize = 7.5.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                if (wDp > 42.dp) {
+                    val fxBg = when (fxState) {
+                        PremiereEditOps.FxBadgeState.COLOR_OR_FX -> PrTheme.FxBadgeActive
+                        PremiereEditOps.FxBadgeState.MOTION_ONLY -> PrTheme.Warning
+                        PremiereEditOps.FxBadgeState.NONE -> Color(0x66000000)
+                    }
+                    val fxFg = if (fxState == PremiereEditOps.FxBadgeState.MOTION_ONLY) Color(0xFF181204) else Color.White
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(fxBg)
+                            .padding(horizontal = 3.dp, vertical = 0.5.dp)
+                    ) {
+                        Text("fx", color = fxFg, fontSize = 7.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            // Keyframe diamonds along bottom edge of selected clips
+            if (selected && clip.keyframes.isNotEmpty() && wDp > 28.dp) {
+                val clipDur = max(0.1, rc.duration)
+                Canvas(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .padding(horizontal = 4.dp)
+                ) {
+                    val cy = size.height - 3.5f
+                    clip.keyframes.forEach { kf ->
+                        val kx = ((kf.time / clipDur) * size.width).toFloat().coerceIn(3f, size.width - 3f)
+                        val r = 2.8f * density.density * 0.7f
+                        val p = Path().apply {
+                            moveTo(kx, cy - r)
+                            lineTo(kx + r, cy)
+                            lineTo(kx, cy + r)
+                            lineTo(kx - r, cy)
+                            close()
+                        }
+                        drawPath(p, Color(0xFF7CE8FF))
+                    }
+                }
+            }
+
+            // Left trim handle (wide invisible touch target for Android fingers)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .width(12.dp)
+                    .fillMaxHeight()
+                    .pointerHoverIcon(PointerIcon.Default)
+                    .pointerInput(clip.id, pxPerSec) {
+                        var startOrig = 0.0
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                vm.select(clip.id)
+                                if (!trackState.locked) vm.snap()
+                                startOrig = rc.start
+                            },
+                            onDragEnd = {
+                                dragDeltaLabel = null
+                                onSnapFlash(null)
+                            },
+                            onDragCancel = {
+                                dragDeltaLabel = null
+                                onSnapFlash(null)
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                val deltaSec = ((dragAmount / density.density) / pxPerSec).toDouble()
+                                val latest = vm.ui.value.clips.find { it.id == clip.id } ?: clip
+                                val end = latest.startAt + TimelineEngine.clipDuration(latest, vm.ui.value.assetsById)
+                                val newStart = (latest.startAt + deltaSec).coerceIn(0.0, max(0.0, end - 0.1))
+                                vm.trimClip(clip.id, newStart, end)
+                                val net = newStart - startOrig
+                                val sign = if (net >= 0) "+" else "−"
+                                dragDeltaLabel = "$sign${formatSmpte(abs(net), fps)}"
+                            }
+                        )
+                    }
+            ) {
+                if (selected) {
+                    Box(Modifier.align(Alignment.CenterStart).width(3.dp).fillMaxHeight().background(PrTheme.RenderYellow))
+                }
+            }
+
+            // Right trim handle (Selection=trim, Ripple=ripple tail, Rate Stretch=speed stretch!)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(12.dp)
+                    .fillMaxHeight()
+                    .pointerInput(clip.id, activeTool, pxPerSec) {
+                        var endOrig = 0.0
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                vm.select(clip.id)
+                                if (!trackState.locked) vm.snap()
+                                endOrig = rc.end
+                            },
+                            onDragEnd = {
+                                dragDeltaLabel = null
+                                onSnapFlash(null)
+                            },
+                            onDragCancel = {
+                                dragDeltaLabel = null
+                                onSnapFlash(null)
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                val deltaSec = ((dragAmount / density.density) / pxPerSec).toDouble()
+                                val latest = vm.ui.value.clips.find { it.id == clip.id } ?: clip
+                                val end = latest.startAt + TimelineEngine.clipDuration(latest, vm.ui.value.assetsById)
+                                val newEnd = max(latest.startAt + 0.1, end + deltaSec)
+                                when (activeTool) {
+                                    PremiereTool.RIPPLE -> {
+                                        vm.rippleTrimTail(clip.id, newEnd)
+                                        val net = newEnd - endOrig
+                                        val sign = if (net >= 0) "+" else "−"
+                                        dragDeltaLabel = "$sign${formatSmpte(abs(net), fps)}"
+                                    }
+                                    PremiereTool.RATE_STRETCH -> {
+                                        vm.rateStretchClip(clip.id, newEnd)
+                                        val spd = vm.ui.value.clips.find { it.id == clip.id }?.speed ?: latest.speed
+                                        dragDeltaLabel = "%.2fx".format(spd)
+                                    }
+                                    else -> {
+                                        vm.trimClip(clip.id, latest.startAt, newEnd)
+                                        val net = newEnd - endOrig
+                                        val sign = if (net >= 0) "+" else "−"
+                                        dragDeltaLabel = "$sign${formatSmpte(abs(net), fps)}"
+                                    }
+                                }
+                            }
+                        )
+                    }
+            ) {
+                if (selected) {
+                    Box(Modifier.align(Alignment.CenterEnd).width(3.dp).fillMaxHeight().background(PrTheme.RenderYellow))
+                }
+            }
+
+            // Refined macOS + Premiere frosted dark right-click / long-press context menu
+            val localT = (state.playheadSec - clip.startAt).coerceAtLeast(0.0)
+            val atKf = PremiereEditOps.nearestKeyframeIndex(clip.keyframes, localT) >= 0
+            val hasClipboardClip = state.clipboardClip != null
+            val hasCopiedAttrs = state.copiedAttributes != null
+            val isLocked = trackState.locked
+            val menuShape = RoundedCornerShape(PrTheme.RadiusMenu)
+
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                modifier = Modifier
+                    .width(236.dp)
+                    .clip(menuShape)
+                    .background(PrTheme.BgMenuFrosted)
+                    .border(PrTheme.Hairline, PrTheme.MenuBorder, menuShape)
+            ) {
+                // Essentials
+                PrContextMenuItem("Add Edit (Split)", "Ctrl+K", enabled = !isLocked) {
+                    menuOpen = false; vm.splitAtPlayhead()
+                }
+                PrContextMenuItem("Add Marker at Playhead", "M") {
+                    menuOpen = false; vm.addMarker()
+                }
+                PrContextMenuItem("Ripple Trim Head", "Q", enabled = !isLocked) {
+                    menuOpen = false; vm.trimHeadToPlayhead()
+                }
+                PrContextMenuItem("Ripple Trim Tail", "W", enabled = !isLocked) {
+                    menuOpen = false; vm.trimTailToPlayhead()
+                }
+                PrContextMenuDivider()
+                PrContextMenuItem("Duplicate", "Ctrl+D", enabled = !isLocked) {
+                    menuOpen = false; vm.duplicateSelected()
+                }
+                PrContextMenuItem("Copy", "Ctrl+C") {
+                    menuOpen = false; vm.copySelected()
+                }
+                PrContextMenuItem("Paste at Playhead", "Ctrl+V", enabled = hasClipboardClip && !isLocked) {
+                    menuOpen = false; vm.pasteAtPlayhead()
+                }
+                PrContextMenuDivider()
+
+                // Power features (non-single-key actions)
+                PrContextMenuItem(
+                    label = if (atKf) "Remove Keyframe at Playhead" else "Add Keyframe at Playhead",
+                    hint = "P",
+                    enabled = !isLocked
+                ) {
+                    menuOpen = false; vm.toggleKeyframeAtPlayhead()
+                }
+                PrContextMenuItem("Copy Attributes", "") {
+                    menuOpen = false; vm.copyAttributes()
+                }
+                PrContextMenuItem("Paste Attributes", "", enabled = hasCopiedAttrs && !isLocked) {
+                    menuOpen = false; vm.pasteAttributes()
+                }
+                if (clip.track.isVisual) {
+                    if (clip.track != TimelineTrack.VIDEO2) {
+                        PrContextMenuItem("Send to V2 Overlay", "", enabled = !isLocked && state.trackStates[TimelineTrack.VIDEO2]?.locked != true) {
+                            menuOpen = false; vm.sendSelectedToTrack(TimelineTrack.VIDEO2)
+                        }
+                    }
+                    if (clip.track != TimelineTrack.OVERLAY) {
+                        PrContextMenuItem("Send to V3 Overlay", "", enabled = !isLocked && state.trackStates[TimelineTrack.OVERLAY]?.locked != true) {
+                            menuOpen = false; vm.sendSelectedToTrack(TimelineTrack.OVERLAY)
+                        }
+                    }
+                    if (clip.track != TimelineTrack.VIDEO) {
+                        PrContextMenuItem("Move to V1", "", enabled = !isLocked && state.trackStates[TimelineTrack.VIDEO]?.locked != true) {
+                            menuOpen = false; vm.sendSelectedToTrack(TimelineTrack.VIDEO)
+                        }
+                    }
+                } else if (clip.track.isAudio) {
+                    val altAudio = if (clip.track == TimelineTrack.AUDIO) TimelineTrack.AUDIO2 else TimelineTrack.AUDIO
+                    PrContextMenuItem("Move to ${altAudio.shortCode()}", "", enabled = !isLocked && state.trackStates[altAudio]?.locked != true) {
+                        menuOpen = false; vm.sendSelectedToTrack(altAudio)
+                    }
+                }
+                if (throughEditPair != null) {
+                    PrContextMenuItem("Join Through Edit", "⋈", enabled = !isLocked) {
+                        menuOpen = false; vm.joinThroughEdit(throughEditPair.first.clip.id, throughEditPair.second.clip.id)
+                    }
+                }
+                PrContextMenuDivider()
+                PrContextMenuItem("Reset Motion", "", enabled = !isLocked) {
+                    menuOpen = false; vm.resetClipTransform()
+                }
+                PrContextMenuItem("Reset Color", "", enabled = !isLocked) {
+                    menuOpen = false; vm.resetClipColor()
+                }
+                PrContextMenuItem(if (isLocked) "Unlock Track (${clip.track.shortCode()})" else "Lock Track (${clip.track.shortCode()})", "") {
+                    menuOpen = false; vm.toggleTrackLock(clip.track)
+                }
+                PrContextMenuDivider()
+                PrContextMenuItem("Ripple Delete", "Shift+Del", tint = PrTheme.Warning, enabled = !isLocked) {
+                    menuOpen = false; vm.rippleDeleteSelected()
+                }
+                PrContextMenuItem("Delete", "Del", tint = PrTheme.Danger, enabled = !isLocked) {
+                    menuOpen = false; vm.deleteSelected()
+                }
             }
         }
 
-        // Clip filename + speed + fx badge
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 7.dp, end = 7.dp, top = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            Text(
-                text = if (clip.track == TimelineTrack.TEXT) clip.text.ifBlank { "Title" } else clip.label,
-                color = Color.White,
-                fontSize = 8.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            if (clip.speed != 1.0 && wDp > 64.dp) {
+        // Live drag timecode delta pill above the clip/edge
+        dragDeltaLabel?.let { label ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = (-20).dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color(0xF0141416))
+                    .border(PrTheme.Hairline, PrTheme.BlueBright.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
                 Text(
-                    "%.1fx".format(clip.speed),
-                    color = Color(0xFFDDEEFF),
-                    fontSize = 7.5.sp,
+                    label,
+                    color = Color.White,
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Medium,
                     fontFamily = FontFamily.Monospace
                 )
             }
-            if (wDp > 42.dp) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(if (fxOn) PrTheme.FxBadgeActive else Color(0x66000000))
-                        .padding(horizontal = 3.dp, vertical = 0.5.dp)
-                ) {
-                    Text("fx", color = Color.White, fontSize = 7.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-
-        // Left trim handle (wide invisible touch target for Android fingers)
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .width(12.dp)
-                .fillMaxHeight()
-                .pointerHoverIcon(PointerIcon.Default)
-                .pointerInput(clip.id, pxPerSec) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { vm.select(clip.id); vm.snap() },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            val deltaSec = ((dragAmount / density.density) / pxPerSec).toDouble()
-                            val latest = vm.ui.value.clips.find { it.id == clip.id } ?: clip
-                            val end = latest.startAt + com.editpro.model.TimelineEngine.clipDuration(latest, vm.ui.value.assetsById)
-                            val newStart = (latest.startAt + deltaSec).coerceIn(0.0, max(0.0, end - 0.1))
-                            vm.trimClip(clip.id, newStart, end)
-                        }
-                    )
-                }
-        ) {
-            if (selected) {
-                Box(Modifier.align(Alignment.CenterStart).width(3.dp).fillMaxHeight().background(PrTheme.RenderYellow))
-            }
-        }
-
-        // Right trim handle (Selection=trim, Ripple=ripple tail, Rate Stretch=speed stretch!)
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .width(12.dp)
-                .fillMaxHeight()
-                .pointerInput(clip.id, activeTool, pxPerSec) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { vm.select(clip.id); vm.snap() },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            val deltaSec = ((dragAmount / density.density) / pxPerSec).toDouble()
-                            val latest = vm.ui.value.clips.find { it.id == clip.id } ?: clip
-                            val end = latest.startAt + com.editpro.model.TimelineEngine.clipDuration(latest, vm.ui.value.assetsById)
-                            val newEnd = max(latest.startAt + 0.1, end + deltaSec)
-                            when (activeTool) {
-                                PremiereTool.RIPPLE -> vm.rippleTrimTail(clip.id, newEnd)
-                                PremiereTool.RATE_STRETCH -> vm.rateStretchClip(clip.id, newEnd)
-                                else -> vm.trimClip(clip.id, latest.startAt, newEnd)
-                            }
-                        }
-                    )
-                }
-        ) {
-            if (selected) {
-                Box(Modifier.align(Alignment.CenterEnd).width(3.dp).fillMaxHeight().background(PrTheme.RenderYellow))
-            }
-        }
-
-        // Right-click / long-press context menu
-        DropdownMenu(
-            expanded = menuOpen,
-            onDismissRequest = { menuOpen = false },
-            modifier = Modifier.background(PrTheme.BgPanelElevated)
-        ) {
-            DropdownMenuItem(text = { Text("Split at Playhead (Ctrl+K)", color = PrTheme.TextPrimary, fontSize = 11.sp) }, onClick = { menuOpen = false; vm.splitAtPlayhead() })
-            DropdownMenuItem(text = { Text("Ripple Trim Head (Q)", color = PrTheme.TextPrimary, fontSize = 11.sp) }, onClick = { menuOpen = false; vm.trimHeadToPlayhead() })
-            DropdownMenuItem(text = { Text("Ripple Trim Tail (W)", color = PrTheme.TextPrimary, fontSize = 11.sp) }, onClick = { menuOpen = false; vm.trimTailToPlayhead() })
-            DropdownMenuItem(text = { Text("Duplicate (Ctrl+D)", color = PrTheme.TextPrimary, fontSize = 11.sp) }, onClick = { menuOpen = false; vm.duplicateSelected() })
-            DropdownMenuItem(text = { Text("Copy (Ctrl+C)", color = PrTheme.TextPrimary, fontSize = 11.sp) }, onClick = { menuOpen = false; vm.copySelected() })
-            DropdownMenuItem(text = { Text("Reset Motion", color = PrTheme.TextPrimary, fontSize = 11.sp) }, onClick = { menuOpen = false; vm.resetClipTransform() })
-            DropdownMenuItem(text = { Text("Reset Color", color = PrTheme.TextPrimary, fontSize = 11.sp) }, onClick = { menuOpen = false; vm.resetClipColor() })
-            DropdownMenuItem(text = { Text("Ripple Delete (Shift+Del)", color = PrTheme.Warning, fontSize = 11.sp) }, onClick = { menuOpen = false; vm.rippleDeleteSelected() })
-            DropdownMenuItem(text = { Text("Delete (Del)", color = PrTheme.Danger, fontSize = 11.sp) }, onClick = { menuOpen = false; vm.deleteSelected() })
         }
     }
+}
+
+@Composable
+private fun PrContextMenuItem(
+    label: String,
+    hint: String,
+    tint: Color = PrTheme.TextPrimary,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    DropdownMenuItem(
+        enabled = enabled,
+        onClick = onClick,
+        text = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    label,
+                    color = if (enabled) tint else PrTheme.TextDim,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (hint.isNotEmpty()) {
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        formatShortcutHint(hint),
+                        color = if (enabled) PrTheme.TextMuted else PrTheme.TextDim,
+                        fontSize = 9.5.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun PrContextMenuDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+        thickness = PrTheme.Hairline,
+        color = PrTheme.MenuBorder.copy(alpha = 0.5f)
+    )
 }
 
 /**

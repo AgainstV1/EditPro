@@ -5,6 +5,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,9 +19,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -28,6 +33,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -36,39 +43,62 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import com.editpro.effects.EffectDefinition
 import com.editpro.effects.EffectKind
 import com.editpro.model.AssetKind
 import com.editpro.model.ClipFilters
-import com.editpro.model.ExportSettings
 import com.editpro.model.MediaAsset
-import com.editpro.model.TimelineClip
 import com.editpro.model.TimelineEngine
 import com.editpro.model.TimelineTrack
 import com.editpro.viewmodel.EditorUiState
 import com.editpro.viewmodel.EditorViewModel
+import com.editpro.viewmodel.PremiereEditOps
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -91,12 +121,13 @@ fun PrPanelFrame(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
-    val borderColor = if (focused) PrTheme.BlueFocusBorder else PrTheme.BorderSubtle
+    val borderColor = if (focused) PrTheme.BlueFocusBorder else PrTheme.BorderHairline
+    val shape = RoundedCornerShape(PrTheme.RadiusPanel)
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(3.dp))
+            .clip(shape)
             .background(PrTheme.BgPanel)
-            .border(if (focused) 1.25.dp else 0.75.dp, borderColor, RoundedCornerShape(3.dp))
+            .border(if (focused) 1.25.dp else PrTheme.Hairline, borderColor, shape)
             .clickable(onClick = onFocus)
     ) {
         // Panel tab bar
@@ -119,7 +150,7 @@ fun PrPanelFrame(
                     val active = idx == selectedTab
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                            .clip(RoundedCornerShape(topStart = PrTheme.RadiusControl, topEnd = PrTheme.RadiusControl))
                             .background(if (active) PrTheme.BgPanel else Color.Transparent)
                             .clickable {
                                 onFocus()
@@ -135,7 +166,7 @@ fun PrPanelFrame(
                             )
                             if (active && focused) {
                                 Spacer(Modifier.height(1.dp))
-                                Box(Modifier.width(20.dp).height(1.5.dp).background(PrTheme.BlueBright))
+                                Box(Modifier.width(20.dp).height(1.5.dp).clip(RoundedCornerShape(1.dp)).background(PrTheme.BlueBright))
                             }
                         }
                     }
@@ -148,7 +179,7 @@ fun PrPanelFrame(
                 PrGlyph(PrIcon.MENU, tint = PrTheme.TextMuted, size = 11.dp)
             }
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(PrTheme.Divider))
+        Box(Modifier.fillMaxWidth().height(PrTheme.Hairline).background(PrTheme.BorderHairline))
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             content()
         }
@@ -165,15 +196,16 @@ fun PrToolRail(
     onSelectTool: (PremiereTool) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val railShape = RoundedCornerShape(PrTheme.RadiusPanel)
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
         modifier = modifier
             .width(34.dp)
             .fillMaxHeight()
-            .clip(RoundedCornerShape(3.dp))
+            .clip(railShape)
             .background(PrTheme.BgPanel)
-            .border(0.75.dp, PrTheme.BorderSubtle, RoundedCornerShape(3.dp))
+            .border(PrTheme.Hairline, PrTheme.BorderHairline, railShape)
             .padding(vertical = 4.dp, horizontal = 3.dp)
             .verticalScroll(rememberScrollState())
     ) {
@@ -183,7 +215,7 @@ fun PrToolRail(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(26.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(RoundedCornerShape(PrTheme.RadiusControl))
                     .background(if (selected) PrTheme.Blue else Color.Transparent)
                     .clickable { onSelectTool(tool) }
             ) {
@@ -220,7 +252,7 @@ fun PrToolStrip(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier
                     .height(26.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(RoundedCornerShape(PrTheme.RadiusControl))
                     .background(if (selected) PrTheme.Blue else PrTheme.BgControl)
                     .clickable { onSelectTool(tool) }
                     .padding(horizontal = 7.dp)
@@ -233,7 +265,7 @@ fun PrToolStrip(
 }
 
 // ---------------------------------------------------------------------------
-// Project / Media Browser Bin
+// Project / Media Browser Bin (with Content-Type Sections & Drag-and-Drop)
 // ---------------------------------------------------------------------------
 
 @Composable
@@ -243,16 +275,21 @@ fun PrProjectBinPanel(
     onAddToTimeline: (MediaAsset) -> Unit,
     onAddText: () -> Unit,
     onAddMatte: (String, String) -> Unit,
+    onAssetDragStart: (MediaAsset, Offset) -> Unit = { _, _ -> },
+    onAssetDragMove: (Offset) -> Unit = {},
+    onAssetDragEnd: () -> Unit = {},
+    onAssetDragCancel: () -> Unit = {},
     onTextFocusChanged: (Boolean) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
     var gridView by remember { mutableStateOf(true) }
-    val filtered = remember(state.assets, query) {
-        if (query.isBlank()) state.assets
-        else state.assets.filter { it.name.contains(query, ignoreCase = true) }
+    var selectedCategory by remember { mutableStateOf(PremiereEditOps.BinCategory.ALL) }
+    val counts = remember(state.assets) { PremiereEditOps.binCategoryCounts(state.assets) }
+    val filtered = remember(state.assets, selectedCategory, query) {
+        PremiereEditOps.filterBinAssets(state.assets, selectedCategory, query)
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         // Search + quick action row
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -264,9 +301,9 @@ fun PrProjectBinPanel(
                 modifier = Modifier
                     .weight(1f)
                     .height(24.dp)
-                    .clip(RoundedCornerShape(3.dp))
+                    .clip(RoundedCornerShape(PrTheme.RadiusControl))
                     .background(PrTheme.BgInput)
-                    .border(0.75.dp, PrTheme.Border, RoundedCornerShape(3.dp))
+                    .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
                     .padding(horizontal = 6.dp)
             ) {
                 PrGlyph(PrIcon.SEARCH, tint = PrTheme.TextMuted, size = 10.dp)
@@ -288,6 +325,49 @@ fun PrProjectBinPanel(
             PrCompactButton("Import", accent = true, onClick = onImport)
         }
 
+        // Content-type category filter pills (All, Video, Images, Audio, Mattes with counts)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+        ) {
+            PremiereEditOps.BinCategory.entries.forEach { cat ->
+                val count = counts[cat] ?: 0
+                val active = selectedCategory == cat
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier
+                        .height(20.dp)
+                        .clip(RoundedCornerShape(PrTheme.RadiusPill))
+                        .background(if (active) PrTheme.BlueSoft else PrTheme.BgPanelDeep)
+                        .border(
+                            width = PrTheme.Hairline,
+                            color = if (active) PrTheme.BlueBright.copy(alpha = 0.8f) else PrTheme.BorderHairline,
+                            shape = RoundedCornerShape(PrTheme.RadiusPill)
+                        )
+                        .clickable { selectedCategory = cat }
+                        .padding(horizontal = 7.dp)
+                ) {
+                    Text(
+                        cat.label,
+                        color = if (active) PrTheme.BlueTimecode else PrTheme.TextSecondary,
+                        fontSize = 9.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1
+                    )
+                    Text(
+                        "$count",
+                        color = if (active) PrTheme.BlueTimecode else PrTheme.TextDim,
+                        fontSize = 8.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+        }
+
         // Item count + quick create items
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -297,7 +377,7 @@ fun PrProjectBinPanel(
             Text(
                 "${filtered.size} item${if (filtered.size == 1) "" else "s"}",
                 color = PrTheme.TextMuted,
-                fontSize = 9.5.sp,
+                fontSize = 9.sp,
                 modifier = Modifier.weight(1f)
             )
             PrCompactButton("+ Title", onClick = onAddText)
@@ -307,28 +387,38 @@ fun PrProjectBinPanel(
                 color = PrTheme.TextSecondary,
                 fontSize = 9.5.sp,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(3.dp))
+                    .clip(RoundedCornerShape(PrTheme.RadiusControl))
                     .clickable { gridView = !gridView }
                     .padding(horizontal = 5.dp, vertical = 2.dp)
             )
         }
 
         if (filtered.isEmpty()) {
+            val isTrulyEmpty = state.assets.isEmpty()
+            val emptyTitle = when {
+                isTrulyEmpty -> "Import media to start"
+                query.isNotBlank() -> "No matches for \"$query\""
+                else -> "No ${selectedCategory.label.lowercase()} yet"
+            }
+            val emptySubtitle = when {
+                isTrulyEmpty -> formatShortcutHint("Tap to browse video, audio, or images (Ctrl+I)")
+                else -> "Switch category, clear search, or drag imported media to the timeline"
+            }
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(RoundedCornerShape(PrTheme.RadiusControl))
                     .background(PrTheme.BgPanelDeep)
-                    .border(0.75.dp, PrTheme.BorderSubtle, RoundedCornerShape(4.dp))
-                    .clickable(onClick = onImport)
+                    .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
+                    .let { if (isTrulyEmpty) it.clickable(onClick = onImport) else it }
                     .padding(12.dp)
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     PrGlyph(PrIcon.FOLDER, tint = PrTheme.TextMuted, size = 20.dp)
-                    Text("Import media to start", color = PrTheme.TextSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
-                    Text("Tap to browse video, audio, or images (Ctrl+I)", color = PrTheme.TextDim, fontSize = 9.sp)
+                    Text(emptyTitle, color = PrTheme.TextSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+                    Text(emptySubtitle, color = PrTheme.TextDim, fontSize = 9.sp, textAlign = TextAlign.Center)
                 }
             }
         } else if (gridView) {
@@ -340,12 +430,28 @@ fun PrProjectBinPanel(
             ) {
                 items(filtered, key = { it.id }) { asset ->
                     val swatch = assetBadgeColor(asset)
+                    var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                     Column(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(3.dp))
+                            .onGloballyPositioned { cardCoords = it }
+                            .clip(RoundedCornerShape(PrTheme.RadiusControl))
                             .background(PrTheme.BgPanelElevated)
-                            .border(0.75.dp, PrTheme.Border, RoundedCornerShape(3.dp))
+                            .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
                             .clickable { onAddToTimeline(asset) }
+                            // Long-press drag for touch so vertical scrolling stays smooth
+                            .pointerInput(asset.id) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { p ->
+                                        cardCoords?.localToRoot(p)?.let { onAssetDragStart(asset, it) }
+                                    },
+                                    onDrag = { change, _ ->
+                                        change.consume()
+                                        cardCoords?.localToRoot(change.position)?.let(onAssetDragMove)
+                                    },
+                                    onDragEnd = { onAssetDragEnd() },
+                                    onDragCancel = { onAssetDragCancel() }
+                                )
+                            }
                     ) {
                         Box(
                             modifier = Modifier
@@ -370,6 +476,34 @@ fun PrProjectBinPanel(
                                     .background(Color(0xAA000000))
                                     .padding(horizontal = 3.dp, vertical = 1.dp)
                             )
+                            // Immediate drag grip (instant mouse/trackpad or thumb drag to timeline)
+                            var gripCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(2.dp)
+                                    .onGloballyPositioned { gripCoords = it }
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color(0x99000000))
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .pointerInput(asset.id) {
+                                        detectDragGestures(
+                                            onDragStart = { p ->
+                                                gripCoords?.localToRoot(p)?.let { onAssetDragStart(asset, it) }
+                                            },
+                                            onDrag = { change, _ ->
+                                                change.consume()
+                                                gripCoords?.localToRoot(change.position)?.let(onAssetDragMove)
+                                            },
+                                            onDragEnd = { onAssetDragEnd() },
+                                            onDragCancel = { onAssetDragCancel() }
+                                        )
+                                    }
+                                    .padding(horizontal = 3.dp, vertical = 1.dp)
+                            ) {
+                                Text("⋮⋮", color = Color(0xCCFFFFFF), fontSize = 8.sp)
+                            }
                             Text(
                                 formatSmpte(asset.durationSec, state.exportSettings.fps).takeLast(8),
                                 color = Color.White,
@@ -405,15 +539,54 @@ fun PrProjectBinPanel(
             LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 items(filtered, key = { it.id }) { asset ->
                     val swatch = assetBadgeColor(asset)
+                    var rowCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                    var gripCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(2.dp))
+                            .onGloballyPositioned { rowCoords = it }
+                            .clip(RoundedCornerShape(PrTheme.RadiusControl))
                             .background(PrTheme.BgPanelElevated)
+                            .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
                             .clickable { onAddToTimeline(asset) }
+                            .pointerInput(asset.id) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { p ->
+                                        rowCoords?.localToRoot(p)?.let { onAssetDragStart(asset, it) }
+                                    },
+                                    onDrag = { change, _ ->
+                                        change.consume()
+                                        rowCoords?.localToRoot(change.position)?.let(onAssetDragMove)
+                                    },
+                                    onDragEnd = { onAssetDragEnd() },
+                                    onDragCancel = { onAssetDragCancel() }
+                                )
+                            }
                             .padding(horizontal = 6.dp, vertical = 5.dp)
                     ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .onGloballyPositioned { gripCoords = it }
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .pointerInput(asset.id) {
+                                    detectDragGestures(
+                                        onDragStart = { p ->
+                                            gripCoords?.localToRoot(p)?.let { onAssetDragStart(asset, it) }
+                                        },
+                                        onDrag = { change, _ ->
+                                            change.consume()
+                                            gripCoords?.localToRoot(change.position)?.let(onAssetDragMove)
+                                        },
+                                        onDragEnd = { onAssetDragEnd() },
+                                        onDragCancel = { onAssetDragCancel() }
+                                    )
+                                }
+                                .padding(end = 4.dp)
+                        ) {
+                            Text("⋮⋮", color = PrTheme.TextDim, fontSize = 9.5.sp)
+                        }
                         Box(Modifier.size(7.dp).clip(RoundedCornerShape(1.dp)).background(swatch))
                         Spacer(Modifier.width(6.dp))
                         Text(
@@ -467,9 +640,16 @@ fun PrEffectControlsPanel(
         return
     }
 
+    val density = LocalDensity.current
     val dur = max(0.1, TimelineEngine.clipDuration(clip, state.assetsById))
     val localT = (state.playheadSec - clip.startAt).coerceIn(0.0, dur)
     val hasKf = clip.keyframes.isNotEmpty()
+    val atKeyframe = clip.keyframes.any { abs(it.time - localT) <= PremiereEditOps.KEYFRAME_SNAP_TOLERANCE_SEC }
+    val anim = TimelineEngine.animatedProps(clip, localT)
+    val fps = state.exportSettings.fps
+
+    var draggingKfIndex by remember(clip.id) { mutableStateOf<Int?>(null) }
+    var draggedKfTime by remember(clip.id) { mutableDoubleStateOf(0.0) }
 
     Column(
         modifier = Modifier
@@ -480,7 +660,12 @@ fun PrEffectControlsPanel(
     ) {
         // Clip header + keyframe bar
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text("fx", color = PrTheme.FxBadgeActive, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            val fxColor = when (PremiereEditOps.fxBadgeState(clip)) {
+                PremiereEditOps.FxBadgeState.COLOR_OR_FX -> PrTheme.FxBadgeActive
+                PremiereEditOps.FxBadgeState.MOTION_ONLY -> PrTheme.Warning
+                PremiereEditOps.FxBadgeState.NONE -> PrTheme.TextDim
+            }
+            Text("fx", color = fxColor, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.width(5.dp))
             Text(
                 clip.label,
@@ -491,14 +676,33 @@ fun PrEffectControlsPanel(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            // Premiere keyframe nav: ◀ ◆ ▶
+            if (hasKf) {
+                Text(
+                    "Clear",
+                    color = PrTheme.Danger,
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(PrTheme.RadiusPill))
+                        .background(PrTheme.Danger.copy(alpha = 0.14f))
+                        .border(PrTheme.Hairline, PrTheme.Danger.copy(alpha = 0.35f), RoundedCornerShape(PrTheme.RadiusPill))
+                        .clickable { vm.clearAllKeyframes() }
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+            }
+            // Premiere keyframe nav: ◀ ◆ ▶ (filled blue when playhead is on a keyframe)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 PrIconTap(PrIcon.STEP_BACK, tint = if (hasKf) PrTheme.TextSecondary else PrTheme.TextDim, size = 10.dp) {
                     vm.jumpKeyframe(-1)
                 }
                 PrIconTap(
-                    if (hasKf) PrIcon.KEYFRAME else PrIcon.KEYFRAME_EMPTY,
-                    tint = if (hasKf) PrTheme.BlueTimecode else PrTheme.TextMuted,
+                    if (atKeyframe) PrIcon.KEYFRAME else PrIcon.KEYFRAME_EMPTY,
+                    tint = when {
+                        atKeyframe -> PrTheme.BlueTimecode
+                        hasKf -> PrTheme.BlueBright.copy(alpha = 0.85f)
+                        else -> PrTheme.TextMuted
+                    },
                     size = 11.dp
                 ) { vm.toggleKeyframeAtPlayhead() }
                 PrIconTap(PrIcon.STEP_FWD, tint = if (hasKf) PrTheme.TextSecondary else PrTheme.TextDim, size = 10.dp) {
@@ -509,39 +713,76 @@ fun PrEffectControlsPanel(
             PrIconTap(PrIcon.RESET, tint = PrTheme.TextMuted, size = 11.dp) { vm.resetClipTransform() }
         }
 
-        // Mini keyframe timeline lane
+        // Mini keyframe timeline lane (draggable diamonds with post-sort index tracking + tooltip)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(22.dp)
-                .clip(RoundedCornerShape(3.dp))
+                .height(26.dp)
+                .clip(RoundedCornerShape(PrTheme.RadiusControl))
                 .background(PrTheme.BgPanelDeep)
-                .border(0.75.dp, PrTheme.BorderSubtle, RoundedCornerShape(3.dp))
+                .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
                 .pointerInput(clip.id, dur) {
+                    val hitRadiusPx = with(density) { 10.dp.toPx() }
                     detectDragGestures(
                         onDragStart = { pos ->
-                            val frac = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            vm.seek(clip.startAt + frac * dur)
+                            val w = size.width.coerceAtLeast(1).toFloat()
+                            val latestClip = vm.ui.value.selectedClip
+                            val hitIdx = latestClip?.keyframes?.withIndex()?.minByOrNull { (_, kf) ->
+                                val kx = ((kf.time / dur) * w).toFloat().coerceIn(4f, w - 4f)
+                                abs(kx - pos.x)
+                            }?.takeIf { (_, kf) ->
+                                val kx = ((kf.time / dur) * w).toFloat().coerceIn(4f, w - 4f)
+                                abs(kx - pos.x) <= hitRadiusPx
+                            }?.index
+
+                            if (hitIdx != null) {
+                                vm.snap()
+                                draggingKfIndex = hitIdx
+                                draggedKfTime = latestClip.keyframes[hitIdx].time
+                            } else {
+                                draggingKfIndex = null
+                                val frac = (pos.x / w).coerceIn(0f, 1f)
+                                vm.seek(clip.startAt + frac * dur)
+                            }
                         },
                         onDrag = { change, _ ->
                             change.consume()
-                            val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            vm.seek(clip.startAt + frac * dur)
-                        }
+                            val w = size.width.coerceAtLeast(1).toFloat()
+                            val frac = (change.position.x / w).coerceIn(0f, 1f)
+                            val newLocalT = frac * dur
+                            val activeIdx = draggingKfIndex
+                            val latestClip = vm.ui.value.selectedClip
+                            if (activeIdx != null && latestClip != null && activeIdx in latestClip.keyframes.indices) {
+                                val (_, nextIdx) = PremiereEditOps.retimeKeyframe(
+                                    latestClip, activeIdx, newLocalT, vm.ui.value.assetsById
+                                )
+                                vm.retimeKeyframe(activeIdx, newLocalT)
+                                draggingKfIndex = nextIdx
+                                draggedKfTime = newLocalT
+                            } else {
+                                vm.seek(clip.startAt + newLocalT)
+                            }
+                        },
+                        onDragEnd = { draggingKfIndex = null },
+                        onDragCancel = { draggingKfIndex = null }
                     )
                 }
         ) {
             Canvas(Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
+                // Subtle center guide
+                drawLine(PrTheme.BorderHairline, Offset(0f, h / 2f), Offset(w, h / 2f), strokeWidth = 1f)
                 // Playhead marker
                 val phX = ((localT / dur) * w).toFloat().coerceIn(0f, w)
                 drawLine(PrTheme.BlueBright, Offset(phX, 0f), Offset(phX, h), strokeWidth = 2f)
                 // Keyframe diamonds
-                clip.keyframes.forEach { kf ->
-                    val x = ((kf.time / dur) * w).toFloat().coerceIn(4f, w - 4f)
+                clip.keyframes.forEachIndexed { idx, kf ->
+                    val x = ((kf.time / dur) * w).toFloat().coerceIn(5f, w - 5f)
                     val cy = h / 2f
-                    val r = 4.5f
+                    val isDragged = idx == draggingKfIndex
+                    val isCurrent = abs(kf.time - localT) <= PremiereEditOps.KEYFRAME_SNAP_TOLERANCE_SEC
+                    val r = if (isDragged) 6.5f else if (isCurrent) 5.5f else 4.5f
                     val p = Path().apply {
                         moveTo(x, cy - r)
                         lineTo(x + r, cy)
@@ -549,43 +790,207 @@ fun PrEffectControlsPanel(
                         lineTo(x - r, cy)
                         close()
                     }
-                    drawPath(p, PrTheme.BlueTimecode)
+                    drawPath(p, if (isDragged) Color.White else PrTheme.BlueTimecode)
+                    if (isCurrent || isDragged) {
+                        drawPath(p, if (isDragged) PrTheme.BlueTimecode else Color.White, style = Stroke(width = 1.4f))
+                    }
+                }
+            }
+            if (draggingKfIndex != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 1.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color(0xEE18181B))
+                        .border(PrTheme.Hairline, PrTheme.BlueBright.copy(alpha = 0.7f), RoundedCornerShape(3.dp))
+                        .padding(horizontal = 4.dp, vertical = 0.5.dp)
+                ) {
+                    Text(
+                        formatSmpte(draggedKfTime, fps).takeLast(8),
+                        color = Color.White,
+                        fontSize = 7.5.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
                 }
             }
             Text(
-                "${clip.keyframes.size} kf",
+                if (hasKf) "${clip.keyframes.size} kf · clip-wide" else "0 kf",
                 color = PrTheme.TextDim,
-                fontSize = 8.5.sp,
+                fontSize = 8.sp,
                 modifier = Modifier.align(Alignment.CenterEnd).padding(end = 5.dp)
             )
         }
 
-        // Motion section
+        // Motion section (live animatedProps + auto-keyframe stopwatch + scrubbable hot-text)
+        val toggleStopwatch = {
+            if (hasKf) vm.clearAllKeyframes() else vm.toggleKeyframeAtPlayhead()
+        }
         PrAccordionSection(title = "Motion", defaultOpen = true, onReset = { vm.resetClipTransform() }) {
-            PrStopwatchRow("Scale", "${clip.scale.roundToInt()}%", hasKf, { vm.toggleKeyframeAtPlayhead() }) {
-                PrSlimSlider(clip.scale.toFloat(), 10f..300f) { v -> vm.updateSelected { it.copy(scale = v.toDouble()) } }
+            PrStopwatchRow(
+                label = "Scale",
+                active = hasKf,
+                onToggleStopwatch = toggleStopwatch,
+                hotText = {
+                    PrHotTextValue(
+                        value = anim.scale.toFloat(),
+                        range = 10f..300f,
+                        defaultValue = 100f,
+                        formatValue = { "${it.roundToInt()}%" },
+                        onDragStart = { vm.snap() },
+                        onValueChange = { v ->
+                            val d = v.toDouble()
+                            vm.updateAnimatedProperty({ it.copy(scale = d) }, { it.copy(scale = d) })
+                        },
+                        onTextFocusChanged = onTextFocusChanged
+                    )
+                }
+            ) {
+                PrSlimSlider(
+                    value = anim.scale.toFloat(),
+                    range = 10f..300f,
+                    onValueChange = { v ->
+                        val d = v.toDouble()
+                        vm.updateAnimatedProperty({ it.copy(scale = d) }, { it.copy(scale = d) })
+                    }
+                )
             }
-            PrStopwatchRow("Position X", "${clip.x.roundToInt()}", hasKf, { vm.toggleKeyframeAtPlayhead() }) {
-                PrSlimSlider(clip.x.toFloat(), -100f..100f) { v -> vm.updateSelected { it.copy(x = v.toDouble()) } }
+            PrStopwatchRow(
+                label = "Position X",
+                active = hasKf,
+                onToggleStopwatch = toggleStopwatch,
+                hotText = {
+                    PrHotTextValue(
+                        value = anim.x.toFloat(),
+                        range = -100f..100f,
+                        defaultValue = 0f,
+                        formatValue = { "${it.roundToInt()}" },
+                        onDragStart = { vm.snap() },
+                        onValueChange = { v ->
+                            val d = v.toDouble()
+                            vm.updateAnimatedProperty({ it.copy(x = d) }, { it.copy(x = d) })
+                        },
+                        onTextFocusChanged = onTextFocusChanged
+                    )
+                }
+            ) {
+                PrSlimSlider(
+                    value = anim.x.toFloat(),
+                    range = -100f..100f,
+                    onValueChange = { v ->
+                        val d = v.toDouble()
+                        vm.updateAnimatedProperty({ it.copy(x = d) }, { it.copy(x = d) })
+                    }
+                )
             }
-            PrStopwatchRow("Position Y", "${clip.y.roundToInt()}", hasKf, { vm.toggleKeyframeAtPlayhead() }) {
-                PrSlimSlider(clip.y.toFloat(), -100f..100f) { v -> vm.updateSelected { it.copy(y = v.toDouble()) } }
+            PrStopwatchRow(
+                label = "Position Y",
+                active = hasKf,
+                onToggleStopwatch = toggleStopwatch,
+                hotText = {
+                    PrHotTextValue(
+                        value = anim.y.toFloat(),
+                        range = -100f..100f,
+                        defaultValue = 0f,
+                        formatValue = { "${it.roundToInt()}" },
+                        onDragStart = { vm.snap() },
+                        onValueChange = { v ->
+                            val d = v.toDouble()
+                            vm.updateAnimatedProperty({ it.copy(y = d) }, { it.copy(y = d) })
+                        },
+                        onTextFocusChanged = onTextFocusChanged
+                    )
+                }
+            ) {
+                PrSlimSlider(
+                    value = anim.y.toFloat(),
+                    range = -100f..100f,
+                    onValueChange = { v ->
+                        val d = v.toDouble()
+                        vm.updateAnimatedProperty({ it.copy(y = d) }, { it.copy(y = d) })
+                    }
+                )
             }
-            PrStopwatchRow("Rotation", "${clip.rotation.roundToInt()}°", hasKf, { vm.toggleKeyframeAtPlayhead() }) {
-                PrSlimSlider(clip.rotation.toFloat(), -180f..180f) { v -> vm.updateSelected { it.copy(rotation = v.toDouble()) } }
+            PrStopwatchRow(
+                label = "Rotation",
+                active = hasKf,
+                onToggleStopwatch = toggleStopwatch,
+                hotText = {
+                    PrHotTextValue(
+                        value = anim.rotation.toFloat(),
+                        range = -180f..180f,
+                        defaultValue = 0f,
+                        formatValue = { "${it.roundToInt()}°" },
+                        onDragStart = { vm.snap() },
+                        onValueChange = { v ->
+                            val d = v.toDouble()
+                            vm.updateAnimatedProperty({ it.copy(rotation = d) }, { it.copy(rotation = d) })
+                        },
+                        onTextFocusChanged = onTextFocusChanged
+                    )
+                }
+            ) {
+                PrSlimSlider(
+                    value = anim.rotation.toFloat(),
+                    range = -180f..180f,
+                    onValueChange = { v ->
+                        val d = v.toDouble()
+                        vm.updateAnimatedProperty({ it.copy(rotation = d) }, { it.copy(rotation = d) })
+                    }
+                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.padding(top = 2.dp)) {
-                PrToggleChip("Flip H", clip.flipH) { vm.updateSelected { it.copy(flipH = !it.flipH) } }
-                PrToggleChip("Flip V", clip.flipV) { vm.updateSelected { it.copy(flipV = !it.flipV) } }
+                PrToggleChip("Flip H", clip.flipH) { vm.snap(); vm.updateSelected { it.copy(flipH = !it.flipH) } }
+                PrToggleChip("Flip V", clip.flipV) { vm.snap(); vm.updateSelected { it.copy(flipV = !it.flipV) } }
             }
         }
 
         // Opacity & Time
         PrAccordionSection(title = "Opacity & Speed", defaultOpen = true) {
-            PrStopwatchRow("Opacity", "${clip.opacity.roundToInt()}%", hasKf, { vm.toggleKeyframeAtPlayhead() }) {
-                PrSlimSlider(clip.opacity.toFloat(), 0f..100f) { v -> vm.updateSelected { it.copy(opacity = v.toDouble()) } }
+            PrStopwatchRow(
+                label = "Opacity",
+                active = hasKf,
+                onToggleStopwatch = toggleStopwatch,
+                hotText = {
+                    PrHotTextValue(
+                        value = anim.opacity.toFloat(),
+                        range = 0f..100f,
+                        defaultValue = 100f,
+                        formatValue = { "${it.roundToInt()}%" },
+                        onDragStart = { vm.snap() },
+                        onValueChange = { v ->
+                            val d = v.toDouble()
+                            vm.updateAnimatedProperty({ it.copy(opacity = d) }, { it.copy(opacity = d) })
+                        },
+                        onTextFocusChanged = onTextFocusChanged
+                    )
+                }
+            ) {
+                PrSlimSlider(
+                    value = anim.opacity.toFloat(),
+                    range = 0f..100f,
+                    onValueChange = { v ->
+                        val d = v.toDouble()
+                        vm.updateAnimatedProperty({ it.copy(opacity = d) }, { it.copy(opacity = d) })
+                    }
+                )
             }
-            PrParamRow("Speed", "%.2fx".format(clip.speed)) {
+            PrParamRow(
+                label = "Speed",
+                hotText = {
+                    PrHotTextValue(
+                        value = clip.speed.toFloat(),
+                        range = 0.25f..4f,
+                        defaultValue = 1f,
+                        formatValue = { "%.2fx".format(it) },
+                        rawValue = { "%.2f".format(it) },
+                        sensitivity = 0.015f,
+                        onDragStart = { vm.snap() },
+                        onValueChange = { v -> vm.updateSelected { it.copy(speed = v.toDouble()) } },
+                        onTextFocusChanged = onTextFocusChanged
+                    )
+                }
+            ) {
                 PrSlimSlider(clip.speed.toFloat(), 0.25f..4f) { v -> vm.updateSelected { it.copy(speed = v.toDouble()) } }
             }
         }
@@ -596,9 +1001,9 @@ fun PrEffectControlsPanel(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(RoundedCornerShape(PrTheme.RadiusControl))
                         .background(PrTheme.BgInput)
-                        .border(0.75.dp, PrTheme.Border, RoundedCornerShape(3.dp))
+                        .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
                         .padding(6.dp)
                 ) {
                     BasicTextField(
@@ -611,7 +1016,20 @@ fun PrEffectControlsPanel(
                             .onFocusChanged { onTextFocusChanged(it.isFocused) }
                     )
                 }
-                PrParamRow("Size", "${clip.fontSize}px") {
+                PrParamRow(
+                    label = "Size",
+                    hotText = {
+                        PrHotTextValue(
+                            value = clip.fontSize.toFloat(),
+                            range = 14f..120f,
+                            defaultValue = 42f,
+                            formatValue = { "${it.roundToInt()}px" },
+                            onDragStart = { vm.snap() },
+                            onValueChange = { v -> vm.updateSelected { it.copy(fontSize = v.roundToInt()) } },
+                            onTextFocusChanged = onTextFocusChanged
+                        )
+                    }
+                ) {
                     PrSlimSlider(clip.fontSize.toFloat(), 14f..120f) { v -> vm.updateSelected { it.copy(fontSize = v.roundToInt()) } }
                 }
             }
@@ -748,9 +1166,15 @@ private fun PrEffectListItem(name: String, meta: String, active: Boolean, onClic
 // ---------------------------------------------------------------------------
 
 @Composable
-fun PrLumetriPanel(state: EditorUiState, vm: EditorViewModel) {
+fun PrLumetriPanel(
+    state: EditorUiState,
+    vm: EditorViewModel,
+    onTextFocusChanged: (Boolean) -> Unit = {}
+) {
     val clip = state.selectedClip
-    val filters = clip?.filters ?: ClipFilters()
+    val dur = clip?.let { max(0.1, TimelineEngine.clipDuration(it, state.assetsById)) } ?: 0.1
+    val localT = clip?.let { (state.playheadSec - it.startAt).coerceIn(0.0, dur) } ?: 0.0
+    val filters = clip?.let { TimelineEngine.animatedProps(it, localT).filters } ?: ClipFilters()
     var lookMenuOpen by remember { mutableStateOf(false) }
     val looks = state.effects.filter { it.kind == EffectKind.LOOK }
 
@@ -766,9 +1190,9 @@ fun PrLumetriPanel(state: EditorUiState, vm: EditorViewModel) {
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(3.dp))
+                .clip(RoundedCornerShape(PrTheme.RadiusControl))
                 .background(PrTheme.BgPanelElevated)
-                .border(0.75.dp, PrTheme.Border, RoundedCornerShape(3.dp))
+                .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
                 .padding(horizontal = 7.dp, vertical = 4.dp)
         ) {
             Text(
@@ -794,9 +1218,9 @@ fun PrLumetriPanel(state: EditorUiState, vm: EditorViewModel) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(26.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(RoundedCornerShape(PrTheme.RadiusControl))
                         .background(PrTheme.BgControl)
-                        .border(0.75.dp, PrTheme.BorderStrong, RoundedCornerShape(3.dp))
+                        .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
                         .clickable { lookMenuOpen = true }
                         .padding(horizontal = 8.dp)
                 ) {
@@ -813,7 +1237,10 @@ fun PrLumetriPanel(state: EditorUiState, vm: EditorViewModel) {
                 DropdownMenu(
                     expanded = lookMenuOpen,
                     onDismissRequest = { lookMenuOpen = false },
-                    modifier = Modifier.background(PrTheme.BgPanelElevated)
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(PrTheme.RadiusMenu))
+                        .background(PrTheme.BgMenuFrosted)
+                        .border(PrTheme.Hairline, PrTheme.MenuBorder, RoundedCornerShape(PrTheme.RadiusMenu))
                 ) {
                     DropdownMenuItem(
                         text = { Text("None", color = PrTheme.TextPrimary, fontSize = 11.sp) },
@@ -828,11 +1255,11 @@ fun PrLumetriPanel(state: EditorUiState, vm: EditorViewModel) {
                 }
             }
             if (clip != null) {
-                PrParamRow("Sepia", "${filters.sepia.roundToInt()}%") {
-                    PrSlimSlider(filters.sepia.toFloat(), 0f..100f) { v -> vm.updateSelected { it.copy(filters = it.filters.copy(sepia = v.toDouble())) } }
+                PrLumetriParamRow("Sepia", filters.sepia.toFloat(), 0f..100f, 0f, { "${it.roundToInt()}%" }, vm, onTextFocusChanged) { d ->
+                    vm.updateAnimatedProperty({ it.copy(filters = it.filters.copy(sepia = d)) }, { it.copy(filters = it.filters.copy(sepia = d)) })
                 }
-                PrParamRow("Invert", "${filters.invert.roundToInt()}%") {
-                    PrSlimSlider(filters.invert.toFloat(), 0f..100f) { v -> vm.updateSelected { it.copy(filters = it.filters.copy(invert = v.toDouble())) } }
+                PrLumetriParamRow("Invert", filters.invert.toFloat(), 0f..100f, 0f, { "${it.roundToInt()}%" }, vm, onTextFocusChanged) { d ->
+                    vm.updateAnimatedProperty({ it.copy(filters = it.filters.copy(invert = d)) }, { it.copy(filters = it.filters.copy(invert = d)) })
                 }
             }
         }
@@ -842,20 +1269,20 @@ fun PrLumetriPanel(state: EditorUiState, vm: EditorViewModel) {
             if (clip == null) {
                 Text("Select a clip to adjust GPU color sliders.", color = PrTheme.TextDim, fontSize = 9.5.sp)
             } else {
-                PrParamRow("Temperature", "${filters.temperature.roundToInt()}") {
-                    PrSlimSlider(filters.temperature.toFloat(), -100f..100f) { v -> vm.updateSelected { it.copy(filters = it.filters.copy(temperature = v.toDouble())) } }
+                PrLumetriParamRow("Temperature", filters.temperature.toFloat(), -100f..100f, 0f, { "${it.roundToInt()}" }, vm, onTextFocusChanged) { d ->
+                    vm.updateAnimatedProperty({ it.copy(filters = it.filters.copy(temperature = d)) }, { it.copy(filters = it.filters.copy(temperature = d)) })
                 }
-                PrParamRow("Tint", "${filters.tint.roundToInt()}") {
-                    PrSlimSlider(filters.tint.toFloat(), -100f..100f) { v -> vm.updateSelected { it.copy(filters = it.filters.copy(tint = v.toDouble())) } }
+                PrLumetriParamRow("Tint", filters.tint.toFloat(), -100f..100f, 0f, { "${it.roundToInt()}" }, vm, onTextFocusChanged) { d ->
+                    vm.updateAnimatedProperty({ it.copy(filters = it.filters.copy(tint = d)) }, { it.copy(filters = it.filters.copy(tint = d)) })
                 }
-                PrParamRow("Brightness", "${filters.brightness.roundToInt()}%") {
-                    PrSlimSlider(filters.brightness.toFloat(), 20f..200f) { v -> vm.updateSelected { it.copy(filters = it.filters.copy(brightness = v.toDouble())) } }
+                PrLumetriParamRow("Brightness", filters.brightness.toFloat(), 20f..200f, 100f, { "${it.roundToInt()}%" }, vm, onTextFocusChanged) { d ->
+                    vm.updateAnimatedProperty({ it.copy(filters = it.filters.copy(brightness = d)) }, { it.copy(filters = it.filters.copy(brightness = d)) })
                 }
-                PrParamRow("Contrast", "${filters.contrast.roundToInt()}%") {
-                    PrSlimSlider(filters.contrast.toFloat(), 20f..200f) { v -> vm.updateSelected { it.copy(filters = it.filters.copy(contrast = v.toDouble())) } }
+                PrLumetriParamRow("Contrast", filters.contrast.toFloat(), 20f..200f, 100f, { "${it.roundToInt()}%" }, vm, onTextFocusChanged) { d ->
+                    vm.updateAnimatedProperty({ it.copy(filters = it.filters.copy(contrast = d)) }, { it.copy(filters = it.filters.copy(contrast = d)) })
                 }
-                PrParamRow("Saturation", "${filters.saturation.roundToInt()}%") {
-                    PrSlimSlider(filters.saturation.toFloat(), 0f..220f) { v -> vm.updateSelected { it.copy(filters = it.filters.copy(saturation = v.toDouble())) } }
+                PrLumetriParamRow("Saturation", filters.saturation.toFloat(), 0f..220f, 100f, { "${it.roundToInt()}%" }, vm, onTextFocusChanged) { d ->
+                    vm.updateAnimatedProperty({ it.copy(filters = it.filters.copy(saturation = d)) }, { it.copy(filters = it.filters.copy(saturation = d)) })
                 }
             }
         }
@@ -870,13 +1297,22 @@ fun PrLumetriPanel(state: EditorUiState, vm: EditorViewModel) {
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
                 ) {
                     PrColorWheel("Shadows", filters.liftR, filters.liftG, filters.liftB) { r, g, b ->
-                        vm.updateSelected { it.copy(filters = it.filters.copy(liftR = r, liftG = g, liftB = b)) }
+                        vm.updateAnimatedProperty(
+                            { it.copy(filters = it.filters.copy(liftR = r, liftG = g, liftB = b)) },
+                            { it.copy(filters = it.filters.copy(liftR = r, liftG = g, liftB = b)) }
+                        )
                     }
                     PrColorWheel("Midtones", filters.gammaR, filters.gammaG, filters.gammaB) { r, g, b ->
-                        vm.updateSelected { it.copy(filters = it.filters.copy(gammaR = r, gammaG = g, gammaB = b)) }
+                        vm.updateAnimatedProperty(
+                            { it.copy(filters = it.filters.copy(gammaR = r, gammaG = g, gammaB = b)) },
+                            { it.copy(filters = it.filters.copy(gammaR = r, gammaG = g, gammaB = b)) }
+                        )
                     }
                     PrColorWheel("Highlights", filters.gainR, filters.gainG, filters.gainB) { r, g, b ->
-                        vm.updateSelected { it.copy(filters = it.filters.copy(gainR = r, gainG = g, gainB = b)) }
+                        vm.updateAnimatedProperty(
+                            { it.copy(filters = it.filters.copy(gainR = r, gainG = g, gainB = b)) },
+                            { it.copy(filters = it.filters.copy(gainR = r, gainG = g, gainB = b)) }
+                        )
                     }
                 }
             }
@@ -885,11 +1321,40 @@ fun PrLumetriPanel(state: EditorUiState, vm: EditorViewModel) {
         // Vignette
         PrAccordionSection(title = "Vignette", defaultOpen = false) {
             if (clip != null) {
-                PrParamRow("Amount", "${filters.vignette.roundToInt()}%") {
-                    PrSlimSlider(filters.vignette.toFloat(), 0f..100f) { v -> vm.updateSelected { it.copy(filters = it.filters.copy(vignette = v.toDouble())) } }
+                PrLumetriParamRow("Amount", filters.vignette.toFloat(), 0f..100f, 0f, { "${it.roundToInt()}%" }, vm, onTextFocusChanged) { d ->
+                    vm.updateAnimatedProperty({ it.copy(filters = it.filters.copy(vignette = d)) }, { it.copy(filters = it.filters.copy(vignette = d)) })
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PrLumetriParamRow(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    defaultValue: Float,
+    formatValue: (Float) -> String,
+    vm: EditorViewModel,
+    onTextFocusChanged: (Boolean) -> Unit,
+    onChange: (Double) -> Unit
+) {
+    PrParamRow(
+        label = label,
+        hotText = {
+            PrHotTextValue(
+                value = value,
+                range = range,
+                defaultValue = defaultValue,
+                formatValue = formatValue,
+                onDragStart = { vm.snap() },
+                onValueChange = { onChange(it.toDouble()) },
+                onTextFocusChanged = onTextFocusChanged
+            )
+        }
+    ) {
+        PrSlimSlider(value, range) { onChange(it.toDouble()) }
     }
 }
 
@@ -1128,22 +1593,37 @@ fun PrExportPanel(state: EditorUiState, vm: EditorViewModel) {
 @Composable
 fun PrShortcutsDialog(onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss) {
+        val shape = RoundedCornerShape(PrTheme.RadiusMenu)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(6.dp))
-                .background(PrTheme.BgPanel)
-                .border(1.dp, PrTheme.BorderStrong, RoundedCornerShape(6.dp))
+                .clip(shape)
+                .background(PrTheme.BgMenuFrosted)
+                .border(PrTheme.Hairline, PrTheme.MenuBorder, shape)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                PrGlyph(PrIcon.KEYBOARD, tint = PrTheme.BlueTimecode, size = 16.dp)
+                EdLogoBadge(size = 18.dp)
                 Spacer(Modifier.width(8.dp))
-                Text("Premiere Pro Keyboard & Mouse Shortcuts", color = PrTheme.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Text("Close", color = PrTheme.BlueTimecode, fontSize = 11.sp, modifier = Modifier.clickable(onClick = onDismiss).padding(4.dp))
+                Text(
+                    "EditPro — Keyboard & Mouse Shortcuts",
+                    color = PrTheme.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    "Close",
+                    color = PrTheme.BlueTimecode,
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(PrTheme.RadiusControl))
+                        .clickable(onClick = onDismiss)
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                )
             }
-            Box(Modifier.fillMaxWidth().height(1.dp).background(PrTheme.Border))
+            Box(Modifier.fillMaxWidth().height(PrTheme.Hairline).background(PrTheme.MenuBorder))
             Column(
                 modifier = Modifier.height(360.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1159,12 +1639,17 @@ fun PrShortcutsDialog(onDismiss: () -> Unit) {
                                 Text(entry.action, color = PrTheme.TextSecondary, fontSize = 10.5.sp, modifier = Modifier.weight(1f))
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(3.dp))
+                                        .clip(RoundedCornerShape(4.dp))
                                         .background(PrTheme.BgControl)
-                                        .border(0.75.dp, PrTheme.BorderStrong, RoundedCornerShape(3.dp))
+                                        .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(4.dp))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
-                                    Text(entry.keys, color = PrTheme.TextPrimary, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
+                                    Text(
+                                        formatShortcutHint(entry.keys),
+                                        color = PrTheme.TextPrimary,
+                                        fontSize = 9.5.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
                                 }
                             }
                         }
@@ -1176,7 +1661,7 @@ fun PrShortcutsDialog(onDismiss: () -> Unit) {
 }
 
 // ---------------------------------------------------------------------------
-// Reusable Compact Spectrum Controls
+// Reusable Compact Spectrum & macOS Controls
 // ---------------------------------------------------------------------------
 
 @Composable
@@ -1187,12 +1672,13 @@ fun PrAccordionSection(
     content: @Composable () -> Unit
 ) {
     var open by remember { mutableStateOf(defaultOpen) }
+    val shape = RoundedCornerShape(PrTheme.RadiusControl)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(3.dp))
+            .clip(shape)
             .background(PrTheme.BgPanelElevated)
-            .border(0.75.dp, PrTheme.BorderSubtle, RoundedCornerShape(3.dp))
+            .border(PrTheme.Hairline, PrTheme.BorderHairline, shape)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1210,7 +1696,7 @@ fun PrAccordionSection(
             }
         }
         if (open) {
-            Box(Modifier.fillMaxWidth().height(0.75.dp).background(PrTheme.BorderSubtle))
+            Box(Modifier.fillMaxWidth().height(PrTheme.Hairline).background(PrTheme.BorderHairline))
             Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 7.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -1221,12 +1707,167 @@ fun PrAccordionSection(
     }
 }
 
+/**
+ * Premiere Pro-style **scrubbable blue hot-text** numeric readout:
+ * - Horizontal drag scrubs value clamped to [range] (fires [onDragStart] once)
+ * - Single tap opens an inline [BasicTextField] (fires [onTextFocusChanged])
+ * - Double tap resets immediately to [defaultValue]
+ */
+@Composable
+fun PrHotTextValue(
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    defaultValue: Float,
+    formatValue: (Float) -> String,
+    rawValue: (Float) -> String = { v ->
+        if (abs(v - v.roundToInt()) < 0.01f) v.roundToInt().toString() else "%.2f".format(v)
+    },
+    sensitivity: Float = (range.endInclusive - range.start) / 180f,
+    onDragStart: () -> Unit = {},
+    onValueChange: (Float) -> Unit,
+    onTextFocusChanged: (Boolean) -> Unit = {}
+) {
+    val context = LocalContext.current
+    val resizeCursor = remember(context) {
+        runCatching {
+            PointerIcon(
+                android.view.PointerIcon.getSystemIcon(
+                    context,
+                    android.view.PointerIcon.TYPE_HORIZONTAL_DOUBLE_ARROW
+                )
+            )
+        }.getOrDefault(PointerIcon.Hand)
+    }
+
+    val currentValue by rememberUpdatedState(value)
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnTextFocusChanged by rememberUpdatedState(onTextFocusChanged)
+
+    var editing by remember { mutableStateOf(false) }
+    var scrubbing by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf("") }
+    var scrubValue by remember { mutableFloatStateOf(value) }
+    var hadFocus by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (hadFocus || editing) {
+                currentOnTextFocusChanged(false)
+            }
+        }
+    }
+
+    LaunchedEffect(editing) {
+        if (editing) {
+            draft = rawValue(currentValue)
+            hadFocus = false
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+
+    fun commitEdit() {
+        val parsed = draft.trim().replace(",", ".").toFloatOrNull()
+        if (parsed != null && parsed.isFinite()) {
+            currentOnDragStart()
+            currentOnValueChange(parsed.coerceIn(range.start, range.endInclusive))
+        }
+        editing = false
+        hadFocus = false
+        currentOnTextFocusChanged(false)
+    }
+
+    if (editing) {
+        BasicTextField(
+            value = draft,
+            onValueChange = { draft = it },
+            singleLine = true,
+            textStyle = PrTheme.ValueReadout.copy(color = PrTheme.TextPrimary, textAlign = TextAlign.End),
+            cursorBrush = SolidColor(PrTheme.BlueBright),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { commitEdit() }),
+            modifier = Modifier
+                .widthIn(min = 42.dp, max = 68.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(PrTheme.BgInput)
+                .border(1.dp, PrTheme.BlueBright, RoundedCornerShape(3.dp))
+                .padding(horizontal = 4.dp, vertical = 1.dp)
+                .focusRequester(focusRequester)
+                .onFocusChanged { fs ->
+                    if (fs.isFocused) {
+                        hadFocus = true
+                        currentOnTextFocusChanged(true)
+                    } else if (hadFocus) {
+                        commitEdit()
+                    }
+                }
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
+                        editing = false
+                        hadFocus = false
+                        currentOnTextFocusChanged(false)
+                        true
+                    } else {
+                        false
+                    }
+                }
+        )
+    } else {
+        Text(
+            text = formatValue(value),
+            style = PrTheme.ValueReadout,
+            modifier = Modifier
+                .clip(RoundedCornerShape(3.dp))
+                .background(if (scrubbing) PrTheme.BlueSoft else Color.Transparent)
+                .pointerHoverIcon(resizeCursor)
+                .pointerInput(range, defaultValue) {
+                    detectTapGestures(
+                        onTap = { editing = true },
+                        onDoubleTap = {
+                            currentOnDragStart()
+                            currentOnValueChange(defaultValue.coerceIn(range.start, range.endInclusive))
+                        }
+                    )
+                }
+                .pointerInput(range, sensitivity) {
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            scrubbing = true
+                            scrubValue = currentValue
+                            currentOnDragStart()
+                        },
+                        onDragEnd = { scrubbing = false },
+                        onDragCancel = { scrubbing = false },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            scrubValue = (scrubValue + dragAmount * sensitivity)
+                                .coerceIn(range.start, range.endInclusive)
+                            currentOnValueChange(scrubValue)
+                        }
+                    )
+                }
+                .drawBehind {
+                    val y = size.height - 1f
+                    drawLine(
+                        color = PrTheme.BlueTimecode.copy(alpha = if (scrubbing) 0.9f else 0.35f),
+                        start = Offset(0f, y),
+                        end = Offset(size.width, y),
+                        strokeWidth = 1f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(3f, 2f), 0f)
+                    )
+                }
+                .padding(horizontal = 3.dp, vertical = 1.dp)
+        )
+    }
+}
+
 @Composable
 private fun PrStopwatchRow(
     label: String,
-    value: String,
     active: Boolean,
     onToggleStopwatch: () -> Unit,
+    hotText: @Composable () -> Unit,
     slider: @Composable () -> Unit
 ) {
     Column {
@@ -1239,7 +1880,22 @@ private fun PrStopwatchRow(
             )
             Spacer(Modifier.width(4.dp))
             Text(label, style = PrTheme.ControlLabel, modifier = Modifier.weight(1f))
-            Text(value, style = PrTheme.ValueReadout)
+            hotText()
+        }
+        slider()
+    }
+}
+
+@Composable
+private fun PrParamRow(
+    label: String,
+    hotText: @Composable () -> Unit,
+    slider: @Composable () -> Unit
+) {
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(label, style = PrTheme.ControlLabel, modifier = Modifier.weight(1f))
+            hotText()
         }
         slider()
     }
@@ -1247,13 +1903,7 @@ private fun PrStopwatchRow(
 
 @Composable
 private fun PrParamRow(label: String, value: String, slider: @Composable () -> Unit) {
-    Column {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text(label, style = PrTheme.ControlLabel, modifier = Modifier.weight(1f))
-            Text(value, style = PrTheme.ValueReadout)
-        }
-        slider()
-    }
+    PrParamRow(label = label, hotText = { Text(value, style = PrTheme.ValueReadout) }, slider = slider)
 }
 
 @Composable

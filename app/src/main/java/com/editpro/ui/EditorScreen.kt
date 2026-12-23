@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -48,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -64,6 +67,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.editpro.gpu.GpuPreviewView
@@ -72,13 +76,14 @@ import com.editpro.model.TimelineTrack
 import com.editpro.viewmodel.EditorUiState
 import com.editpro.viewmodel.EditorViewModel
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
- * **Fold Edit Pro** — Adobe Premiere Pro-inspired Android foldable, tablet & desktop editor.
+ * **EditPro** — Adobe Premiere Pro-inspired Android foldable, tablet & desktop editor.
  *
  * Features:
- * - Authentic Spectrum dark 4-pane Editing / Color / Effects / Audio / Export workspaces
- * - Responsive adaptation for unfolded Fold/Tablet (>= 960dp), split (720..959dp), and folded (< 720dp)
+ * - Authentic Spectrum dark + macOS chrome 4-pane Editing / Color / Effects / Audio / Export workspaces
+ * - Responsive adaptation for unfolded Fold/Tablet (>= 960dp), split (700..959dp), and folded (< 700dp)
  * - Full hardware keyboard shortcuts + JKL shuttle + mouse wheel/right-click + touch/haptics
  * - Shared OpenGL ES 2.0 live preview & hardware MP4 export with Lumetri 3-way color wheels
  */
@@ -91,6 +96,7 @@ fun EditorScreen(
 ) {
     val haptic = LocalHapticFeedback.current
     val focusRequester = remember { FocusRequester() }
+    val dragController = remember { BinDragController() }
 
     var workspace by remember { mutableStateOf(PremiereWorkspace.EDITING) }
     var activeTool by remember { mutableStateOf(PremiereTool.SELECTION) }
@@ -112,6 +118,25 @@ fun EditorScreen(
 
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
+    }
+    LaunchedEffect(showShortcuts) {
+        if (!showShortcuts) runCatching { focusRequester.requestFocus() }
+    }
+
+    val onAssetDragStart: (com.editpro.model.MediaAsset, Offset) -> Unit = { asset, pos ->
+        dragController.start(asset, pos)
+    }
+    val onAssetDragMove: (Offset) -> Unit = { pos ->
+        dragController.move(pos, vm.ui.value)
+    }
+    val onAssetDragEnd: () -> Unit = {
+        dragController.finish { asset, track, startSec ->
+            vm.addAssetAt(asset, track, startSec, scalePxPerSec = pxPerSec.toDouble())
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+    }
+    val onAssetDragCancel: () -> Unit = {
+        dragController.cancel()
     }
 
     // Context-switch right dock cleanly when changing Premiere Workspace tabs
@@ -256,7 +281,18 @@ fun EditorScreen(
                                 when (leftTopTab) {
                                     0 -> PrEffectControlsPanel(state, vm) { textFieldFocused = it }
                                     1 -> PrEffectsPanel(state, vm, { h, n -> vm.addSolidColor(h, n) }) { textFieldFocused = it }
-                                    else -> PrProjectBinPanel(state, onImport, vm::addToTimeline, vm::addText, { h, n -> vm.addSolidColor(h, n) }) { textFieldFocused = it }
+                                    else -> PrProjectBinPanel(
+                                        state = state,
+                                        onImport = onImport,
+                                        onAddToTimeline = vm::addToTimeline,
+                                        onAddText = vm::addText,
+                                        onAddMatte = { h, n -> vm.addSolidColor(h, n) },
+                                        onAssetDragStart = onAssetDragStart,
+                                        onAssetDragMove = onAssetDragMove,
+                                        onAssetDragEnd = onAssetDragEnd,
+                                        onAssetDragCancel = onAssetDragCancel,
+                                        onTextFocusChanged = { textFieldFocused = it }
+                                    )
                                 }
                             }
 
@@ -299,7 +335,7 @@ fun EditorScreen(
                                 modifier = Modifier.weight(rightDockFraction.coerceIn(0.18f, 0.38f)).fillMaxHeight()
                             ) {
                                 when (rightTopTab) {
-                                    0 -> PrLumetriPanel(state, vm)
+                                    0 -> PrLumetriPanel(state, vm, onTextFocusChanged = { textFieldFocused = it })
                                     1 -> PrEffectsPanel(state, vm, { h, n -> vm.addSolidColor(h, n) }) { textFieldFocused = it }
                                     2 -> PrAudioPanel(state, vm)
                                     else -> PrExportPanel(state, vm)
@@ -326,7 +362,18 @@ fun EditorScreen(
                                 onSelectTab = {},
                                 modifier = Modifier.weight(0.25f).fillMaxHeight()
                             ) {
-                                PrProjectBinPanel(state, onImport, vm::addToTimeline, vm::addText, { h, n -> vm.addSolidColor(h, n) }) { textFieldFocused = it }
+                                PrProjectBinPanel(
+                                    state = state,
+                                    onImport = onImport,
+                                    onAddToTimeline = vm::addToTimeline,
+                                    onAddText = vm::addText,
+                                    onAddMatte = { h, n -> vm.addSolidColor(h, n) },
+                                    onAssetDragStart = onAssetDragStart,
+                                    onAssetDragMove = onAssetDragMove,
+                                    onAssetDragEnd = onAssetDragEnd,
+                                    onAssetDragCancel = onAssetDragCancel,
+                                    onTextFocusChanged = { textFieldFocused = it }
+                                )
                             }
 
                             Spacer(Modifier.width(3.dp))
@@ -342,6 +389,7 @@ fun EditorScreen(
                                 onFocus = { focusedPanel = PremierePanel.TIMELINE },
                                 compact = false,
                                 showAudioMeters = true,
+                                dragController = dragController,
                                 modifier = Modifier.weight(0.75f).fillMaxHeight()
                             )
                         }
@@ -355,6 +403,7 @@ fun EditorScreen(
                                 onSelectTool = { tool ->
                                     activeTool = tool
                                     if (tool == PremiereTool.TYPE) vm.addText()
+                                    if (tool == PremiereTool.PEN) vm.toggleKeyframeAtPlayhead()
                                 }
                             )
                             Spacer(Modifier.width(3.dp))
@@ -378,9 +427,20 @@ fun EditorScreen(
                                 modifier = Modifier.weight(0.38f).fillMaxHeight()
                             ) {
                                 when (compactBottomTab.coerceIn(0, 4)) {
-                                    0 -> PrProjectBinPanel(state, onImport, vm::addToTimeline, vm::addText, { h, n -> vm.addSolidColor(h, n) }) { textFieldFocused = it }
+                                    0 -> PrProjectBinPanel(
+                                        state = state,
+                                        onImport = onImport,
+                                        onAddToTimeline = vm::addToTimeline,
+                                        onAddText = vm::addText,
+                                        onAddMatte = { h, n -> vm.addSolidColor(h, n) },
+                                        onAssetDragStart = onAssetDragStart,
+                                        onAssetDragMove = onAssetDragMove,
+                                        onAssetDragEnd = onAssetDragEnd,
+                                        onAssetDragCancel = onAssetDragCancel,
+                                        onTextFocusChanged = { textFieldFocused = it }
+                                    )
                                     1 -> PrEffectControlsPanel(state, vm) { textFieldFocused = it }
-                                    2 -> PrLumetriPanel(state, vm)
+                                    2 -> PrLumetriPanel(state, vm, onTextFocusChanged = { textFieldFocused = it })
                                     3 -> PrEffectsPanel(state, vm, { h, n -> vm.addSolidColor(h, n) }) { textFieldFocused = it }
                                     else -> PrExportPanel(state, vm)
                                 }
@@ -400,6 +460,7 @@ fun EditorScreen(
                             onFocus = { focusedPanel = PremierePanel.TIMELINE },
                             compact = false,
                             showAudioMeters = true,
+                            dragController = dragController,
                             modifier = Modifier.weight((1f - topSplitFraction).coerceIn(0.32f, 0.64f)).fillMaxWidth()
                         )
                     }
@@ -421,6 +482,7 @@ fun EditorScreen(
                             onSelectTool = { tool ->
                                 activeTool = tool
                                 if (tool == PremiereTool.TYPE) vm.addText()
+                                if (tool == PremiereTool.PEN) vm.toggleKeyframeAtPlayhead()
                             }
                         )
                         PrTimelinePanel(
@@ -434,6 +496,7 @@ fun EditorScreen(
                             onFocus = { focusedPanel = PremierePanel.TIMELINE },
                             compact = true,
                             showAudioMeters = false,
+                            dragController = dragController,
                             modifier = Modifier.weight(0.30f).fillMaxWidth()
                         )
                         PrPanelFrame(
@@ -445,9 +508,20 @@ fun EditorScreen(
                             modifier = Modifier.weight(0.32f).fillMaxWidth()
                         ) {
                             when (compactBottomTab) {
-                                0 -> PrProjectBinPanel(state, onImport, vm::addToTimeline, vm::addText, { h, n -> vm.addSolidColor(h, n) }) { textFieldFocused = it }
+                                0 -> PrProjectBinPanel(
+                                    state = state,
+                                    onImport = onImport,
+                                    onAddToTimeline = vm::addToTimeline,
+                                    onAddText = vm::addText,
+                                    onAddMatte = { h, n -> vm.addSolidColor(h, n) },
+                                    onAssetDragStart = onAssetDragStart,
+                                    onAssetDragMove = onAssetDragMove,
+                                    onAssetDragEnd = onAssetDragEnd,
+                                    onAssetDragCancel = onAssetDragCancel,
+                                    onTextFocusChanged = { textFieldFocused = it }
+                                )
                                 1 -> PrEffectControlsPanel(state, vm) { textFieldFocused = it }
-                                2 -> PrLumetriPanel(state, vm)
+                                2 -> PrLumetriPanel(state, vm, onTextFocusChanged = { textFieldFocused = it })
                                 3 -> PrEffectsPanel(state, vm, { h, n -> vm.addSolidColor(h, n) }) { textFieldFocused = it }
                                 4 -> PrAudioPanel(state, vm)
                                 else -> PrExportPanel(state, vm)
@@ -458,15 +532,59 @@ fun EditorScreen(
             }
         }
 
-        // Toast Feedback Pill (bottom center, subtle Spectrum pill)
+        // Floating Project Bin → Timeline Drag Ghost Badge (root coordinates)
+        dragController.active?.let { drag ->
+            val ghostShape = RoundedCornerShape(PrTheme.RadiusControl)
+            val tint = if (drag.isLockedTarget) PrTheme.Danger else PrTheme.BlueBright
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            (drag.pointerInRoot.x - 16f).roundToInt(),
+                            (drag.pointerInRoot.y - 34f).roundToInt()
+                        )
+                    }
+                    .alpha(0.92f)
+                    .clip(ghostShape)
+                    .background(PrTheme.BgMenuFrosted)
+                    .border(1.dp, tint, ghostShape)
+                    .padding(horizontal = 8.dp, vertical = 5.dp)
+            ) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(tint))
+                Text(
+                    text = drag.asset.name,
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val targetLabel = when {
+                    drag.isLockedTarget -> "Locked"
+                    drag.resolvedTrack != null -> drag.resolvedTrack.label
+                    else -> formatSmpte(drag.asset.durationSec, state.exportSettings.fps).takeLast(5)
+                }
+                Text(
+                    text = targetLabel,
+                    color = if (drag.isLockedTarget) PrTheme.Danger else PrTheme.BlueTimecode,
+                    fontSize = 8.5.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        }
+
+        // Toast Feedback Pill (bottom center, subtle macOS frosted pill)
         state.toast?.let { msg ->
+            val toastShape = RoundedCornerShape(PrTheme.RadiusMenu)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 26.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color(0xEE1A1A1A))
-                    .border(1.dp, PrTheme.BlueBright.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
+                    .clip(toastShape)
+                    .background(PrTheme.BgMenuFrosted)
+                    .border(PrTheme.Hairline, PrTheme.BlueBright.copy(alpha = 0.65f), toastShape)
                     .padding(horizontal = 12.dp, vertical = 5.dp)
             ) {
                 Text(msg, color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
@@ -501,95 +619,93 @@ private fun PrHeaderBar(
     onShortcuts: () -> Unit,
     onExport: () -> Unit
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(36.dp)
-            .background(PrTheme.BgPanelHeader)
-            .border(0.75.dp, PrTheme.Divider)
-            .padding(horizontal = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+            .background(PrTheme.BgWindowChrome)
     ) {
-        // Fold Edit Pro iconic square badge ("Fe")
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(22.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(PrTheme.BadgeBg)
-                .border(1.dp, PrTheme.BadgeBorder, RoundedCornerShape(4.dp))
-                .clickable(onClick = onBack)
-        ) {
-            Text("Fe", color = PrTheme.BadgeText, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
-        }
-
-        Text(
-            "Import",
-            color = PrTheme.TextSecondary,
-            fontSize = 11.sp,
-            modifier = Modifier
-                .clip(RoundedCornerShape(3.dp))
-                .clickable(onClick = onImport)
-                .padding(horizontal = 7.dp, vertical = 4.dp)
-        )
-
-        Box(Modifier.width(1.dp).height(16.dp).background(PrTheme.Border))
-
-        // Workspace switcher tabs (Editing | Color | Effects | Audio | Export)
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState())
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(36.dp)
+                .padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            PremiereWorkspace.entries.forEach { ws ->
-                val active = ws == workspace
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(if (active) PrTheme.BlueSoft else Color.Transparent)
-                        .clickable { onWorkspace(ws) }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        ws.label,
-                        color = if (active) PrTheme.BlueTimecode else PrTheme.TextSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 1
-                    )
-                }
-            }
-            Spacer(Modifier.width(8.dp))
+            // EditPro Adobe-style geometric "Ed" logo badge
+            EdLogoBadge(
+                size = 22.dp,
+                modifier = Modifier.clickable(onClick = onBack)
+            )
+
             Text(
-                projectName,
-                color = PrTheme.TextDim,
-                fontSize = 10.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                "Import",
+                color = PrTheme.TextSecondary,
+                fontSize = 11.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(PrTheme.RadiusControl))
+                    .clickable(onClick = onImport)
+                    .padding(horizontal = 7.dp, vertical = 4.dp)
+            )
+
+            Box(Modifier.width(PrTheme.Hairline).height(16.dp).background(PrTheme.BorderHairline))
+
+            // Workspace switcher tabs (Editing | Color | Effects | Audio | Export)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState())
+            ) {
+                PremiereWorkspace.entries.forEach { ws ->
+                    val active = ws == workspace
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(PrTheme.RadiusControl))
+                            .background(if (active) PrTheme.BlueSoft else Color.Transparent)
+                            .clickable { onWorkspace(ws) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            ws.label,
+                            color = if (active) PrTheme.BlueTimecode else PrTheme.TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    projectName,
+                    color = PrTheme.TextDim,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            // Right utility actions
+            PrIconTap(PrIcon.UNDO, tint = if (canUndo) PrTheme.TextPrimary else PrTheme.TextDim, size = 12.dp, onClick = onUndo)
+            PrIconTap(PrIcon.REDO, tint = if (canRedo) PrTheme.TextPrimary else PrTheme.TextDim, size = 12.dp, onClick = onRedo)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(PrTheme.RadiusControl))
+                    .background(if (isGpu) PrTheme.BlueSoft else PrTheme.BgControl)
+                    .border(PrTheme.Hairline, if (isGpu) PrTheme.BlueBright.copy(0.6f) else PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text(if (isGpu) "GLES" else "CPU", color = if (isGpu) PrTheme.BlueTimecode else PrTheme.TextMuted, fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
+            }
+            PrIconTap(PrIcon.KEYBOARD, tint = PrTheme.TextSecondary, size = 12.dp, onClick = onShortcuts)
+            PrCompactButton("Save", onClick = onSave)
+            PrCompactButton(
+                label = if (isExporting) "${exportProgress}%" else "Export",
+                accent = true,
+                onClick = onExport
             )
         }
-
-        // Right utility actions
-        PrIconTap(PrIcon.UNDO, tint = if (canUndo) PrTheme.TextPrimary else PrTheme.TextDim, size = 12.dp, onClick = onUndo)
-        PrIconTap(PrIcon.REDO, tint = if (canRedo) PrTheme.TextPrimary else PrTheme.TextDim, size = 12.dp, onClick = onRedo)
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(3.dp))
-                .background(if (isGpu) PrTheme.BlueSoft else PrTheme.BgControl)
-                .border(0.75.dp, if (isGpu) PrTheme.BlueBright.copy(0.6f) else PrTheme.Border, RoundedCornerShape(3.dp))
-                .padding(horizontal = 6.dp, vertical = 2.dp)
-        ) {
-            Text(if (isGpu) "GLES" else "CPU", color = if (isGpu) PrTheme.BlueTimecode else PrTheme.TextMuted, fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
-        }
-        PrIconTap(PrIcon.KEYBOARD, tint = PrTheme.TextSecondary, size = 12.dp, onClick = onShortcuts)
-        PrCompactButton("Save", onClick = onSave)
-        PrCompactButton(
-            label = if (isExporting) "${exportProgress}%" else "Export",
-            accent = true,
-            onClick = onExport
-        )
+        Box(Modifier.fillMaxWidth().height(PrTheme.Hairline).background(PrTheme.BorderHairline))
     }
 }
 
@@ -608,7 +724,8 @@ private fun PrProgramMonitor(
     compact: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val borderColor = if (focused) PrTheme.BlueFocusBorder else PrTheme.BorderSubtle
+    val borderColor = if (focused) PrTheme.BlueFocusBorder else PrTheme.BorderHairline
+    val panelShape = RoundedCornerShape(PrTheme.RadiusPanel)
     val fps = state.exportSettings.fps
     var resMenuOpen by remember { mutableStateOf(false) }
 
@@ -629,9 +746,9 @@ private fun PrProgramMonitor(
 
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(3.dp))
+            .clip(panelShape)
             .background(PrTheme.BgPanel)
-            .border(if (focused) 1.25.dp else 0.75.dp, borderColor, RoundedCornerShape(3.dp))
+            .border(if (focused) 1.25.dp else PrTheme.Hairline, borderColor, panelShape)
             .clickable(onClick = onFocus)
     ) {
         // Header tab
@@ -761,7 +878,10 @@ private fun PrProgramMonitor(
                 DropdownMenu(
                     expanded = resMenuOpen,
                     onDismissRequest = { resMenuOpen = false },
-                    modifier = Modifier.background(PrTheme.BgPanelElevated)
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(PrTheme.RadiusMenu))
+                        .background(PrTheme.BgMenuFrosted)
+                        .border(PrTheme.Hairline, PrTheme.MenuBorder, RoundedCornerShape(PrTheme.RadiusMenu))
                 ) {
                     listOf("Full", "1/2", "1/4").forEach { label ->
                         DropdownMenuItem(
@@ -908,21 +1028,25 @@ private fun PrHorizontalSplitter(onDragDelta: (Float) -> Unit) {
 
 /** Converts a Compose KeyEvent into the normalized key name expected by [mapPremiereShortcut]. */
 private fun keyEventToName(event: androidx.compose.ui.input.key.KeyEvent): String {
-    val k = event.key
-    return when (k) {
-        androidx.compose.ui.input.key.Key.Spacebar -> "space"
-        androidx.compose.ui.input.key.Key.Delete -> "delete"
-        androidx.compose.ui.input.key.Key.Backspace -> "backspace"
-        androidx.compose.ui.input.key.Key.DirectionLeft -> "left"
-        androidx.compose.ui.input.key.Key.DirectionRight -> "right"
-        androidx.compose.ui.input.key.Key.DirectionUp -> "up"
-        androidx.compose.ui.input.key.Key.DirectionDown -> "down"
-        androidx.compose.ui.input.key.Key.MoveHome -> "home"
-        androidx.compose.ui.input.key.Key.MoveEnd -> "end"
-        androidx.compose.ui.input.key.Key.Backslash -> "\\"
-        androidx.compose.ui.input.key.Key.Equals -> "="
-        androidx.compose.ui.input.key.Key.Minus -> "-"
-        androidx.compose.ui.input.key.Key.F1 -> "f1"
+    return when (val k = event.key) {
+        Key.Spacebar -> "space"
+        Key.Delete -> "delete"
+        Key.Backspace -> "backspace"
+        Key.DirectionLeft -> "left"
+        Key.DirectionRight -> "right"
+        Key.DirectionUp -> "up"
+        Key.DirectionDown -> "down"
+        Key.MoveHome -> "home"
+        Key.MoveEnd -> "end"
+        Key.Backslash -> "\\"
+        Key.Equals -> "="
+        Key.Minus -> "-"
+        Key.NumPadSubtract -> "-"
+        Key.NumPadAdd -> "+"
+        Key.Plus -> "+"
+        Key.NumPadEquals -> "="
+        Key.Z -> "z"
+        Key.F1 -> "f1"
         else -> {
             val cp = event.utf16CodePoint
             if (cp in 32..126) cp.toChar().toString()

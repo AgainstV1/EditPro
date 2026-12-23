@@ -240,6 +240,35 @@ object GpuVideoExporter {
                     )
                     if (assetsById[outgoingRc.clip.assetId]?.kind == AssetKind.VIDEO) outBmp?.recycle()
                     if (assetsById[incomingRc.clip.assetId]?.kind == AssetKind.VIDEO) inBmp?.recycle()
+
+                    val overlayLayers = TimelineEngine.activeVisualLayers(started, tSec, trackStates)
+                        .filter { it.clip.track != TimelineTrack.VIDEO }
+                    for (rc in overlayLayers) {
+                        val asset = rc.clip.assetId?.let { assetsById[it] } ?: continue
+                        val localT = tSec - rc.start
+                        val anim = TimelineEngine.animatedProps(rc.clip, localT)
+                        val grade = GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity)
+                        val bmp = if (asset.kind == AssetKind.COLOR) null else {
+                            fetchFrame(rc, tSec, assetsById, bitmapCache, videoRetrievers)
+                        }
+                        val flatRgba = if (asset.kind == AssetKind.COLOR) {
+                            parseColorRgba(asset.colorHex ?: "#2678ff")
+                        } else null
+                        val sc = (anim.scale / 100.0).toFloat()
+                        renderer.drawClip(
+                            viewportW = width,
+                            viewportH = height,
+                            bitmap = bmp,
+                            flatColorRgba = flatRgba,
+                            tx = (anim.x / 100.0).toFloat(),
+                            ty = (anim.y / 100.0).toFloat(),
+                            rotZDeg = anim.rotation.toFloat(),
+                            scaleX = sc * (if (rc.clip.flipH) -1f else 1f),
+                            scaleY = sc * (if (rc.clip.flipV) -1f else 1f),
+                            grade = grade
+                        )
+                        if (asset.kind == AssetKind.VIDEO) bmp?.recycle()
+                    }
                 } else {
                     val layers = TimelineEngine.activeVisualLayers(started, tSec, trackStates)
                     for (rc in layers) {

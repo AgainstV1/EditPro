@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.floor
@@ -11,12 +12,13 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Adobe Premiere Pro-inspired Spectrum dark design tokens for Fold Edit Pro.
- * Grounded in Adobe's dvaui dark neutral ramp and Premiere Pro 2024–2026 UI.
+ * Adobe Premiere Pro-inspired Spectrum dark design tokens for EditPro.
+ * Grounded in Adobe's dvaui dark neutral ramp, macOS dark chrome, and Premiere Pro 2024–2026 UI.
  */
 object PrTheme {
     // Structural dark neutral ramp
     val BgWindow = Color(0xFF141414)
+    val BgWindowChrome = Color(0xFF1B1B1D)
     val BgPanel = Color(0xFF1E1E1E)
     val BgPanelDeep = Color(0xFF191919)
     val BgPanelHeader = Color(0xFF232323)
@@ -30,11 +32,25 @@ object PrTheme {
     val BgTrackHeader = Color(0xFF222222)
     val BgRuler = Color(0xFF1C1C1C)
 
+    // macOS frosted menu surface tokens
+    val BgMenuFrosted = Color(0xEB222225)
+    val MenuBorder = Color(0x2EFFFFFF)
+    val MenuItemHover = Color(0xFF1473E6)
+
     // Borders & dividers
     val Divider = Color(0xFF0F0F0F)
     val Border = Color(0xFF353535)
     val BorderSubtle = Color(0xFF2B2B2B)
     val BorderStrong = Color(0xFF4B4B4B)
+    val BorderHairline = Color(0x1FFFFFFF)
+
+    // macOS + Premiere radii and hairline stroke widths
+    val RadiusPanel = 7.dp
+    val RadiusControl = 5.dp
+    val RadiusMenu = 8.dp
+    val RadiusCard = 9.dp
+    val RadiusPill = 999.dp
+    val Hairline = 0.5.dp
 
     // Premiere Spectrum accent blue
     val Blue = Color(0xFF1473E6)
@@ -44,8 +60,11 @@ object PrTheme {
     val BlueSoft = Color(0x331473E6)
     val BlueFocusBorder = Color(0xFF2D8CEB)
 
-    // Badge colors (distinct Fold Edit Pro identity with NLE heritage)
+    // Badge colors (distinct EditPro identity matching adaptive launcher icon)
     val BadgeBg = Color(0xFF00005B)
+    val BadgeSheen = Color(0xFF0A0B6E)
+    val BadgeFrame = Color(0xFF8C8EFF)
+    val BadgeFg = Color(0xFFB8BAFF)
     val BadgeText = Color(0xFFB3B3FF)
     val BadgeBorder = Color(0xFF4E50C8)
 
@@ -141,6 +160,20 @@ object PrTheme {
         fontFamily = FontFamily.Monospace,
         fontFeatureSettings = "tnum"
     )
+}
+
+/**
+ * Formats shortcut hint labels using crisp macOS modifier symbols (`⌘`, `⌥`, `⇧`, `⌫`)
+ * when [macStyle] is true. Pure Kotlin so it is directly unit-testable on the JVM.
+ */
+fun formatShortcutHint(raw: String, macStyle: Boolean = true): String {
+    if (!macStyle) return raw
+    return raw
+        .replace(Regex("\\bCtrl\\s*\\+\\s*Shift\\s*\\+\\s*", RegexOption.IGNORE_CASE), "⌘⇧")
+        .replace(Regex("\\bShift\\s*\\+\\s*", RegexOption.IGNORE_CASE), "⇧")
+        .replace(Regex("\\bCtrl\\s*\\+\\s*", RegexOption.IGNORE_CASE), "⌘")
+        .replace(Regex("\\bAlt\\s*\\+\\s*", RegexOption.IGNORE_CASE), "⌥")
+        .replace(Regex("\\b(Delete|Del)\\b", RegexOption.IGNORE_CASE), "⌫")
 }
 
 /**

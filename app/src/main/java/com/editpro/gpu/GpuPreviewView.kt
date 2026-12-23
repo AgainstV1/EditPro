@@ -128,27 +128,57 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
         }
     }
 
+    data class LayerDraw(
+        val bitmap: Bitmap?,
+        val flatRgba: FloatArray?,
+        val tx: Float,
+        val ty: Float,
+        val rotZDeg: Float,
+        val scaleX: Float,
+        val scaleY: Float,
+        val grade: GpuMath.GradeUniforms,
+        val animation: EffectDefinition? = null,
+        val animProgress: Float = 0f
+    )
+
     sealed interface PreparedFrame {
         data object Empty : PreparedFrame
-        data class Single(
-            val bitmap: Bitmap?,
-            val flatRgba: FloatArray?,
-            val tx: Float,
-            val ty: Float,
-            val rotZDeg: Float,
-            val scaleX: Float,
-            val scaleY: Float,
-            val grade: GpuMath.GradeUniforms,
-            val animation: EffectDefinition?,
-            val animProgress: Float
-        ) : PreparedFrame
+        data class MultiLayer(val layers: List<LayerDraw>) : PreparedFrame
         data class Transition(
             val effect: EffectDefinition,
             val progress: Float,
             val outgoing: Bitmap?,
             val incoming: Bitmap?,
-            val grade: GpuMath.GradeUniforms
+            val grade: GpuMath.GradeUniforms,
+            val overlayLayers: List<LayerDraw> = emptyList()
         ) : PreparedFrame
+    }
+
+    private fun buildLayerDraw(
+        visual: ResolvedClip,
+        tSec: Double,
+        assetsById: Map<String, MediaAsset>,
+        activeLook: EffectDefinition?,
+        maxW: Int
+    ): LayerDraw? {
+        val asset = visual.clip.assetId?.let { assetsById[it] } ?: return null
+        val anim = TimelineEngine.animatedProps(visual.clip, tSec - visual.start)
+        val sc = (anim.scale / 100.0).toFloat()
+        val flat = if (asset.kind == AssetKind.COLOR) {
+            val c = runCatching { Color.parseColor(asset.colorHex ?: "#2678ff") }.getOrDefault(Color.DKGRAY)
+            floatArrayOf(Color.red(c) / 255f, Color.green(c) / 255f, Color.blue(c) / 255f, 1f)
+        } else null
+        val bmp = if (asset.kind == AssetKind.COLOR) null else loadPreviewBitmap(visual, tSec, assetsById, maxW)
+        return LayerDraw(
+            bitmap = bmp,
+            flatRgba = flat,
+            tx = (anim.x / 100.0).toFloat(),
+            ty = (anim.y / 100.0).toFloat(),
+            rotZDeg = anim.rotation.toFloat(),
+            scaleX = sc * if (visual.clip.flipH) -1f else 1f,
+            scaleY = sc * if (visual.clip.flipV) -1f else 1f,
+            grade = GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity)
+        )
     }
 
     fun prepareFrame(
@@ -161,6 +191,11 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
         val tSec = state.playheadSec
         val assetsById = state.assetsById
         val maxW = targetDecodeWidth(previewScale)
+
+        val allActive = TimelineEngine.activeVisualLayers(started, tSec, state.trackStates)
+        val overlays = allActive
+            .filter { it.clip.track != TimelineTrack.VIDEO }
+            .mapNotNull { buildLayerDraw(it, tSec, assetsById, activeLook, maxW) }
 
         val primary = started
             .filter { it.clip.track == TimelineTrack.VIDEO && state.trackStates[it.clip.track]?.hidden != true }
@@ -182,35 +217,15 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                         progress = p,
                         outgoing = outBmp,
                         incoming = inBmp,
-                        grade = GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity)
+                        grade = GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity),
+                        overlayLayers = overlays
                     )
                 }
             }
         }
 
-        val visual = TimelineEngine.activeVisualLayers(started, tSec, state.trackStates).lastOrNull()
-            ?: return PreparedFrame.Empty
-        val asset = visual.clip.assetId?.let { assetsById[it] } ?: return PreparedFrame.Empty
-        val anim = TimelineEngine.animatedProps(visual.clip, tSec - visual.start)
-        val sc = (anim.scale / 100.0).toFloat()
-        val flat = if (asset.kind == AssetKind.COLOR) {
-            val c = runCatching { Color.parseColor(asset.colorHex ?: "#2678ff") }.getOrDefault(Color.DKGRAY)
-            floatArrayOf(Color.red(c) / 255f, Color.green(c) / 255f, Color.blue(c) / 255f, 1f)
-        } else null
-        val bmp = if (asset.kind == AssetKind.COLOR) null else loadPreviewBitmap(visual, tSec, assetsById, maxW)
-
-        return PreparedFrame.Single(
-            bitmap = bmp,
-            flatRgba = flat,
-            tx = (anim.x / 100.0).toFloat(),
-            ty = (anim.y / 100.0).toFloat(),
-            rotZDeg = anim.rotation.toFloat(),
-            scaleX = sc * if (visual.clip.flipH) -1f else 1f,
-            scaleY = sc * if (visual.clip.flipV) -1f else 1f,
-            grade = GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity),
-            animation = null,
-            animProgress = 0f
-        )
+        val layers = allActive.mapNotNull { buildLayerDraw(it, tSec, assetsById, activeLook, maxW) }
+        return if (layers.isEmpty()) PreparedFrame.Empty else PreparedFrame.MultiLayer(layers)
     }
 
     fun schedulePrefetch(state: EditorUiState, futureSec: Double, previewScale: Float) {
@@ -320,29 +335,49 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
             r.clear(surfaceW, surfaceH)
             when (frame) {
                 is PreparedFrame.Empty -> Unit
-                is PreparedFrame.Single -> r.drawClip(
-                    viewportW = surfaceW,
-                    viewportH = surfaceH,
-                    bitmap = frame.bitmap?.takeUnless { it.isRecycled },
-                    flatColorRgba = frame.flatRgba,
-                    tx = frame.tx,
-                    ty = frame.ty,
-                    rotZDeg = frame.rotZDeg,
-                    scaleX = frame.scaleX,
-                    scaleY = frame.scaleY,
-                    grade = frame.grade,
-                    animation = frame.animation,
-                    animProgress = frame.animProgress
-                )
-                is PreparedFrame.Transition -> r.drawTransition(
-                    viewportW = surfaceW,
-                    viewportH = surfaceH,
-                    transition = frame.effect,
-                    rawProgress = frame.progress,
-                    outgoing = frame.outgoing?.takeUnless { it.isRecycled },
-                    incoming = frame.incoming?.takeUnless { it.isRecycled },
-                    grade = frame.grade
-                )
+                is PreparedFrame.MultiLayer -> {
+                    for (layer in frame.layers) {
+                        r.drawClip(
+                            viewportW = surfaceW,
+                            viewportH = surfaceH,
+                            bitmap = layer.bitmap?.takeUnless { it.isRecycled },
+                            flatColorRgba = layer.flatRgba,
+                            tx = layer.tx,
+                            ty = layer.ty,
+                            rotZDeg = layer.rotZDeg,
+                            scaleX = layer.scaleX,
+                            scaleY = layer.scaleY,
+                            grade = layer.grade,
+                            animation = layer.animation,
+                            animProgress = layer.animProgress
+                        )
+                    }
+                }
+                is PreparedFrame.Transition -> {
+                    r.drawTransition(
+                        viewportW = surfaceW,
+                        viewportH = surfaceH,
+                        transition = frame.effect,
+                        rawProgress = frame.progress,
+                        outgoing = frame.outgoing?.takeUnless { it.isRecycled },
+                        incoming = frame.incoming?.takeUnless { it.isRecycled },
+                        grade = frame.grade
+                    )
+                    for (layer in frame.overlayLayers) {
+                        r.drawClip(
+                            viewportW = surfaceW,
+                            viewportH = surfaceH,
+                            bitmap = layer.bitmap?.takeUnless { it.isRecycled },
+                            flatColorRgba = layer.flatRgba,
+                            tx = layer.tx,
+                            ty = layer.ty,
+                            rotZDeg = layer.rotZDeg,
+                            scaleX = layer.scaleX,
+                            scaleY = layer.scaleY,
+                            grade = layer.grade
+                        )
+                    }
+                }
             }
             core.swapBuffers(surf)
         }

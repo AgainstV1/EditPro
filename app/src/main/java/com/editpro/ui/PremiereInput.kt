@@ -41,7 +41,7 @@ enum class PremierePanel {
 }
 
 /**
- * Pure-Kotlin command representation for Adobe Premiere Pro keyboard shortcuts.
+ * Pure-Kotlin command representation for EditPro / Premiere-style keyboard shortcuts.
  * Mapped in [mapPremiereShortcut] so every binding is directly unit-testable on the JVM.
  */
 sealed interface PremiereCommand {
@@ -104,7 +104,7 @@ fun mapPremiereShortcut(
     // Block editing & single-key tool shortcuts while typing inside Text/Search inputs
     if (textFieldFocused) return null
 
-    // Ctrl / Cmd chords
+    // Ctrl / Cmd chords (keep Ctrl+Shift+Z as Redo higher priority than ZoomFit)
     if (ctrl && !alt) {
         return when {
             !shift && k == "z" -> PremiereCommand.Undo
@@ -119,11 +119,14 @@ fun mapPremiereShortcut(
             !shift && k == "d" -> PremiereCommand.Duplicate
             !shift && k == "i" -> PremiereCommand.ImportMedia
             !shift && k == "m" -> PremiereCommand.SelectWorkspace(PremiereWorkspace.EXPORT)
+            isZoomOutKey(k) -> PremiereCommand.ZoomOut
+            isZoomInKey(k) -> PremiereCommand.ZoomIn
+            k == "\\" || k == "backslash" -> PremiereCommand.ZoomFit
             else -> null
         }
     }
 
-    // Alt (+ optional Shift) workspace switching (Premiere Alt+Shift+1..5 and Fold Edit Pro Alt+1..5)
+    // Alt (+ optional Shift) workspace switching (Premiere Alt+Shift+1..5 and EditPro Alt+1..5)
     if (alt && !ctrl) {
         return when (k) {
             "1" -> PremiereCommand.SelectWorkspace(PremiereWorkspace.EDITING)
@@ -140,58 +143,71 @@ fun mapPremiereShortcut(
         return if (shift) PremiereCommand.RippleDelete else PremiereCommand.DeleteSelected
     }
 
-    // Shift-modified navigation
+    // Shift-modified navigation & zoom chords (US keyboards send Shift+- for '_' and Shift+= for '+')
     if (shift && !ctrl && !alt) {
-        return when (k) {
-            "arrowleft", "left" -> PremiereCommand.StepFrames(-5)
-            "arrowright", "right" -> PremiereCommand.StepFrames(5)
-            "i" -> PremiereCommand.GoToIn
-            "o" -> PremiereCommand.GoToOut
-            "/" -> PremiereCommand.ToggleShortcutsOverlay // '?'
+        return when {
+            k == "arrowleft" || k == "left" -> PremiereCommand.StepFrames(-5)
+            k == "arrowright" || k == "right" -> PremiereCommand.StepFrames(5)
+            k == "i" -> PremiereCommand.GoToIn
+            k == "o" -> PremiereCommand.GoToOut
+            k == "z" -> PremiereCommand.ZoomFit
+            isZoomOutKey(k) -> PremiereCommand.ZoomOut
+            isZoomInKey(k) -> PremiereCommand.ZoomIn
+            k == "/" || k == "?" -> PremiereCommand.ToggleShortcutsOverlay // '?'
             else -> null
         }
     }
 
     // Single-key Premiere Pro default shortcuts
-    return when (k) {
-        " ", "space" -> PremiereCommand.TogglePlay
-        "j" -> PremiereCommand.ShuttleReverse
-        "k" -> PremiereCommand.ShuttleStop
-        "l" -> PremiereCommand.ShuttleForward
-        "arrowleft", "left" -> PremiereCommand.StepFrames(-1)
-        "arrowright", "right" -> PremiereCommand.StepFrames(1)
-        "arrowup", "up" -> PremiereCommand.PrevEditPoint
-        "arrowdown", "down" -> PremiereCommand.NextEditPoint
-        "home" -> PremiereCommand.GoToStart
-        "end" -> PremiereCommand.GoToEnd
+    return when {
+        k == " " || k == "space" -> PremiereCommand.TogglePlay
+        k == "j" -> PremiereCommand.ShuttleReverse
+        k == "k" -> PremiereCommand.ShuttleStop
+        k == "l" -> PremiereCommand.ShuttleForward
+        k == "arrowleft" || k == "left" -> PremiereCommand.StepFrames(-1)
+        k == "arrowright" || k == "right" -> PremiereCommand.StepFrames(1)
+        k == "arrowup" || k == "up" -> PremiereCommand.PrevEditPoint
+        k == "arrowdown" || k == "down" -> PremiereCommand.NextEditPoint
+        k == "home" -> PremiereCommand.GoToStart
+        k == "end" -> PremiereCommand.GoToEnd
 
         // Tools
-        "v" -> PremiereCommand.SelectTool(PremiereTool.SELECTION)
-        "a" -> PremiereCommand.SelectTool(PremiereTool.TRACK_SELECT)
-        "b" -> PremiereCommand.SelectTool(PremiereTool.RIPPLE)
-        "n" -> PremiereCommand.SelectTool(PremiereTool.ROLLING)
-        "r" -> PremiereCommand.SelectTool(PremiereTool.RATE_STRETCH)
-        "c" -> PremiereCommand.SelectTool(PremiereTool.RAZOR)
-        "y" -> PremiereCommand.SelectTool(PremiereTool.SLIP)
-        "u" -> PremiereCommand.SelectTool(PremiereTool.SLIDE)
-        "p" -> PremiereCommand.SelectTool(PremiereTool.PEN)
-        "h" -> PremiereCommand.SelectTool(PremiereTool.HAND)
-        "z" -> PremiereCommand.SelectTool(PremiereTool.ZOOM)
-        "t" -> PremiereCommand.SelectTool(PremiereTool.TYPE)
+        k == "v" -> PremiereCommand.SelectTool(PremiereTool.SELECTION)
+        k == "a" -> PremiereCommand.SelectTool(PremiereTool.TRACK_SELECT)
+        k == "b" -> PremiereCommand.SelectTool(PremiereTool.RIPPLE)
+        k == "n" -> PremiereCommand.SelectTool(PremiereTool.ROLLING)
+        k == "r" -> PremiereCommand.SelectTool(PremiereTool.RATE_STRETCH)
+        k == "c" -> PremiereCommand.SelectTool(PremiereTool.RAZOR)
+        k == "y" -> PremiereCommand.SelectTool(PremiereTool.SLIP)
+        k == "u" -> PremiereCommand.SelectTool(PremiereTool.SLIDE)
+        k == "p" -> PremiereCommand.SelectTool(PremiereTool.PEN)
+        k == "h" -> PremiereCommand.SelectTool(PremiereTool.HAND)
+        k == "z" -> PremiereCommand.SelectTool(PremiereTool.ZOOM)
+        k == "t" -> PremiereCommand.SelectTool(PremiereTool.TYPE)
 
         // Marks, Trim, Snap, Zoom
-        "i" -> PremiereCommand.MarkIn
-        "o" -> PremiereCommand.MarkOut
-        "m" -> PremiereCommand.AddMarker
-        "s" -> PremiereCommand.ToggleSnap
-        "q" -> PremiereCommand.TrimHeadToPlayhead
-        "w" -> PremiereCommand.TrimTailToPlayhead
-        "=", "+" -> PremiereCommand.ZoomIn
-        "-", "_" -> PremiereCommand.ZoomOut
-        "\\", "backslash" -> PremiereCommand.ZoomFit
-        "?", "f1" -> PremiereCommand.ToggleShortcutsOverlay
+        k == "i" -> PremiereCommand.MarkIn
+        k == "o" -> PremiereCommand.MarkOut
+        k == "m" -> PremiereCommand.AddMarker
+        k == "s" -> PremiereCommand.ToggleSnap
+        k == "q" -> PremiereCommand.TrimHeadToPlayhead
+        k == "w" -> PremiereCommand.TrimTailToPlayhead
+        isZoomInKey(k) -> PremiereCommand.ZoomIn
+        isZoomOutKey(k) -> PremiereCommand.ZoomOut
+        k == "\\" || k == "backslash" -> PremiereCommand.ZoomFit
+        k == "?" || k == "f1" -> PremiereCommand.ToggleShortcutsOverlay
         else -> null
     }
+}
+
+private fun isZoomOutKey(k: String): Boolean = when (k) {
+    "-", "_", "minus", "numpadsubtract", "numpad subtract" -> true
+    else -> false
+}
+
+private fun isZoomInKey(k: String): Boolean = when (k) {
+    "=", "+", "equals", "plus", "numpadadd", "numpad add", "numpadequals", "numpad equals" -> true
+    else -> false
 }
 
 /**
@@ -238,7 +254,9 @@ object PremiereShortcutReference {
                 Entry("Ctrl + Shift + X", "Clear In & Out"),
                 Entry("M", "Add Marker"),
                 Entry("S", "Toggle Magnetic Snap"),
-                Entry("= / - / \\", "Zoom In / Out / Fit Sequence"),
+                Entry("= / + / Ctrl + =", "Zoom In Timeline (incl. NumPad +)"),
+                Entry("- / _ / Ctrl + -", "Zoom Out Timeline (incl. NumPad -)"),
+                Entry("\\ / Shift + Z", "Zoom Fit Sequence"),
                 Entry("Mouse Wheel", "Scroll Timeline (Alt+Wheel = Zoom)"),
                 Entry("Right-Click Clip", "Open Context Menu"),
                 Entry("Alt + 1..4 / Ctrl + M", "Switch Workspace / Export")

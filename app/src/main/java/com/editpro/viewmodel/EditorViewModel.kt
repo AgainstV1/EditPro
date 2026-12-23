@@ -58,7 +58,7 @@ data class EditorUiState(
     val activeLookId: String? = null,
     val activeTransitionId: String? = null,
     val useGpuExport: Boolean = true,
-    // Fold Edit Pro / Premiere Pro workflow state
+    // EditPro / Premiere Pro workflow state
     val snapEnabled: Boolean = true,
     val linkedSelection: Boolean = true,
     val targetedTracks: Set<TimelineTrack> = setOf(TimelineTrack.VIDEO, TimelineTrack.AUDIO),
@@ -71,7 +71,8 @@ data class EditorUiState(
     val loopPlayback: Boolean = false,
     val previewResLabel: String = "Full",
     val previewScale: Float = 1f,
-    val clipboardClip: TimelineClip? = null
+    val clipboardClip: TimelineClip? = null,
+    val copiedAttributes: TimelineClip? = null
 ) {
     val assetsById: Map<String, MediaAsset> get() = assets.associateBy { it.id }
     val resolvedClips: List<ResolvedClip> get() = TimelineEngine.starts(clips, assetsById)
@@ -138,6 +139,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             effectErrors = cur.effectErrors,
             useGpuExport = cur.useGpuExport,
             clipboardClip = cur.clipboardClip,
+            copiedAttributes = cur.copiedAttributes,
             snapEnabled = cur.snapEnabled,
             previewResLabel = cur.previewResLabel,
             previewScale = cur.previewScale
@@ -156,6 +158,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             effectErrors = cur.effectErrors,
             useGpuExport = cur.useGpuExport,
             clipboardClip = cur.clipboardClip,
+            copiedAttributes = cur.copiedAttributes,
             snapEnabled = cur.snapEnabled,
             previewResLabel = cur.previewResLabel,
             previewScale = cur.previewScale
@@ -327,6 +330,48 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         recalc()
     }
 
+    /** Places [asset] directly onto [track] at [startAtSec] (used by Project Bin drag-and-drop). */
+    fun addAssetAt(
+        asset: MediaAsset,
+        track: TimelineTrack,
+        startAtSec: Double,
+        scalePxPerSec: Double = 42.0
+    ) {
+        val s = _ui.value
+        val resolvedTrack = PremiereEditOps.resolveDropTrack(
+            asset = asset,
+            rawTrack = track,
+            sourcePatchVideo = s.sourcePatchVideo,
+            sourcePatchAudio = s.sourcePatchAudio
+        )
+        if (s.trackStates[resolvedTrack]?.locked == true) { toast("Track is locked"); return }
+        snap()
+        val start = TimelineEngine.resolveTimelineStart(
+            desired = max(0.0, startAtSec),
+            duration = max(0.1, asset.durationSec),
+            track = resolvedTrack,
+            clipId = "",
+            scalePxPerSec = scalePxPerSec,
+            direction = 0.0,
+            allClips = s.clips,
+            assetsById = s.assetsById,
+            playhead = s.playheadSec,
+            magneticSnap = s.snapEnabled
+        )
+        val clip = TimelineClip(
+            id = generateUid(),
+            assetId = asset.id,
+            track = resolvedTrack,
+            startAt = start,
+            trimIn = 0.0,
+            trimOut = asset.durationSec,
+            label = asset.name
+        )
+        _ui.value = s.copy(clips = s.clips + clip, selectedClipId = clip.id)
+        recalc()
+        toast("Dropped ${asset.name} on ${resolvedTrack.label}")
+    }
+
     fun addText() {
         snap()
         val start = _ui.value.playheadSec
@@ -357,15 +402,134 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         recalc()
     }
 
-    fun resetClipTransform() {
+    /**
+     * Premiere-style **Auto-Keyframe** update:
+     * - If the clip has no keyframes, updates the base clip properties directly.
+     * - If keyframes are active (stopwatch ON), updates an existing keyframe near the
+     *   playhead or inserts a new keyframe at `playheadSec - clip.startAt`.
+     */
+    fun updateAnimatedProperty(
+        mutateClip: (TimelineClip) -> TimelineClip,
+        mutateKeyframe: (com.editpro.model.Keyframe) -> com.editpro.model.Keyframe
+    ) {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (s.trackStates[clip.track]?.locked == true) return
+        val updated = PremiereEditOps.applyAutoKeyframe(
+            clip = clip,
+            playheadSec = s.playheadSec,
+            assetsById = s.assetsById,
+            mutateClip = mutateClip,
+            mutateKeyframe = mutateKeyframe
+        )
+        updateSelected { updated }
+    }
+
+    fun retimeKeyframe(index: Int, newLocalTimeSec: Double) {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (s.trackStates[clip.track]?.locked == true) return
+        if (index !in clip.keyframes.indices) return
+        val (updated, _) = PremiereEditOps.retimeKeyframe(clip, index, newLocalTimeSec, s.assetsById)
+        updateSelected { updated }
+    }
+
+    fun clearAllKeyframes() {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
+        if (clip.keyframes.isEmpty()) return
+        snap()
+        val anim = TimelineEngine.animatedProps(clip, (s.playheadSec - clip.startAt).coerceAtLeast(0.0))
+        updateSelected {
+            it.copy(
+                keyframes = emptyList(),
+                scale = anim.scale,
+                opacity = anim.opacity,
+                rotation = anim.rotation,
+                x = anim.x,
+                y = anim.y,
+                filters = anim.filters
+            )
+        }
+        toast("Keyframes cleared")
+    }
+
+    fun copyAttributes() {
         val clip = _ui.value.selectedClip ?: return
+        _ui.value = _ui.value.copy(copiedAttributes = clip)
+        toast("Copied attributes from ${clip.label}")
+    }
+
+    fun pasteAttributes() {
+        val s = _ui.value
+        val src = s.copiedAttributes ?: run { toast("Copy attributes first"); return }
+        val target = s.selectedClip ?: return
+        if (s.trackStates[target.track]?.locked == true) { toast("Track is locked"); return }
+        snap()
+        updateSelected {
+            it.copy(
+                scale = src.scale,
+                x = src.x,
+                y = src.y,
+                rotation = src.rotation,
+                opacity = src.opacity,
+                flipH = src.flipH,
+                flipV = src.flipV,
+                filters = src.filters,
+                speed = src.speed
+            )
+        }
+        toast("Pasted attributes")
+    }
+
+    fun sendSelectedToTrack(targetTrack: TimelineTrack) {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (s.trackStates[clip.track]?.locked == true) { toast("Source track locked"); return }
+        if (s.trackStates[targetTrack]?.locked == true) { toast("Target track locked"); return }
+        if (clip.track.isAudio != targetTrack.isAudio) { toast("Incompatible track type"); return }
+        if (clip.track.isVisual != targetTrack.isVisual) { toast("Incompatible track type"); return }
+        if (clip.track == targetTrack) return
+        snap()
+        moveClip(clip.id, targetTrack, clip.startAt)
+        toast("Moved to ${targetTrack.label}")
+    }
+
+    fun joinThroughEdit(leftId: String, rightId: String) {
+        val s = _ui.value
+        val left = s.clips.find { it.id == leftId } ?: return
+        val right = s.clips.find { it.id == rightId } ?: return
+        if (s.trackStates[left.track]?.locked == true) { toast("Track is locked"); return }
+        if (left.assetId == null || left.assetId != right.assetId || left.track != right.track) return
+        val leftEnd = left.startAt + TimelineEngine.clipDuration(left, s.assetsById)
+        val adjacent = abs(leftEnd - right.startAt) <= 0.01
+        val continuous = abs(left.trimOut - right.trimIn) <= 0.02
+        val sameSpeed = abs(left.speed - right.speed) <= 0.001
+        if (!adjacent || !continuous || !sameSpeed) return
+        snap()
+        val merged = left.copy(trimOut = right.trimOut)
+        _ui.value = s.copy(
+            clips = s.clips.filterNot { it.id == rightId }.map { if (it.id == leftId) merged else it },
+            selectedClipId = merged.id
+        )
+        recalc()
+        toast("Joined through edit")
+    }
+
+    fun resetClipTransform() {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
         snap()
         updateSelected { it.copy(scale = 100.0, x = 0.0, y = 0.0, rotation = 0.0, opacity = 100.0, flipH = false, flipV = false) }
         toast("Reset Motion: ${clip.label}")
     }
 
     fun resetClipColor() {
-        if (_ui.value.selectedClip == null) return
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
         snap()
         updateSelected { it.copy(filters = com.editpro.model.ClipFilters()) }
         toast("Reset Lumetri Color")
@@ -374,8 +538,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleKeyframeAtPlayhead() {
         val s = _ui.value
         val clip = s.selectedClip ?: return
-        val localT = (s.playheadSec - clip.startAt).coerceAtLeast(0.0)
-        val existingIdx = clip.keyframes.indexOfFirst { abs(it.time - localT) < 0.06 }
+        if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
+        val dur = TimelineEngine.clipDuration(clip, s.assetsById)
+        val localT = (s.playheadSec - clip.startAt).coerceIn(0.0, max(0.0, dur))
+        val existingIdx = PremiereEditOps.nearestKeyframeIndex(clip.keyframes, localT)
         snap()
         if (existingIdx >= 0) {
             updateSelected { c -> c.copy(keyframes = c.keyframes.filterIndexed { i, _ -> i != existingIdx }) }
@@ -410,7 +576,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         seek(clip.startAt + targetLocal)
     }
 
-    fun moveClip(id: String, track: TimelineTrack, startAt: Double) {
+    fun moveClip(id: String, track: TimelineTrack, startAt: Double, scalePxPerSec: Double = 42.0) {
         val s = _ui.value
         if (s.trackStates[track]?.locked == true) return
         val moved = s.clips.find { it.id == id } ?: return
@@ -421,7 +587,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             duration = dur,
             track = track,
             clipId = id,
-            scalePxPerSec = 42.0,
+            scalePxPerSec = scalePxPerSec,
             direction = startAt - moved.startAt,
             allClips = s.clips,
             assetsById = s.assetsById,
@@ -576,11 +742,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun duplicateSelected() {
-        val clip = _ui.value.selectedClip ?: return
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
         snap()
-        val resolved = _ui.value.resolvedClips.find { it.clip.id == clip.id }
+        val resolved = s.resolvedClips.find { it.clip.id == clip.id }
         val copy = clip.copy(id = generateUid(), startAt = resolved?.end ?: clip.startAt)
-        _ui.value = _ui.value.copy(clips = _ui.value.clips + copy, selectedClipId = copy.id)
+        _ui.value = s.copy(clips = s.clips + copy, selectedClipId = copy.id)
         recalc()
     }
 
@@ -591,17 +759,21 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun cutSelected() {
-        val clip = _ui.value.selectedClip ?: return
-        _ui.value = _ui.value.copy(clipboardClip = clip)
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
+        _ui.value = s.copy(clipboardClip = clip)
         deleteSelected()
         toast("Cut ${clip.label}")
     }
 
     fun pasteAtPlayhead() {
-        val src = _ui.value.clipboardClip ?: return
+        val s = _ui.value
+        val src = s.clipboardClip ?: return
+        if (s.trackStates[src.track]?.locked == true) { toast("Track is locked"); return }
         snap()
-        val copy = src.copy(id = generateUid(), startAt = _ui.value.playheadSec)
-        _ui.value = _ui.value.copy(clips = _ui.value.clips + copy, selectedClipId = copy.id)
+        val copy = src.copy(id = generateUid(), startAt = s.playheadSec)
+        _ui.value = s.copy(clips = s.clips + copy, selectedClipId = copy.id)
         recalc()
         toast("Pasted ${src.label}")
     }

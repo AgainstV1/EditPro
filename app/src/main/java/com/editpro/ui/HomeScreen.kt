@@ -34,7 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Adobe Premiere Pro-inspired dark Spectrum Home Screen for **Fold Edit Pro**.
+ * Adobe Premiere Pro-inspired dark Spectrum Home Screen for **EditPro**.
  */
 @Composable
 fun HomeScreen(
@@ -54,26 +54,16 @@ fun HomeScreen(
             if (showSideRail) {
                 Column(
                     modifier = Modifier
-                        .width(210.dp)
+                        .width(214.dp)
                         .fillMaxHeight()
-                        .background(PrTheme.BgPanel)
-                        .border(0.75.dp, PrTheme.Divider)
+                        .background(PrTheme.BgWindowChrome)
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(PrTheme.BadgeBg)
-                                .border(1.25.dp, PrTheme.BadgeBorder, RoundedCornerShape(6.dp))
-                        ) {
-                            Text("Fe", color = PrTheme.BadgeText, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                        }
+                        EdLogoBadge(size = 30.dp)
                         Column {
-                            Text("Fold Edit Pro", color = PrTheme.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text("EditPro", color = PrTheme.TextPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
                             Text("GLES 2.0 · Android", color = PrTheme.TextMuted, fontSize = 9.5.sp)
                         }
                     }
@@ -83,22 +73,23 @@ fun HomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(34.dp)
-                            .clip(RoundedCornerShape(17.dp))
+                            .clip(RoundedCornerShape(PrTheme.RadiusPill))
                             .background(PrTheme.Blue)
                             .clickable(onClick = onNew)
                     ) {
                         Text("New Project", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
 
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(PrTheme.BorderSubtle))
+                    Box(Modifier.fillMaxWidth().height(PrTheme.Hairline).background(PrTheme.BorderHairline))
 
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(PrTheme.RadiusControl))
                                 .background(PrTheme.BlueSoft)
+                                .border(PrTheme.Hairline, PrTheme.BlueBright.copy(alpha = 0.25f), RoundedCornerShape(PrTheme.RadiusControl))
                                 .padding(horizontal = 10.dp, vertical = 7.dp)
                         ) {
                             PrGlyph(PrIcon.FOLDER, tint = PrTheme.BlueTimecode, size = 12.dp)
@@ -109,12 +100,37 @@ fun HomeScreen(
 
                     Spacer(Modifier.weight(1f))
 
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("PREMIERE-COMPATIBLE INPUT", color = PrTheme.TextDim, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
-                        Text("Space · J/K/L · C Razor · V Select", color = PrTheme.TextMuted, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
-                        Text("Ctrl+K Cut · Q/W Trim · Alt+1..4", color = PrTheme.TextMuted, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(PrTheme.RadiusControl))
+                            .background(PrTheme.BgPanelDeep)
+                            .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
+                            .padding(8.dp)
+                    ) {
+                        Text("SHORTCUTS", color = PrTheme.TextDim, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
+                        Text(
+                            formatShortcutHint("Space · J/K/L · C Razor · V Select"),
+                            color = PrTheme.TextMuted,
+                            fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            formatShortcutHint("Ctrl+K Cut · Q/W Trim · Alt+1..4"),
+                            color = PrTheme.TextMuted,
+                            fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            formatShortcutHint("= / - / Shift+Z Zoom"),
+                            color = PrTheme.TextMuted,
+                            fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
                     }
                 }
+                Box(Modifier.width(PrTheme.Hairline).fillMaxHeight().background(PrTheme.BorderHairline))
             }
 
             Column(
@@ -126,21 +142,12 @@ fun HomeScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (!showSideRail) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(PrTheme.BadgeBg)
-                                .border(1.dp, PrTheme.BadgeBorder, RoundedCornerShape(5.dp))
-                        ) {
-                            Text("Fe", color = PrTheme.BadgeText, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                        }
+                        EdLogoBadge(size = 28.dp)
                         Spacer(Modifier.width(10.dp))
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            if (showSideRail) "Welcome to Fold Edit Pro" else "Fold Edit Pro",
+                            if (showSideRail) "Welcome to EditPro" else "EditPro",
                             color = PrTheme.TextPrimary,
                             fontSize = if (showSideRail) 20.sp else 17.sp,
                             fontWeight = FontWeight.SemiBold
@@ -156,7 +163,7 @@ fun HomeScreen(
                     }
                 }
 
-                Box(Modifier.fillMaxWidth().height(1.dp).background(PrTheme.BorderSubtle))
+                Box(Modifier.fillMaxWidth().height(PrTheme.Hairline).background(PrTheme.BorderHairline))
 
                 Text("RECENT PROJECTS", color = PrTheme.TextMuted, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
 
@@ -166,9 +173,9 @@ fun HomeScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(RoundedCornerShape(PrTheme.RadiusCard))
                             .background(PrTheme.BgPanel)
-                            .border(0.75.dp, PrTheme.Border, RoundedCornerShape(6.dp))
+                            .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusCard))
                             .padding(28.dp)
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -176,8 +183,9 @@ fun HomeScreen(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .size(44.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(PrTheme.RadiusCard))
                                     .background(PrTheme.BgControl)
+                                    .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusCard))
                             ) {
                                 PrGlyph(PrIcon.PLAY, tint = PrTheme.BlueTimecode, size = 18.dp)
                             }
@@ -192,7 +200,7 @@ fun HomeScreen(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .height(34.dp)
-                                    .clip(RoundedCornerShape(17.dp))
+                                    .clip(RoundedCornerShape(PrTheme.RadiusPill))
                                     .background(PrTheme.Blue)
                                     .clickable(onClick = onNew)
                                     .padding(horizontal = 22.dp)
@@ -211,9 +219,9 @@ fun HomeScreen(
                         items(projects) { name ->
                             Column(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(5.dp))
+                                    .clip(RoundedCornerShape(PrTheme.RadiusCard))
                                     .background(PrTheme.BgPanel)
-                                    .border(0.75.dp, PrTheme.Border, RoundedCornerShape(5.dp))
+                                    .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusCard))
                                     .clickable { onOpen(name) }
                             ) {
                                 Box(

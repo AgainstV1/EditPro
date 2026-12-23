@@ -69,6 +69,19 @@ class EditProGlRenderer {
         val hasAnim = animation != null && animation.kind == EffectKind.ANIMATION && animation.primitive != null
         val eased = if (hasAnim) GpuMath.ease(animProgress.toDouble(), animation!!.easing) else 0f
         val primitive = if (hasAnim) animation!!.primitive!! else Primitive.PLANE
+        val is3d = primitive != Primitive.PLANE
+
+        // Flat 2D clip overlays (V1 -> V2 -> V3 -> Text) share z=0 and must composite
+        // strictly in painter's order with alpha blending, never rejected by depth test.
+        if (is3d) {
+            GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+            GLES20.glDepthMask(true)
+            GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT)
+        } else {
+            GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+            GLES20.glDepthMask(false)
+        }
+
         val faces = PrimitiveGeometry.build(
             primitive = primitive,
             aspect = aspect,
@@ -93,7 +106,7 @@ class EditProGlRenderer {
 
         GLES20.glUniformMatrix4fv(program.uMvpMatrix, 1, false, mvp, 0)
         program.applyGrade(grade)
-        GLES20.glUniform1f(program.uUseLighting, if (primitive != Primitive.PLANE) 1f else 0f)
+        GLES20.glUniform1f(program.uUseLighting, if (is3d) 1f else 0f)
 
         if (flatColorRgba != null) {
             GLES20.glUniform1f(program.uUseFlatColor, 1f)
@@ -130,6 +143,10 @@ class EditProGlRenderer {
     ) {
         val program = program2d ?: return
         program.use()
+
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+        GLES20.glDepthMask(true)
+        GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT)
 
         val aspect = viewportW.toFloat() / max(1, viewportH).toFloat()
         val p = GpuMath.ease(rawProgress.toDouble(), transition.easing)

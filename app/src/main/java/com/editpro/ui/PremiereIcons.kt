@@ -2,8 +2,11 @@ package com.editpro.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -13,8 +16,67 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+
+/**
+ * Crisp Adobe-style midnight navy + periwinkle geometric "Ed" logo badge,
+ * matching `res/drawable/ic_launcher_background.xml` and `ic_launcher_foreground.xml`.
+ */
+@Composable
+fun EdLogoBadge(
+    size: Dp = 24.dp,
+    modifier: Modifier = Modifier
+) {
+    val sheenPath = remember {
+        PathParser().parsePathString("M0,0h108v54c-28,16 -80,16 -108,0z").toPath()
+    }
+    val ePath = remember {
+        PathParser().parsePathString("M31,34h21v6.8h-13.2v9.2h11.6v6.6h-11.6v10.6h13.6v6.8h-21.4z").toPath()
+    }
+    val dPath = remember {
+        PathParser().parsePathString(
+            "M71.5,33.5h7.6v40.5h-6.8l-0.4,-3.8c-1.8,2.9 -4.8,4.6 -8.7,4.6" +
+                "c-6.8,0 -11.7,-5.4 -11.7,-14.3c0,-9.1 5,-14.7 12.1,-14.7" +
+                "c3.6,0 6.2,1.3 7.9,3.7z" +
+                "M65.4,52.1c-3.8,0 -6.3,3.2 -6.3,8.3c0,5.2 2.4,8.2 6.2,8.2" +
+                "c3.5,0 6.2,-2.6 6.2,-7.3v-2.1c0,-4.4 -2.5,-7.1 -6.1,-7.1z"
+        ).toPath()
+    }
+    Canvas(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(size * 0.22f))
+    ) {
+        val w = this.size.width
+        val h = this.size.height
+        // Frame occupies [18..90] in the 108x108 adaptive-icon viewport; map [10..98] -> [0..size]
+        // so the rounded border and "Ed" stay bold and legible even at 18–22dp.
+        val inset = 10f
+        val span = 108f - inset * 2f
+        val sx = w / span
+        val sy = h / span
+
+        drawRect(color = PrTheme.BadgeBg)
+        withTransform({
+            scale(scaleX = sx, scaleY = sy, pivot = Offset.Zero)
+            translate(left = -inset, top = -inset)
+        }) {
+            drawPath(path = sheenPath, color = PrTheme.BadgeSheen)
+            drawRoundRect(
+                color = PrTheme.BadgeFrame,
+                topLeft = Offset(18f, 18f),
+                size = Size(72f, 72f),
+                cornerRadius = CornerRadius(6f, 6f),
+                style = Stroke(width = 3.5f)
+            )
+            drawPath(path = ePath, color = PrTheme.BadgeFg)
+            drawPath(path = dPath, color = PrTheme.BadgeFg)
+        }
+    }
+}
 
 /**
  * Crisp Adobe Spectrum-inspired flat vector icons drawn via Compose Canvas.
