@@ -1584,7 +1584,7 @@ fun PrExportPanel(state: EditorUiState, vm: EditorViewModel) {
             }
             Text("Resolution", color = PrTheme.TextMuted, fontSize = 9.sp, modifier = Modifier.padding(top = 4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("854x480" to "480p", "1280x720" to "720p", "1920x1080" to "1080p").forEach { (res, lbl) ->
+                listOf("854x480" to "480p", "1280x720" to "720p", "1920x1080" to "1080p", "2560x1440" to "2K").forEach { (res, lbl) ->
                     PrToggleChip(lbl, es.resolution == res) { vm.setExportSettings(es.copy(resolution = res)) }
                 }
             }

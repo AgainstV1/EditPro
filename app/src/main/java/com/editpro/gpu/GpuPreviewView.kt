@@ -131,6 +131,7 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
 
     // Persistent retriever cache (never recreate MediaMetadataRetriever per frame)
     private val retrievers = mutableMapOf<String, MediaMetadataRetriever>()
+    private val decoders = mutableMapOf<String, VideoFrameDecoder>()
     private val imageCache = mutableMapOf<String, Bitmap>()
     private val colorCache = mutableMapOf<String, FloatArray>()
 
@@ -377,8 +378,18 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
             AssetKind.VIDEO -> {
                 val localT = (tSec - rc.start).coerceAtLeast(0.0)
                 val targetUs = max(0L, ((rc.clip.trimIn + localT * rc.clip.speed) * 1_000_000.0).toLong())
-                // Tight 33 ms (~30 fps) bucket for smoother motion on 90Hz tablets
-                val bucketUs = (targetUs / 33_000L) * 33_000L
+                // ~90 fps buckets. The old 33 ms bucket capped the preview at 30 fps, so a 90 Hz
+                // panel could never show more than 30 distinct frames per second.
+                val bucketUs = (targetUs / 11_000L) * 11_000L
+
+                // Sequential MediaCodec decode first: MediaMetadataRetriever snaps to keyframes
+                // (visible jumps) or re-seeks per frame (too slow). Retriever stays as fallback.
+                val codecFrame = runCatching {
+                    synchronized(decoders) { decoders.getOrPut(asset.id) { VideoFrameDecoder(path) } }
+                        .frameAt(bucketUs, maxWidth)
+                }.getOrNull()
+                if (codecFrame != null) return codecFrame
+
                 val modeTag = if (exactFrame) "E" else "S"
                 val cacheKey = "${asset.id}:$bucketUs:$maxWidth:$modeTag"
 
@@ -572,6 +583,10 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
             eglSurface = null
             eglCore?.release()
             eglCore = null
+            synchronized(decoders) {
+                decoders.values.forEach { runCatching { it.release() } }
+                decoders.clear()
+            }
             synchronized(retrievers) {
                 retrievers.values.forEach { runCatching { it.release() } }
                 retrievers.clear()
