@@ -1,0 +1,1902 @@
+package com.editpro.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import com.editpro.audio.AudioMixMath
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.isAltPressed
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.editpro.model.AssetKind
+import com.editpro.model.MediaAsset
+import com.editpro.model.ResolvedClip
+import com.editpro.model.TimelineClip
+import com.editpro.model.TimelineEngine
+import com.editpro.model.TimelineTrack
+import com.editpro.model.TrackState
+import com.editpro.viewmodel.EditorUiState
+import com.editpro.viewmodel.EditorViewModel
+import com.editpro.viewmodel.PremiereEditOps
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/** Active cross-panel drag state from Project Bin into the Timeline. */
+data class BinDragState(
+    val asset: MediaAsset,
+    val pointerInRoot: Offset,
+    val hoveredTrack: TimelineTrack? = null,
+    val resolvedTrack: TimelineTrack? = null,
+    val targetStartSec: Double? = null,
+    val snappedToSec: Double? = null,
+    val isLockedTarget: Boolean = false
+)
+
+/** Hoisted root-coordinate coordinator enabling sibling Project Bin → Timeline drag-and-drop. */
+class BinDragController {
+    var active by mutableStateOf<BinDragState?>(null)
+        private set
+
+    var timelineViewportInRoot: Rect? = null
+    val laneBoundsInRoot = mutableStateMapOf<TimelineTrack, Rect>()
+    var pxPerSec: Float = 46f
+    var hScrollPx: Int = 0
+    var density: Float = 1f
+
+    fun start(asset: MediaAsset, startInRoot: Offset) {
+        active = BinDragState(asset = asset, pointerInRoot = startInRoot)
+    }
+
+    fun move(pointerInRoot: Offset, state: EditorUiState) {
+        val current = active ?: return
+        val vp = timelineViewportInRoot
+        if (vp == null || !vp.contains(pointerInRoot)) {
+            active = current.copy(
+                pointerInRoot = pointerInRoot,
+                hoveredTrack = null,
+                resolvedTrack = null,
+                targetStartSec = null,
+                snappedToSec = null,
+                isLockedTarget = false
+            )
+            return
+        }
+
+        val hoveredTrack = OrderedRows.map { it.track }.distinct().firstOrNull { track ->
+            laneBoundsInRoot[track]?.let { r -> pointerInRoot.y in r.top..r.bottom } == true
+        }
+        if (hoveredTrack == null) {
+            active = current.copy(
+                pointerInRoot = pointerInRoot,
+                hoveredTrack = null,
+                resolvedTrack = null,
+                targetStartSec = null,
+                snappedToSec = null,
+                isLockedTarget = false
+            )
+            return
+        }
+
+        val resolvedTrack = PremiereEditOps.resolveDropTrack(
+            asset = current.asset,
+            rawTrack = hoveredTrack,
+            sourcePatchVideo = state.sourcePatchVideo,
+            sourcePatchAudio = state.sourcePatchAudio
+        )
+        val isLocked = state.trackStates[resolvedTrack]?.locked == true
+
+        val safeDensity = density.coerceAtLeast(0.5f)
+        val safePxPerSec = pxPerSec.coerceAtLeast(1f)
+        val xInContentPx = (pointerInRoot.x - vp.left) + hScrollPx
+        val desiredSec = max(0.0, (xInContentPx / safeDensity) / safePxPerSec.toDouble())
+        val dur = max(0.1, current.asset.durationSec)
+
+        val snappedTarget = if (state.snapEnabled) {
+            findSnapTargetSec(
+                desiredStartSec = desiredSec,
+                durationSec = dur,
+                track = resolvedTrack,
+                excludeClipId = "",
+                scalePxPerSec = safePxPerSec.toDouble(),
+                resolvedClips = state.resolvedClips,
+                playheadSec = state.playheadSec
+            )
+        } else null
+
+        val targetStart = TimelineEngine.resolveTimelineStart(
+            desired = desiredSec,
+            duration = dur,
+            track = resolvedTrack,
+            clipId = "",
+            scalePxPerSec = safePxPerSec.toDouble(),
+            direction = 0.0,
+            allClips = state.clips,
+            assetsById = state.assetsById,
+            playhead = state.playheadSec,
+            magneticSnap = state.snapEnabled
+        )
+
+        active = current.copy(
+            pointerInRoot = pointerInRoot,
+            hoveredTrack = hoveredTrack,
+            resolvedTrack = resolvedTrack,
+            targetStartSec = targetStart,
+            snappedToSec = snappedTarget,
+            isLockedTarget = isLocked
+        )
+    }
+
+    fun finish(onDrop: (MediaAsset, TimelineTrack, Double) -> Unit) {
+        val cur = active
+        active = null
+        if (cur != null && cur.resolvedTrack != null && cur.targetStartSec != null && !cur.isLockedTarget) {
+            onDrop(cur.asset, cur.resolvedTrack, cur.targetStartSec)
+        }
+    }
+
+    fun cancel() {
+        active = null
+    }
+}
+
+private fun findSnapTargetSec(
+    desiredStartSec: Double,
+    durationSec: Double,
+    track: TimelineTrack,
+    excludeClipId: String,
+    scalePxPerSec: Double,
+    resolvedClips: List<ResolvedClip>,
+    playheadSec: Double
+): Double? {
+    if (scalePxPerSec <= 0.0) return null
+    val candidates = mutableListOf<Pair<Double, Double>>() // (edgeTime, distPx)
+    resolvedClips.filter { it.clip.id != excludeClipId && it.clip.track == track }.forEach { q ->
+        candidates.add(q.start to abs((desiredStartSec + durationSec - q.start) * scalePxPerSec))
+        candidates.add(q.end to abs((desiredStartSec - q.end) * scalePxPerSec))
+    }
+    candidates.add(playheadSec to abs((desiredStartSec - playheadSec) * scalePxPerSec))
+    return candidates.filter { it.second <= 11.0 }.minByOrNull { it.second }?.first
+}
+
+private data class TimelineRow(
+    val track: TimelineTrack,
+    val textLane: Int = 0,
+    val code: String
+)
+
+/** Ordered Premiere Pro track stack: titles (T2/T1) & upper video above divider, audio below. */
+private val OrderedRows = listOf(
+    TimelineRow(TimelineTrack.TEXT, textLane = 1, code = "T2"),
+    TimelineRow(TimelineTrack.TEXT, textLane = 0, code = "T1"),
+    TimelineRow(TimelineTrack.OVERLAY, code = "V3"),
+    TimelineRow(TimelineTrack.VIDEO2, code = "V2"),
+    TimelineRow(TimelineTrack.VIDEO, code = "V1"),
+    TimelineRow(TimelineTrack.AUDIO, code = "A1"),
+    TimelineRow(TimelineTrack.AUDIO2, code = "A2")
+)
+
+private val VisualDragTracks = listOf(
+    TimelineTrack.OVERLAY,
+    TimelineTrack.VIDEO2,
+    TimelineTrack.VIDEO
+)
+
+private val AudioDragTracks = listOf(
+    TimelineTrack.AUDIO,
+    TimelineTrack.AUDIO2
+)
+
+private fun TimelineTrack.shortCode(): String = when (this) {
+    TimelineTrack.TEXT -> "T1"
+    TimelineTrack.OVERLAY -> "V3"
+    TimelineTrack.VIDEO2 -> "V2"
+    TimelineTrack.VIDEO -> "V1"
+    TimelineTrack.AUDIO -> "A1"
+    TimelineTrack.AUDIO2 -> "A2"
+}
+
+private fun TimelineTrack.clipFill(): Color = when (this) {
+    TimelineTrack.VIDEO -> PrTheme.ClipVideo1
+    TimelineTrack.VIDEO2 -> PrTheme.ClipVideo2
+    TimelineTrack.OVERLAY -> PrTheme.ClipOverlay
+    TimelineTrack.TEXT -> PrTheme.ClipText
+    TimelineTrack.AUDIO -> PrTheme.ClipAudio1
+    TimelineTrack.AUDIO2 -> PrTheme.ClipAudio2
+}
+
+private fun TimelineTrack.clipAccent(): Color = when (this) {
+    TimelineTrack.VIDEO -> PrTheme.ClipVideo1Header
+    TimelineTrack.VIDEO2 -> PrTheme.ClipVideo2Header
+    TimelineTrack.OVERLAY -> PrTheme.ClipOverlayHeader
+    TimelineTrack.TEXT -> PrTheme.ClipTextHeader
+    TimelineTrack.AUDIO -> PrTheme.ClipAudio1Wave
+    TimelineTrack.AUDIO2 -> PrTheme.ClipAudio2Wave
+}
+
+@Composable
+fun PrTimelinePanel(
+    state: EditorUiState,
+    vm: EditorViewModel,
+    activeTool: PremiereTool,
+    pxPerSec: Float,
+    onZoomChange: (Float) -> Unit,
+    onZoomFit: () -> Unit,
+    focused: Boolean,
+    onFocus: () -> Unit,
+    compact: Boolean,
+    showAudioMeters: Boolean,
+    dragController: BinDragController? = null,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val hScroll = rememberScrollState()
+    val vScroll = rememberScrollState()
+    var clipDragSnapSec by remember { mutableStateOf<Double?>(null) }
+
+    // Keep drag controller synchronized with live zoom/scroll/density
+    dragController?.let { dc ->
+        dc.pxPerSec = pxPerSec
+        dc.hScrollPx = hScroll.value
+        dc.density = density.density
+    }
+
+    val headerWidth = if (compact) 84.dp else 128.dp
+    val trackHeight = if (compact) 32.dp else 36.dp
+
+    val totalSec = max(20.0, state.durationSec + 8.0)
+    val contentWidthDp: Dp = (totalSec * pxPerSec).toFloat().dp
+    val resolved = state.resolvedClips
+    val activeDrag = dragController?.active
+    val activeSnapFlashSec = clipDragSnapSec ?: activeDrag?.snappedToSec
+
+    val borderColor = if (focused) PrTheme.BlueFocusBorder else PrTheme.BorderHairline
+    val panelShape = RoundedCornerShape(PrTheme.RadiusPanel)
+    val cursorIcon = when (activeTool) {
+        PremiereTool.RAZOR -> PointerIcon.Crosshair
+        PremiereTool.HAND -> PointerIcon.Hand
+        PremiereTool.TYPE -> PointerIcon.Text
+        else -> PointerIcon.Default
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxSize()
+            .clip(panelShape)
+            .background(PrTheme.BgPanel)
+            .border(if (focused) 1.25.dp else PrTheme.Hairline, borderColor, panelShape)
+            .clickable(onClick = onFocus)
+    ) {
+        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+            // Sequence tab header bar with active blue accent strip
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(26.dp)
+                    .background(PrTheme.BgPanelHeader)
+                    .padding(horizontal = 8.dp)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(topStart = PrTheme.RadiusControl, topEnd = PrTheme.RadiusControl))
+                        .background(PrTheme.BgPanel)
+                ) {
+                    Box(
+                        Modifier
+                            .width(88.dp)
+                            .height(1.5.dp)
+                            .background(PrTheme.BlueBright)
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("×", color = PrTheme.TextMuted, fontSize = 10.sp)
+                        Text(
+                            "Sequence 01 · ${state.projectName}",
+                            style = PrTheme.PanelTabActive,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "${activeTool.label} (${activeTool.hotkey})",
+                    color = PrTheme.TextMuted,
+                    fontSize = 9.sp,
+                    maxLines = 1
+                )
+                Spacer(Modifier.width(8.dp))
+                PrGlyph(PrIcon.MENU, tint = PrTheme.TextMuted, size = 10.dp)
+            }
+
+            Box(Modifier.fillMaxWidth().height(PrTheme.Hairline).background(PrTheme.BorderHairline))
+
+            // Main Timeline Area: Fixed Left Track Headers + Scrollable Track Lanes
+            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                // Left column: Blue Timecode + Toolbar + Track Headers
+                Column(modifier = Modifier.width(headerWidth).fillMaxHeight().background(PrTheme.BgTrackHeader)) {
+                    // Timecode readout cell
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(if (compact) 24.dp else 26.dp)
+                            .padding(horizontal = 6.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Text(
+                            formatSmpte(state.playheadSec, state.exportSettings.fps),
+                            style = if (compact) PrTheme.TimecodeMedium else PrTheme.TimecodeLarge,
+                            maxLines = 1
+                        )
+                    }
+                    // Timeline quick tools row
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(24.dp)
+                            .background(PrTheme.BgPanelHeader)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 4.dp)
+                    ) {
+                        PrIconTap(PrIcon.SNAP, tint = if (state.snapEnabled) PrTheme.BlueTimecode else PrTheme.TextMuted, size = 11.dp, activeBg = state.snapEnabled) {
+                            vm.toggleSnap()
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        PrIconTap(PrIcon.LINK, tint = if (state.linkedSelection) PrTheme.BlueTimecode else PrTheme.TextMuted, size = 11.dp, activeBg = state.linkedSelection) {
+                            vm.toggleLinkedSelection()
+                        }
+                        PrIconTap(PrIcon.UNDO, tint = if (state.canUndo) PrTheme.TextPrimary else PrTheme.TextDim, size = 11.dp) {
+                            vm.undo()
+                        }
+                        PrIconTap(PrIcon.REDO, tint = if (state.canRedo) PrTheme.TextPrimary else PrTheme.TextDim, size = 11.dp) {
+                            vm.redo()
+                        }
+                        PrIconTap(PrIcon.MARKER, tint = PrTheme.TextSecondary, size = 11.dp) {
+                            vm.addMarker()
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                        PrIconTap(PrIcon.SPLIT, tint = PrTheme.TextSecondary, size = 11.dp) {
+                            vm.splitAtPlayhead()
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                        if (!compact) {
+                            PrIconTap(PrIcon.TRIM_HEAD, tint = PrTheme.TextSecondary, size = 11.dp) { vm.trimHeadToPlayhead() }
+                            PrIconTap(PrIcon.TRIM_TAIL, tint = PrTheme.TextSecondary, size = 11.dp) { vm.trimTailToPlayhead() }
+                            PrIconTap(PrIcon.FIT, tint = PrTheme.TextSecondary, size = 11.dp) { onZoomFit() }
+                        }
+                    }
+
+                    Box(Modifier.fillMaxWidth().height(PrTheme.Hairline).background(PrTheme.BorderHairline))
+
+                    // Scrollable track headers (mirrors lane vertical scroll)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(vScroll)
+                    ) {
+                        OrderedRows.forEach { row ->
+                            val track = row.track
+                            if (track == TimelineTrack.AUDIO) {
+                                Box(Modifier.fillMaxWidth().height(2.dp).background(PrTheme.BorderStrong))
+                            }
+                            PrTrackHeaderRow(
+                                track = track,
+                                codeOverride = row.code,
+                                state = state,
+                                trackState = state.trackStates[track] ?: TrackState(),
+                                compact = compact,
+                                height = trackHeight,
+                                onSourcePatch = { vm.setSourcePatch(track) },
+                                onTarget = { vm.toggleTrackTarget(track) },
+                                onSyncLock = { vm.toggleSyncLock(track) },
+                                onLock = { vm.toggleTrackLock(track) },
+                                onEye = { vm.toggleTrackHidden(track) },
+                                onMute = { vm.toggleTrackMute(track) },
+                                onSolo = { vm.toggleTrackSolo(track) }
+                            )
+                            Box(Modifier.fillMaxWidth().height(0.75.dp).background(PrTheme.BorderSubtle))
+                        }
+                    }
+                }
+
+                Box(Modifier.width(PrTheme.Hairline).fillMaxHeight().background(PrTheme.BorderHairline))
+
+                // Right column: Ruler + Tracks + Playhead with Wheel/Pinch Zoom & Scroll
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(PrTheme.BgTimelineLane)
+                        .onGloballyPositioned { coords ->
+                            dragController?.timelineViewportInRoot = coords.boundsInRoot()
+                        }
+                        .pointerHoverIcon(cursorIcon)
+                        .pointerInput(pxPerSec) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    if (event.type == PointerEventType.Scroll) {
+                                        val delta = event.changes.firstOrNull()?.scrollDelta ?: Offset.Zero
+                                        if (event.keyboardModifiers.isAltPressed || event.keyboardModifiers.isCtrlPressed) {
+                                            val factor = if (delta.y < 0f) 1.15f else 0.87f
+                                            onZoomChange((pxPerSec * factor).coerceIn(10f, 220f))
+                                        } else {
+                                            val shiftPx = ((if (delta.x != 0f) delta.x else delta.y) * 56f).roundToInt()
+                                            scope.launch {
+                                                hScroll.scrollTo((hScroll.value + shiftPx).coerceIn(0, hScroll.maxValue))
+                                            }
+                                        }
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                }
+                            }
+                        }
+                        .pointerInput(activeTool, pxPerSec) {
+                            if (activeTool == PremiereTool.HAND) {
+                                detectDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    scope.launch {
+                                        hScroll.scrollTo((hScroll.value - dragAmount.x.roundToInt()).coerceIn(0, hScroll.maxValue))
+                                    }
+                                }
+                            } else {
+                                detectTransformGestures { _, _, zoom, _ ->
+                                    if (zoom != 1f) {
+                                        onZoomChange((pxPerSec * zoom).coerceIn(10f, 220f))
+                                    }
+                                }
+                            }
+                        }
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .horizontalScroll(hScroll)
+                    ) {
+                        // Ruler aligned under timecode + toolbar (50.dp total height on expanded, 48.dp compact)
+                        Box(
+                            modifier = Modifier
+                                .width(contentWidthDp)
+                                .height(if (compact) 48.dp else 50.dp)
+                                .background(PrTheme.BgRuler)
+                                .pointerInput(pxPerSec) {
+                                    detectTapGestures { offset ->
+                                        val sec = (offset.x / density.density) / pxPerSec
+                                        vm.seek(sec.toDouble())
+                                        onFocus()
+                                    }
+                                }
+                                .pointerInput(pxPerSec) {
+                                    detectHorizontalDragGestures { change, _ ->
+                                        change.consume()
+                                        val sec = (change.position.x / density.density) / pxPerSec
+                                        vm.seek(sec.toDouble())
+                                    }
+                                }
+                        ) {
+                            Canvas(Modifier.fillMaxSize()) {
+                                val h = size.height
+                                val pxSec = pxPerSec * density.density
+                                // Minor & major tick marks
+                                val stepSec = when {
+                                    pxPerSec >= 100f -> 0.5
+                                    pxPerSec >= 50f -> 1.0
+                                    pxPerSec >= 22f -> 2.0
+                                    else -> 5.0
+                                }
+                                val count = ceil(totalSec / stepSec).toInt()
+                                for (i in 0..count) {
+                                    val t = i * stepSec
+                                    val x = (t * pxSec).toFloat()
+                                    drawLine(PrTheme.BorderStrong, Offset(x, h - 10f), Offset(x, h - 3f), strokeWidth = 1.2f)
+                                    val subX = x + (stepSec * 0.5 * pxSec).toFloat()
+                                    drawLine(PrTheme.Border, Offset(subX, h - 6f), Offset(subX, h - 3f), strokeWidth = 1f)
+                                }
+
+                                // In/Out work area shade + crisp `[` / `]` bracket caps on ruler
+                                val mIn = state.markInSec
+                                val mOut = state.markOutSec
+                                if (mIn != null || mOut != null) {
+                                    val x1 = ((mIn ?: 0.0) * pxSec).toFloat()
+                                    val x2 = ((mOut ?: state.durationSec) * pxSec).toFloat()
+                                    drawRect(PrTheme.InOutShade, Offset(x1, 0f), Size(max(2f, x2 - x1), h))
+                                    val capLen = 6f
+                                    val capColor = Color(0xFFDCEBFF)
+                                    if (mIn != null) {
+                                        drawRect(capColor, Offset(x1, 0f), Size(2f, h))
+                                        drawLine(capColor, Offset(x1, 1f), Offset(x1 + capLen, 1f), strokeWidth = 2f)
+                                        drawLine(capColor, Offset(x1, h - 1f), Offset(x1 + capLen, h - 1f), strokeWidth = 2f)
+                                    }
+                                    if (mOut != null) {
+                                        drawRect(capColor, Offset(x2 - 2f, 0f), Size(2f, h))
+                                        drawLine(capColor, Offset(x2, 1f), Offset(x2 - capLen, 1f), strokeWidth = 2f)
+                                        drawLine(capColor, Offset(x2, h - 1f), Offset(x2 - capLen, h - 1f), strokeWidth = 2f)
+                                    }
+                                }
+
+                                // Premiere-style thin render status bar along bottom of ruler
+                                val renderBarColor = if (state.clips.isEmpty()) PrTheme.Border else PrTheme.RenderYellow
+                                drawRect(
+                                    renderBarColor,
+                                    Offset(0f, h - 2.5f),
+                                    Size((max(0.0, state.durationSec) * pxSec).toFloat(), 2.5f)
+                                )
+                            }
+
+                            // Numeric SMPTE ruler labels
+                            val labelEvery = when {
+                                pxPerSec >= 80f -> 1
+                                pxPerSec >= 40f -> 2
+                                pxPerSec >= 20f -> 5
+                                else -> 10
+                            }
+                            var s = 0
+                            while (s <= totalSec.toInt()) {
+                                val xDp = (s * pxPerSec).dp
+                                Text(
+                                    formatRulerTick(s.toDouble(), state.exportSettings.fps),
+                                    color = PrTheme.TextMuted,
+                                    fontSize = 8.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.offset(x = xDp + 3.dp, y = 4.dp)
+                                )
+                                s += labelEvery
+                            }
+
+                            // Marker flags
+                            state.markers.forEach { marker ->
+                                val xDp = (marker.time * pxPerSec).dp
+                                Box(
+                                    modifier = Modifier
+                                        .offset(x = xDp - 4.dp, y = 22.dp)
+                                        .size(9.dp, 11.dp)
+                                        .clickable { vm.seek(marker.time) }
+                                ) {
+                                    Canvas(Modifier.fillMaxSize()) {
+                                        val p = Path().apply {
+                                            moveTo(0f, 0f)
+                                            lineTo(size.width, 0f)
+                                            lineTo(size.width, size.height * 0.6f)
+                                            lineTo(size.width / 2f, size.height)
+                                            lineTo(0f, size.height * 0.6f)
+                                            close()
+                                        }
+                                        drawPath(p, Color(0xFF43C57E))
+                                    }
+                                }
+                            }
+                        }
+
+                        Box(Modifier.width(contentWidthDp).height(PrTheme.Hairline).background(PrTheme.BorderHairline))
+
+                        // Scrollable track lanes
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .width(contentWidthDp)
+                                .verticalScroll(vScroll)
+                        ) {
+                            Column(modifier = Modifier.width(contentWidthDp)) {
+                                OrderedRows.forEachIndexed { idx, row ->
+                                    val track = row.track
+                                    if (track == TimelineTrack.AUDIO) {
+                                        Box(Modifier.fillMaxWidth().height(2.dp).background(PrTheme.BorderStrong))
+                                    }
+                                    val laneBg = if (idx % 2 == 0) PrTheme.BgTimelineLane else PrTheme.BgTimelineLaneAlt
+                                    val trackState = state.trackStates[track] ?: TrackState()
+                                    val trackClips = remember(resolved, track, row.textLane, state.textLaneByClipId) {
+                                        resolved.filter { rc ->
+                                            if (track == TimelineTrack.TEXT) {
+                                                rc.clip.track == TimelineTrack.TEXT &&
+                                                    (state.textLaneByClipId[rc.clip.id] ?: 0) == row.textLane
+                                            } else {
+                                                rc.clip.track == track
+                                            }
+                                        }
+                                    }
+                                    val throughEditPairs = remember(trackClips) {
+                                        PremiereEditOps.findThroughEditPairs(trackClips)
+                                    }
+                                    val activeTrDur = state.activeTransition?.durationSec
+                                        ?: state.activeSimpleTransition?.durationSec
+                                        ?: 0.0
+                                    val transitionCuts = remember(trackClips, activeTrDur, track) {
+                                        if (activeTrDur <= 0.0 || !track.isVisual) emptyList()
+                                        else {
+                                            val sorted = trackClips.sortedBy { it.start }
+                                            buildList {
+                                                for (i in 0 until sorted.size - 1) {
+                                                    val cut = sorted[i].end
+                                                    if (abs(sorted[i + 1].start - cut) <= 0.40) add(cut)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    val isDropTarget = activeDrag?.resolvedTrack == track &&
+                                        (track != TimelineTrack.TEXT || row.textLane == 0)
+                                    val dropLocked = isDropTarget && activeDrag?.isLockedTarget == true
+
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(trackHeight)
+                                            .background(
+                                                when {
+                                                    dropLocked -> PrTheme.Danger.copy(alpha = 0.16f)
+                                                    isDropTarget -> PrTheme.BlueSoft
+                                                    else -> laneBg
+                                                }
+                                            )
+                                            .onGloballyPositioned { coords ->
+                                                if (track != TimelineTrack.TEXT || row.textLane == 0) {
+                                                    dragController?.laneBoundsInRoot?.set(track, coords.boundsInRoot())
+                                                }
+                                            }
+                                            .clipToBounds()
+                                            .pointerInput(activeTool, track, row.textLane, pxPerSec) {
+                                                detectTapGestures { pos ->
+                                                    val t = ((pos.x / density.density) / pxPerSec).toDouble()
+                                                    when (activeTool) {
+                                                        PremiereTool.TYPE -> {
+                                                            vm.seek(t)
+                                                            vm.addText(lane = row.textLane)
+                                                        }
+                                                        PremiereTool.ZOOM -> {
+                                                            onZoomChange((pxPerSec * 1.35f).coerceIn(10f, 220f))
+                                                        }
+                                                        else -> {
+                                                            vm.select(null)
+                                                            vm.seek(t)
+                                                        }
+                                                    }
+                                                    onFocus()
+                                                }
+                                            }
+                                    ) {
+                                        // Locked track diagonal hatch (Premiere Pro style)
+                                        if (trackState.locked) {
+                                            Canvas(Modifier.fillMaxSize()) {
+                                                val step = 12f * density.density
+                                                val h = size.height
+                                                var x = -h
+                                                while (x < size.width + h) {
+                                                    drawLine(
+                                                        color = Color(0x16FFFFFF),
+                                                        start = Offset(x, h),
+                                                        end = Offset(x + h, 0f),
+                                                        strokeWidth = 1f
+                                                    )
+                                                    x += step
+                                                }
+                                            }
+                                        }
+
+                                        // In/Out column tint
+                                        val mIn = state.markInSec
+                                        val mOut = state.markOutSec
+                                        if (mIn != null || mOut != null) {
+                                            val x1Dp = ((mIn ?: 0.0) * pxPerSec).dp
+                                            val wDp = (max(0.05, (mOut ?: state.durationSec) - (mIn ?: 0.0)) * pxPerSec).dp
+                                            Box(
+                                                Modifier
+                                                    .offset(x = x1Dp)
+                                                    .width(wDp)
+                                                    .fillMaxHeight()
+                                                    .background(Color(0x143994F5))
+                                            )
+                                        }
+
+                                        trackClips.forEach { rc ->
+                                            val partner = throughEditPairs.firstOrNull {
+                                                it.first.clip.id == rc.clip.id || it.second.clip.id == rc.clip.id
+                                            }
+                                            PrTimelineClipBlock(
+                                                rc = rc,
+                                                selected = rc.clip.id == state.selectedClipId,
+                                                activeTool = activeTool,
+                                                pxPerSec = pxPerSec,
+                                                trackHeight = trackHeight,
+                                                trackState = trackState,
+                                                throughEditPair = partner,
+                                                state = state,
+                                                vm = vm,
+                                                onSnapFlash = { clipDragSnapSec = it },
+                                                onFocus = onFocus,
+                                                onHaptic = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
+                                            )
+                                        }
+
+                                        // Through-edit `⋈` bowtie seam marker (clickable to join!)
+                                        throughEditPairs.forEach { (left, right) ->
+                                            val seamX = (right.start * pxPerSec).dp
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .offset(x = seamX - 8.dp, y = (trackHeight - 14.dp) / 2f)
+                                                    .size(16.dp, 14.dp)
+                                                    .clip(RoundedCornerShape(3.dp))
+                                                    .background(Color(0xCC111113))
+                                                    .border(PrTheme.Hairline, Color(0xAAFFFFFF), RoundedCornerShape(3.dp))
+                                                    .clickable(enabled = !trackState.locked) {
+                                                        vm.joinThroughEdit(left.clip.id, right.clip.id)
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    }
+                                            ) {
+                                                Canvas(Modifier.size(10.dp, 7.dp)) {
+                                                    val p = Path().apply {
+                                                        moveTo(0f, 0f)
+                                                        lineTo(size.width / 2f, size.height / 2f)
+                                                        lineTo(0f, size.height)
+                                                        close()
+                                                        moveTo(size.width, 0f)
+                                                        lineTo(size.width / 2f, size.height / 2f)
+                                                        lineTo(size.width, size.height)
+                                                        close()
+                                                    }
+                                                    drawPath(p, Color.White)
+                                                }
+                                            }
+                                        }
+
+                                        // Visible transition window badge over every cut when a transition is active
+                                        if (transitionCuts.isNotEmpty() && activeTrDur > 0.0) {
+                                            val trLabel = state.activeSimpleTransition?.label
+                                                ?: state.activeTransition?.name
+                                                ?: "FX"
+                                            val trHalfW = ((activeTrDur / 2.0) * pxPerSec).toFloat().coerceAtLeast(10f)
+                                            transitionCuts.forEach { cutSec ->
+                                                val cutX = (cutSec * pxPerSec).toFloat()
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier
+                                                        .offset(x = (cutX - trHalfW).dp, y = 2.dp)
+                                                        .width((trHalfW * 2f).dp)
+                                                        .height(trackHeight - 4.dp)
+                                                        .clip(RoundedCornerShape(2.dp))
+                                                        .background(PrTheme.BlueBright.copy(alpha = 0.28f))
+                                                        .border(1.dp, PrTheme.BlueTimecode.copy(alpha = 0.9f), RoundedCornerShape(2.dp))
+                                                        .clickable { vm.seek(cutSec) }
+                                                ) {
+                                                    if (trHalfW * 2f >= 36f) {
+                                                        Text(
+                                                            trLabel,
+                                                            color = Color.White,
+                                                            fontSize = 7.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.padding(horizontal = 3.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Live drag-and-drop highlight border + translucent ghost clip preview
+                                        if (isDropTarget && activeDrag != null) {
+                                            val hlColor = if (dropLocked) PrTheme.Danger else PrTheme.BlueBright
+                                            Box(
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .height(1.dp)
+                                                    .align(Alignment.TopCenter)
+                                                    .background(hlColor)
+                                            )
+                                            Box(
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .height(1.dp)
+                                                    .align(Alignment.BottomCenter)
+                                                    .background(hlColor)
+                                            )
+                                            val ghostStart = activeDrag.targetStartSec
+                                            if (ghostStart != null) {
+                                                val gxDp = (ghostStart * pxPerSec).dp
+                                                val gwDp = max(24f, (activeDrag.asset.durationSec * pxPerSec).toFloat()).dp
+                                                Box(
+                                                    modifier = Modifier
+                                                        .offset(x = gxDp, y = 2.dp)
+                                                        .width(gwDp)
+                                                        .height(trackHeight - 4.dp)
+                                                        .alpha(0.72f)
+                                                        .clip(RoundedCornerShape(3.dp))
+                                                        .background(
+                                                            if (dropLocked) PrTheme.Danger.copy(alpha = 0.55f)
+                                                            else track.clipFill().copy(alpha = 0.65f)
+                                                        )
+                                                        .border(
+                                                            width = 1.25.dp,
+                                                            color = if (dropLocked) PrTheme.Danger else Color.White,
+                                                            shape = RoundedCornerShape(3.dp)
+                                                        )
+                                                ) {
+                                                    Box(
+                                                        Modifier
+                                                            .fillMaxWidth()
+                                                            .height(3.dp)
+                                                            .background(if (dropLocked) PrTheme.Danger else track.clipAccent())
+                                                    )
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Text(
+                                                            if (dropLocked) "Locked" else activeDrag.asset.name,
+                                                            color = Color.White,
+                                                            fontSize = 8.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        if (!dropLocked && gwDp > 56.dp) {
+                                                            Text(
+                                                                formatSmpte(activeDrag.asset.durationSec, state.exportSettings.fps).takeLast(5),
+                                                                color = Color(0xDDEEFFFD),
+                                                                fontSize = 7.5.sp,
+                                                                fontFamily = FontFamily.Monospace
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Box(Modifier.fillMaxWidth().height(0.75.dp).background(PrTheme.BorderSubtle))
+                                }
+                            }
+                        }
+                    }
+
+                    // Magnetic snap flash line (1.5dp cyan-white vertical guide + tiny diamond cap)
+                    if (activeSnapFlashSec != null) {
+                        val snapX = (activeSnapFlashSec * pxPerSec).dp - with(density) { hScroll.value.toDp() }
+                        val rulerHDp = if (compact) 48.dp else 50.dp
+                        if (snapX >= (-4).dp && snapX <= 2200.dp) {
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset((snapX.toPx() - 0.75.dp.toPx()).roundToInt(), 0) }
+                                    .width(1.5.dp)
+                                    .fillMaxHeight()
+                                    .background(Color(0xEE7CE8FF))
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset((snapX.toPx() - 4.dp.toPx()).roundToInt(), (rulerHDp.toPx() - 4.dp.toPx()).roundToInt()) }
+                                    .size(8.dp)
+                            ) {
+                                Canvas(Modifier.fillMaxSize()) {
+                                    val r = size.width / 2f
+                                    val p = Path().apply {
+                                        moveTo(r, 0f)
+                                        lineTo(size.width, r)
+                                        lineTo(r, size.height)
+                                        lineTo(0f, r)
+                                        close()
+                                    }
+                                    drawPath(p, Color(0xFF7CE8FF))
+                                }
+                            }
+                        }
+                    }
+
+                    // Blue Vertical Playhead + Classic Flat-Top Pentagon Handle (GPU-composited translationX for 90Hz)
+                    val playheadPx = with(density) { (state.playheadSec * pxPerSec).dp.toPx() - hScroll.value }
+                    val pentagonPath = remember { Path() }
+                    val headTopPx = if (compact) 34f else 36f
+                    val headWPx = with(density) { 12.dp.toPx() }
+                    val headHPx = with(density) { 13.dp.toPx() }
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .width(14.dp)
+                            .graphicsLayer {
+                                translationX = playheadPx - size.width / 2f
+                            }
+                    ) {
+                        val cx = size.width / 2f
+                        drawRect(Color(0x88000000), Offset(cx - 1.5f, 0f), Size(3f, size.height))
+                        drawRect(PrTheme.BlueBright, Offset(cx - 0.5f, 0f), Size(1.2f, size.height))
+                        val left = cx - headWPx / 2f
+                        val right = cx + headWPx / 2f
+                        val midY = headTopPx + headHPx * 0.58f
+                        val botY = headTopPx + headHPx
+                        pentagonPath.reset()
+                        pentagonPath.moveTo(left, headTopPx)
+                        pentagonPath.lineTo(right, headTopPx)
+                        pentagonPath.lineTo(right, midY)
+                        pentagonPath.lineTo(cx, botY)
+                        pentagonPath.lineTo(left, midY)
+                        pentagonPath.close()
+                        drawPath(pentagonPath, PrTheme.BlueTimecode)
+                        drawPath(pentagonPath, Color(0x66000000), style = Stroke(width = 1f))
+                    }
+                }
+            }
+
+            // Bottom Premiere-style interactive hollow-circle zoom bar (○━━━━○)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(18.dp)
+                    .background(PrTheme.BgPanelHeader)
+                    .padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    "−",
+                    color = PrTheme.TextMuted,
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(3.dp))
+                        .clickable { onZoomChange((pxPerSec * 0.78f).coerceIn(10f, 220f)) }
+                        .padding(horizontal = 3.dp)
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .pointerInput(Unit) {
+                            detectTapGestures { pos ->
+                                val frac = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                onZoomChange((10f + frac * 210f).coerceIn(10f, 220f))
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectHorizontalDragGestures { change, _ ->
+                                change.consume()
+                                val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                onZoomChange((10f + frac * 210f).coerceIn(10f, 220f))
+                            }
+                        }
+                ) {
+                    Box(Modifier.size(8.dp).border(1.3.dp, PrTheme.TextSecondary, CircleShape))
+                    Box(Modifier.weight(1f).height(4.dp).clip(RoundedCornerShape(2.dp)).background(PrTheme.BgControlHover)) {
+                        val zoomFraction = ((pxPerSec - 10f) / 210f).coerceIn(0.06f, 1f)
+                        Box(
+                            Modifier
+                                .fillMaxWidth(zoomFraction)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(PrTheme.BlueBright.copy(alpha = 0.75f))
+                        )
+                    }
+                    Box(Modifier.size(8.dp).border(1.3.dp, PrTheme.TextSecondary, CircleShape))
+                }
+                Text(
+                    "+",
+                    color = PrTheme.TextMuted,
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(3.dp))
+                        .clickable { onZoomChange((pxPerSec * 1.28f).coerceIn(10f, 220f)) }
+                        .padding(horizontal = 3.dp)
+                )
+                Text("${pxPerSec.roundToInt()}px/s", color = PrTheme.TextDim, fontSize = 8.5.sp, fontFamily = FontFamily.Monospace)
+            }
+        }
+
+        // Right-side Premiere Audio Meters VU Strip (honest calibrated -∞ dB scale)
+        if (showAudioMeters) {
+            Box(Modifier.width(PrTheme.Hairline).fillMaxHeight().background(PrTheme.BorderHairline))
+            val meterLevels by vm.audioMeters.collectAsState()
+            PrAudioMetersStrip(
+                levels = meterLevels,
+                modifier = Modifier.width(44.dp).fillMaxHeight()
+            )
+        }
+    }
+}
+
+@Composable
+private fun PrTrackHeaderRow(
+    track: TimelineTrack,
+    codeOverride: String = track.shortCode(),
+    state: EditorUiState,
+    trackState: TrackState,
+    compact: Boolean,
+    height: Dp,
+    onSourcePatch: () -> Unit,
+    onTarget: () -> Unit,
+    onSyncLock: () -> Unit,
+    onLock: () -> Unit,
+    onEye: () -> Unit,
+    onMute: () -> Unit,
+    onSolo: () -> Unit
+) {
+    val isTargeted = track in state.targetedTracks
+    val isSyncLocked = track in state.syncLockedTracks
+    val isSourcePatched = (track.isVisual && state.sourcePatchVideo == track) ||
+        (track.isAudio && state.sourcePatchAudio == track)
+    val code = codeOverride
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(height)
+            .background(PrTheme.BgTrackHeader)
+            .padding(horizontal = 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        // Source Patch column (only visual/audio)
+        if (!compact && (track.isVisual || track.isAudio)) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .width(22.dp)
+                    .height(height - 8.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (isSourcePatched) PrTheme.Blue else Color.Transparent)
+                    .clickable(onClick = onSourcePatch)
+            ) {
+                Text(
+                    code,
+                    color = if (isSourcePatched) Color.White else PrTheme.TextDim,
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        // Track Lock
+        PrIconTap(
+            if (trackState.locked) PrIcon.LOCK else PrIcon.UNLOCK,
+            tint = if (trackState.locked) PrTheme.Warning else PrTheme.TextDim,
+            size = 10.dp,
+            onClick = onLock
+        )
+
+        // Track Targeting blue pill (Premiere signature!)
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .width(24.dp)
+                .height(height - 8.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(if (isTargeted) PrTheme.BlueBright else PrTheme.BgControl)
+                .clickable(onClick = onTarget)
+        ) {
+            Text(
+                code,
+                color = if (isTargeted) Color.White else PrTheme.TextSecondary,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        if (!compact) {
+            PrIconTap(
+                PrIcon.SYNC_LOCK,
+                tint = if (isSyncLocked) PrTheme.TextSecondary else PrTheme.TextDim,
+                size = 10.dp,
+                onClick = onSyncLock
+            )
+        }
+
+        Spacer(Modifier.weight(1f))
+
+        // Eye (video/text) or M / S (audio)
+        if (track.isAudio) {
+            Text(
+                "M",
+                color = if (trackState.muted) Color.White else PrTheme.TextMuted,
+                fontSize = 8.5.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (trackState.muted) PrTheme.Danger else Color.Transparent)
+                    .clickable(onClick = onMute)
+                    .padding(horizontal = 3.dp, vertical = 2.dp)
+            )
+            Text(
+                "S",
+                color = if (trackState.solo) Color.Black else PrTheme.TextMuted,
+                fontSize = 8.5.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (trackState.solo) PrTheme.Warning else Color.Transparent)
+                    .clickable(onClick = onSolo)
+                    .padding(horizontal = 3.dp, vertical = 2.dp)
+            )
+        } else {
+            PrIconTap(
+                if (trackState.hidden) PrIcon.EYE_OFF else PrIcon.EYE,
+                tint = if (trackState.hidden) PrTheme.Danger else PrTheme.TextSecondary,
+                size = 11.dp,
+                onClick = onEye
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PrTimelineClipBlock(
+    rc: ResolvedClip,
+    selected: Boolean,
+    activeTool: PremiereTool,
+    pxPerSec: Float,
+    trackHeight: Dp,
+    trackState: TrackState,
+    throughEditPair: Pair<ResolvedClip, ResolvedClip>?,
+    state: EditorUiState,
+    vm: EditorViewModel,
+    onSnapFlash: (Double?) -> Unit,
+    onFocus: () -> Unit,
+    onHaptic: () -> Unit
+) {
+    val clip = rc.clip
+    val density = LocalDensity.current
+    val fps = state.exportSettings.fps
+    val xDp = (rc.start * pxPerSec).dp
+    val wDp = max(18f, (rc.duration * pxPerSec).toFloat()).dp
+
+    var menuOpen by remember { mutableStateOf(false) }
+    var dragOriginStartSec by remember { mutableDoubleStateOf(rc.start) }
+    var dragDeltaLabel by remember { mutableStateOf<String?>(null) }
+
+    val baseFill = clip.track.clipFill()
+    val accent = clip.track.clipAccent()
+    val asset = clip.assetId?.let { state.assetsById[it] }
+    val isMediaOffline = clip.assetId != null && asset == null
+    val isDimmed = trackState.hidden || trackState.muted
+    val fxState = PremiereEditOps.fxBadgeState(clip)
+
+    val hasMediaLimits = asset != null && asset.kind != AssetKind.COLOR && asset.kind != AssetKind.IMAGE
+    val atMediaHead = hasMediaLimits && clip.trimIn <= 0.02
+    val atMediaTail = hasMediaLimits && asset != null &&
+        (clip.trimOut <= 0.0 || clip.trimOut >= asset.durationSec - 0.02)
+
+    val clipShape = RoundedCornerShape(3.dp)
+
+    Box(
+        modifier = Modifier
+            .offset(x = xDp, y = 2.dp)
+            .width(wDp)
+            .height(trackHeight - 4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .alpha(if (isDimmed) 0.42f else 1f)
+                .clip(clipShape)
+                .background(if (isMediaOffline) Color(0xFF4A1B1B) else baseFill)
+                .border(
+                    width = if (selected) 1.5.dp else 0.75.dp,
+                    color = when {
+                        selected -> Color.White
+                        isMediaOffline -> PrTheme.Danger.copy(alpha = 0.85f)
+                        else -> Color(0x88000000)
+                    },
+                    shape = clipShape
+                )
+                // Secondary-click (mouse right-click) opens Premiere context menu
+                .pointerInput(clip.id) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                                vm.select(clip.id)
+                                menuOpen = true
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                }
+                .combinedClickable(
+                    onClick = {
+                        onFocus()
+                        when (activeTool) {
+                            PremiereTool.RAZOR -> {
+                                vm.select(clip.id)
+                                vm.splitAtPlayhead()
+                                onHaptic()
+                            }
+                            PremiereTool.PEN -> {
+                                vm.select(clip.id)
+                                vm.toggleKeyframeAtPlayhead()
+                            }
+                            else -> vm.select(clip.id)
+                        }
+                    },
+                    onLongClick = {
+                        vm.select(clip.id)
+                        menuOpen = true
+                        onHaptic()
+                    }
+                )
+                .pointerInput(clip.id, activeTool, pxPerSec, trackHeight) {
+                    if (activeTool == PremiereTool.SELECTION || activeTool == PremiereTool.SLIDE || activeTool == PremiereTool.SLIP) {
+                        var accumSec = 0.0
+                        var accumY = 0f
+                        var originTrack = clip.track
+                        var originTextLane = 0
+                        val rowHeightPx = max(20f, trackHeight.toPx())
+                        detectDragGestures(
+                            onDragStart = {
+                                vm.select(clip.id)
+                                if (!trackState.locked) vm.snap()
+                                dragOriginStartSec = rc.start
+                                originTrack = clip.track
+                                originTextLane = vm.ui.value.textLaneByClipId[clip.id] ?: 0
+                                accumSec = 0.0
+                                accumY = 0f
+                            },
+                            onDragEnd = {
+                                dragDeltaLabel = null
+                                onSnapFlash(null)
+                            },
+                            onDragCancel = {
+                                dragDeltaLabel = null
+                                onSnapFlash(null)
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val deltaSec = ((dragAmount.x / density.density) / pxPerSec).toDouble()
+                                accumSec += deltaSec
+                                accumY += dragAmount.y
+                                val s = vm.ui.value
+                                val latest = s.clips.find { it.id == clip.id } ?: clip
+                                if (activeTool == PremiereTool.SLIP) {
+                                    vm.slipClip(clip.id, -deltaSec * latest.speed)
+                                    val sign = if (accumSec >= 0) "+" else "−"
+                                    dragDeltaLabel = "Slip $sign${formatSmpte(abs(accumSec), fps).takeLast(8)}"
+                                    onSnapFlash(null)
+                                } else {
+                                    val rowShift = (accumY / rowHeightPx).roundToInt()
+                                    val targetTrack = when {
+                                        originTrack.isVisual -> {
+                                            val startIdx = VisualDragTracks.indexOf(originTrack).coerceAtLeast(0)
+                                            VisualDragTracks[(startIdx + rowShift).coerceIn(0, VisualDragTracks.lastIndex)]
+                                        }
+                                        originTrack.isAudio -> {
+                                            val startIdx = AudioDragTracks.indexOf(originTrack).coerceAtLeast(0)
+                                            AudioDragTracks[(startIdx + rowShift).coerceIn(0, AudioDragTracks.lastIndex)]
+                                        }
+                                        else -> originTrack
+                                    }
+                                    if (originTrack == TimelineTrack.TEXT && rowShift != 0) {
+                                        val nextLane = (originTextLane - rowShift).coerceIn(0, 1)
+                                        if ((s.textLaneByClipId[clip.id] ?: 0) != nextLane) {
+                                            vm.setTextLane(clip.id, nextLane)
+                                        }
+                                    }
+
+                                    val desired = max(0.0, latest.startAt + deltaSec)
+                                    val dur = TimelineEngine.clipDuration(latest, s.assetsById)
+                                    val snapSec = if (s.snapEnabled) {
+                                        findSnapTargetSec(
+                                            desiredStartSec = desired,
+                                            durationSec = dur,
+                                            track = targetTrack,
+                                            excludeClipId = clip.id,
+                                            scalePxPerSec = pxPerSec.toDouble(),
+                                            resolvedClips = s.resolvedClips,
+                                            playheadSec = s.playheadSec
+                                        )
+                                    } else null
+                                    onSnapFlash(snapSec)
+                                    vm.moveClip(clip.id, targetTrack, desired, scalePxPerSec = pxPerSec.toDouble())
+                                    val afterClip = vm.ui.value.clips.find { it.id == clip.id }
+                                    val afterStart = afterClip?.startAt ?: desired
+                                    val netDelta = afterStart - dragOriginStartSec
+                                    val sign = if (netDelta >= 0) "+" else "−"
+                                    val trackTag = when {
+                                        originTrack == TimelineTrack.TEXT ->
+                                            if ((vm.ui.value.textLaneByClipId[clip.id] ?: 0) == 1) "T2 · " else "T1 · "
+                                        afterClip != null && afterClip.track != originTrack ->
+                                            "${afterClip.track.shortCode()} · "
+                                        else -> ""
+                                    }
+                                    dragDeltaLabel = "$trackTag$sign${formatSmpte(abs(netDelta), fps)}"
+                                }
+                            }
+                        )
+                    }
+                }
+        ) {
+            // Clip top Premiere label strip
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .background(if (isMediaOffline) PrTheme.Danger else accent)
+            )
+
+            // Subtle media-offline diagonal stripe cue
+            if (isMediaOffline) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val step = 10f * density.density
+                    val h = size.height
+                    var x = -h
+                    while (x < size.width + h) {
+                        drawLine(
+                            color = PrTheme.Danger.copy(alpha = 0.25f),
+                            start = Offset(x, h),
+                            end = Offset(x + h, 0f),
+                            strokeWidth = 2f
+                        )
+                        x += step
+                    }
+                }
+            }
+
+            // Head/tail white corner media-limit triangles (Premiere Pro media boundary quirk)
+            if (hasMediaLimits && (atMediaHead || atMediaTail)) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val tri = 5.5f * density.density
+                    if (atMediaHead) {
+                        val p = Path().apply {
+                            moveTo(0f, 0f)
+                            lineTo(tri, 0f)
+                            lineTo(0f, tri)
+                            close()
+                        }
+                        drawPath(p, Color(0xEEFFFFFF))
+                    }
+                    if (atMediaTail) {
+                        val p = Path().apply {
+                            moveTo(size.width, 0f)
+                            lineTo(size.width - tri, 0f)
+                            lineTo(size.width, tri)
+                            close()
+                        }
+                        drawPath(p, Color(0xEEFFFFFF))
+                    }
+                }
+            }
+
+            // Audio real waveform peaks (only when MediaAsset has analyzed peaks; flat quiet line otherwise!)
+            if (clip.track.isAudio) {
+                val peaks = asset?.waveformPeaks.orEmpty()
+                Canvas(Modifier.fillMaxSize().padding(top = 12.dp, bottom = 2.dp)) {
+                    val midY = size.height / 2f
+                    if (peaks.isEmpty()) {
+                        drawLine(accent.copy(alpha = 0.45f), Offset(0f, midY), Offset(size.width, midY), strokeWidth = 1f)
+                    } else {
+                        val bars = peaks.size.coerceAtMost(80)
+                        val step = size.width / bars.coerceAtLeast(1)
+                        for (i in 0 until bars) {
+                            val amp = peaks[(i * peaks.size / bars).coerceIn(0, peaks.lastIndex)].coerceIn(0.05f, 1f)
+                            val barH = amp * size.height * 0.85f
+                            drawLine(
+                                accent,
+                                Offset(i * step + step * 0.5f, midY - barH / 2f),
+                                Offset(i * step + step * 0.5f, midY + barH / 2f),
+                                strokeWidth = max(1f, step * 0.65f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Clip filename + speed + color-coded fx badge
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 7.dp, end = 7.dp, top = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = when {
+                        isMediaOffline -> "Offline · ${clip.label}"
+                        clip.track == TimelineTrack.TEXT -> clip.text.ifBlank { "Title" }
+                        else -> clip.label
+                    },
+                    color = Color.White,
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (abs(clip.speed - 1.0) > 0.001 && wDp > 64.dp) {
+                    Text(
+                        "%.1fx".format(clip.speed),
+                        color = Color(0xFFDDEEFF),
+                        fontSize = 7.5.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                if (wDp > 42.dp) {
+                    val fxBg = when (fxState) {
+                        PremiereEditOps.FxBadgeState.COLOR_OR_FX -> PrTheme.FxBadgeActive
+                        PremiereEditOps.FxBadgeState.MOTION_ONLY -> PrTheme.Warning
+                        PremiereEditOps.FxBadgeState.NONE -> Color(0x66000000)
+                    }
+                    val fxFg = if (fxState == PremiereEditOps.FxBadgeState.MOTION_ONLY) Color(0xFF181204) else Color.White
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(fxBg)
+                            .padding(horizontal = 3.dp, vertical = 0.5.dp)
+                    ) {
+                        Text("fx", color = fxFg, fontSize = 7.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            // Keyframe diamonds along bottom edge of selected clips
+            if (selected && clip.keyframes.isNotEmpty() && wDp > 28.dp) {
+                val clipDur = max(0.1, rc.duration)
+                Canvas(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .padding(horizontal = 4.dp)
+                ) {
+                    val cy = size.height - 3.5f
+                    clip.keyframes.forEach { kf ->
+                        val kx = ((kf.time / clipDur) * size.width).toFloat().coerceIn(3f, size.width - 3f)
+                        val r = 2.8f * density.density * 0.7f
+                        val p = Path().apply {
+                            moveTo(kx, cy - r)
+                            lineTo(kx + r, cy)
+                            lineTo(kx, cy + r)
+                            lineTo(kx - r, cy)
+                            close()
+                        }
+                        drawPath(p, Color(0xFF7CE8FF))
+                    }
+                }
+            }
+
+            // Left trim handle (wide invisible touch target for Android fingers)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .width(12.dp)
+                    .fillMaxHeight()
+                    .pointerHoverIcon(PointerIcon.Default)
+                    .pointerInput(clip.id, pxPerSec) {
+                        var startOrig = 0.0
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                vm.select(clip.id)
+                                if (!trackState.locked) vm.snap()
+                                startOrig = rc.start
+                            },
+                            onDragEnd = {
+                                dragDeltaLabel = null
+                                onSnapFlash(null)
+                            },
+                            onDragCancel = {
+                                dragDeltaLabel = null
+                                onSnapFlash(null)
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                val deltaSec = ((dragAmount / density.density) / pxPerSec).toDouble()
+                                val latest = vm.ui.value.clips.find { it.id == clip.id } ?: clip
+                                val end = latest.startAt + TimelineEngine.clipDuration(latest, vm.ui.value.assetsById)
+                                val newStart = (latest.startAt + deltaSec).coerceIn(0.0, max(0.0, end - 0.1))
+                                vm.trimClip(clip.id, newStart, end)
+                                val net = newStart - startOrig
+                                val sign = if (net >= 0) "+" else "−"
+                                dragDeltaLabel = "$sign${formatSmpte(abs(net), fps)}"
+                            }
+                        )
+                    }
+            ) {
+                if (selected) {
+                    Box(Modifier.align(Alignment.CenterStart).width(3.dp).fillMaxHeight().background(PrTheme.RenderYellow))
+                }
+            }
+
+            // Right trim handle (Selection=trim, Ripple=ripple tail, Rate Stretch=speed stretch!)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(12.dp)
+                    .fillMaxHeight()
+                    .pointerInput(clip.id, activeTool, pxPerSec) {
+                        var endOrig = 0.0
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                vm.select(clip.id)
+                                if (!trackState.locked) vm.snap()
+                                endOrig = rc.end
+                            },
+                            onDragEnd = {
+                                dragDeltaLabel = null
+                                onSnapFlash(null)
+                            },
+                            onDragCancel = {
+                                dragDeltaLabel = null
+                                onSnapFlash(null)
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                val deltaSec = ((dragAmount / density.density) / pxPerSec).toDouble()
+                                val latest = vm.ui.value.clips.find { it.id == clip.id } ?: clip
+                                val end = latest.startAt + TimelineEngine.clipDuration(latest, vm.ui.value.assetsById)
+                                val newEnd = max(latest.startAt + 0.1, end + deltaSec)
+                                when (activeTool) {
+                                    PremiereTool.RIPPLE -> {
+                                        vm.rippleTrimTail(clip.id, newEnd)
+                                        val net = newEnd - endOrig
+                                        val sign = if (net >= 0) "+" else "−"
+                                        dragDeltaLabel = "$sign${formatSmpte(abs(net), fps)}"
+                                    }
+                                    PremiereTool.RATE_STRETCH -> {
+                                        vm.rateStretchClip(clip.id, newEnd)
+                                        val spd = vm.ui.value.clips.find { it.id == clip.id }?.speed ?: latest.speed
+                                        dragDeltaLabel = "%.2fx".format(spd)
+                                    }
+                                    else -> {
+                                        vm.trimClip(clip.id, latest.startAt, newEnd)
+                                        val net = newEnd - endOrig
+                                        val sign = if (net >= 0) "+" else "−"
+                                        dragDeltaLabel = "$sign${formatSmpte(abs(net), fps)}"
+                                    }
+                                }
+                            }
+                        )
+                    }
+            ) {
+                if (selected) {
+                    Box(Modifier.align(Alignment.CenterEnd).width(3.dp).fillMaxHeight().background(PrTheme.RenderYellow))
+                }
+            }
+
+            // Refined macOS + Premiere frosted dark right-click / long-press context menu
+            val localT = (state.playheadSec - clip.startAt).coerceAtLeast(0.0)
+            val atKf = PremiereEditOps.nearestKeyframeIndex(clip.keyframes, localT) >= 0
+            val hasClipboardClip = state.clipboardClip != null
+            val hasCopiedAttrs = state.copiedAttributes != null
+            val isLocked = trackState.locked
+            val menuShape = RoundedCornerShape(PrTheme.RadiusMenu)
+
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                modifier = Modifier
+                    .width(236.dp)
+                    .clip(menuShape)
+                    .background(PrTheme.BgMenuFrosted)
+                    .border(PrTheme.Hairline, PrTheme.MenuBorder, menuShape)
+            ) {
+                // Essentials
+                PrContextMenuItem("Add Edit (Split)", "Ctrl+K", enabled = !isLocked) {
+                    menuOpen = false; vm.splitAtPlayhead()
+                }
+                PrContextMenuItem("Add Marker at Playhead", "M") {
+                    menuOpen = false; vm.addMarker()
+                }
+                PrContextMenuItem("Ripple Trim Head", "Q", enabled = !isLocked) {
+                    menuOpen = false; vm.trimHeadToPlayhead()
+                }
+                PrContextMenuItem("Ripple Trim Tail", "W", enabled = !isLocked) {
+                    menuOpen = false; vm.trimTailToPlayhead()
+                }
+                PrContextMenuDivider()
+                PrContextMenuItem("Duplicate", "Ctrl+D", enabled = !isLocked) {
+                    menuOpen = false; vm.duplicateSelected()
+                }
+                PrContextMenuItem("Copy", "Ctrl+C") {
+                    menuOpen = false; vm.copySelected()
+                }
+                PrContextMenuItem("Paste at Playhead", "Ctrl+V", enabled = hasClipboardClip && !isLocked) {
+                    menuOpen = false; vm.pasteAtPlayhead()
+                }
+                PrContextMenuDivider()
+
+                // Power features (non-single-key actions)
+                PrContextMenuItem(
+                    label = if (atKf) "Remove Keyframe at Playhead" else "Add Keyframe at Playhead",
+                    hint = "P",
+                    enabled = !isLocked
+                ) {
+                    menuOpen = false; vm.toggleKeyframeAtPlayhead()
+                }
+                PrContextMenuItem("Copy Attributes", "") {
+                    menuOpen = false; vm.copyAttributes()
+                }
+                PrContextMenuItem("Paste Attributes", "", enabled = hasCopiedAttrs && !isLocked) {
+                    menuOpen = false; vm.pasteAttributes()
+                }
+                if (clip.track.isVisual) {
+                    if (clip.track != TimelineTrack.VIDEO2) {
+                        PrContextMenuItem("Send to V2 Overlay", "", enabled = !isLocked && state.trackStates[TimelineTrack.VIDEO2]?.locked != true) {
+                            menuOpen = false; vm.sendSelectedToTrack(TimelineTrack.VIDEO2)
+                        }
+                    }
+                    if (clip.track != TimelineTrack.OVERLAY) {
+                        PrContextMenuItem("Send to V3 Overlay", "", enabled = !isLocked && state.trackStates[TimelineTrack.OVERLAY]?.locked != true) {
+                            menuOpen = false; vm.sendSelectedToTrack(TimelineTrack.OVERLAY)
+                        }
+                    }
+                    if (clip.track != TimelineTrack.VIDEO) {
+                        PrContextMenuItem("Move to V1", "", enabled = !isLocked && state.trackStates[TimelineTrack.VIDEO]?.locked != true) {
+                            menuOpen = false; vm.sendSelectedToTrack(TimelineTrack.VIDEO)
+                        }
+                    }
+                } else if (clip.track.isAudio) {
+                    val altAudio = if (clip.track == TimelineTrack.AUDIO) TimelineTrack.AUDIO2 else TimelineTrack.AUDIO
+                    PrContextMenuItem("Move to ${altAudio.shortCode()}", "", enabled = !isLocked && state.trackStates[altAudio]?.locked != true) {
+                        menuOpen = false; vm.sendSelectedToTrack(altAudio)
+                    }
+                }
+                if (throughEditPair != null) {
+                    PrContextMenuItem("Join Through Edit", "⋈", enabled = !isLocked) {
+                        menuOpen = false; vm.joinThroughEdit(throughEditPair.first.clip.id, throughEditPair.second.clip.id)
+                    }
+                }
+                PrContextMenuDivider()
+                PrContextMenuItem("Reset Motion", "", enabled = !isLocked) {
+                    menuOpen = false; vm.resetClipTransform()
+                }
+                PrContextMenuItem("Reset Color", "", enabled = !isLocked) {
+                    menuOpen = false; vm.resetClipColor()
+                }
+                PrContextMenuItem(if (isLocked) "Unlock Track (${clip.track.shortCode()})" else "Lock Track (${clip.track.shortCode()})", "") {
+                    menuOpen = false; vm.toggleTrackLock(clip.track)
+                }
+                PrContextMenuDivider()
+                PrContextMenuItem("Ripple Delete", "Shift+Del", tint = PrTheme.Warning, enabled = !isLocked) {
+                    menuOpen = false; vm.rippleDeleteSelected()
+                }
+                PrContextMenuItem("Delete", "Del", tint = PrTheme.Danger, enabled = !isLocked) {
+                    menuOpen = false; vm.deleteSelected()
+                }
+            }
+        }
+
+        // Live drag timecode delta pill above the clip/edge
+        dragDeltaLabel?.let { label ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = (-20).dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color(0xF0141416))
+                    .border(PrTheme.Hairline, PrTheme.BlueBright.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    label,
+                    color = Color.White,
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrContextMenuItem(
+    label: String,
+    hint: String,
+    tint: Color = PrTheme.TextPrimary,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    DropdownMenuItem(
+        enabled = enabled,
+        onClick = onClick,
+        text = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    label,
+                    color = if (enabled) tint else PrTheme.TextDim,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (hint.isNotEmpty()) {
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        formatShortcutHint(hint),
+                        color = if (enabled) PrTheme.TextMuted else PrTheme.TextDim,
+                        fontSize = 9.5.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun PrContextMenuDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+        thickness = PrTheme.Hairline,
+        color = PrTheme.MenuBorder.copy(alpha = 0.5f)
+    )
+}
+
+/**
+ * Right-side calibrated stereo dB Audio Meters strip matching Premiere's Timeline layout.
+ * Driven directly by real mixed stereo PCM peak levels published from [com.editpro.audio.LiveAudioEngine].
+ */
+@Composable
+private fun PrAudioMetersStrip(
+    levels: AudioMixMath.AudioMeterLevels,
+    modifier: Modifier = Modifier
+) {
+    val dbMarks = listOf("0", "-6", "-12", "-18", "-24", "-30", "-36", "-42", "-48", "-54")
+    val peakDb = maxOf(levels.leftDb, levels.rightDb)
+    val peakLabel = if (peakDb <= AudioMixMath.MIN_DB + 0.5f) "−∞" else "%.0f".format(peakDb)
+    val isLive = peakDb > AudioMixMath.MIN_DB + 0.5f
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .background(PrTheme.BgPanelDeep)
+            .padding(vertical = 6.dp, horizontal = 3.dp)
+    ) {
+        Text("dB", color = PrTheme.TextDim, fontSize = 8.sp)
+        Spacer(Modifier.height(3.dp))
+        // Clip LED indicators (red when either channel hits near 0 dBFS)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, bottom = 2.dp)
+        ) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(1.dp))
+                    .background(if (levels.leftClip) Color(0xFFFF3B30) else Color(0xFF281212))
+            )
+            Box(
+                Modifier
+                    .weight(1f)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(1.dp))
+                    .background(if (levels.rightClip) Color(0xFFFF3B30) else Color(0xFF281212))
+            )
+        }
+        Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(
+                verticalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxHeight()
+            ) {
+                dbMarks.forEach { m ->
+                    Text(m, color = PrTheme.TextDim, fontSize = 6.5.sp, fontFamily = FontFamily.Monospace)
+                }
+            }
+            // Left & Right live peak meter wells
+            Row(modifier = Modifier.weight(1f).fillMaxHeight(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                PrMeterChannelBar(fraction = levels.leftNorm, modifier = Modifier.weight(1f).fillMaxHeight())
+                PrMeterChannelBar(fraction = levels.rightNorm, modifier = Modifier.weight(1f).fillMaxHeight())
+            }
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(
+            peakLabel,
+            color = if (levels.leftClip || levels.rightClip) Color(0xFFFF453A) else if (isLive) PrTheme.TextPrimary else PrTheme.TextDim,
+            fontSize = 8.sp,
+            fontFamily = FontFamily.Monospace
+        )
+        Text(
+            if (isLive) "L / R" else "IDLE",
+            color = if (isLive) Color(0xFF3AC49F) else PrTheme.TextDim,
+            fontSize = 6.5.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+private fun PrMeterChannelBar(fraction: Float, modifier: Modifier = Modifier) {
+    Canvas(
+        modifier = modifier
+            .clip(RoundedCornerShape(1.dp))
+            .background(Color(0xFF0E0E0E))
+            .border(0.5.dp, PrTheme.BorderSubtle)
+    ) {
+        val clamped = fraction.coerceIn(0f, 1f)
+        if (clamped <= 0.005f) return@Canvas
+        val barH = size.height * clamped
+        val top = size.height - barH
+        val brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+            0f to Color(0xFFFF3B30),   // 0 dB red
+            0.16f to Color(0xFFFFCC00), // -10 dB yellow
+            0.35f to Color(0xFF30D158), // -20 dB bright green
+            1f to Color(0xFF1B8A5A),    // -60 dB deep green
+            startY = 0f,
+            endY = size.height
+        )
+        drawRect(
+            brush = brush,
+            topLeft = Offset(0f, top),
+            size = Size(size.width, barH)
+        )
+    }
+}

@@ -1,6 +1,8 @@
 package com.editpro.ui
 
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -16,15 +18,22 @@ import com.editpro.viewmodel.EditorViewModel
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableHighRefreshRate()
         setContent {
             val vm: EditorViewModel = viewModel()
             val state by vm.ui.collectAsState()
             var inEditor by remember { mutableStateOf(false) }
             var projectVersion by remember { mutableStateOf(0) }
+            var pendingImportBin by remember { mutableStateOf<String?>(null) }
 
             val picker = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenMultipleDocuments()
-            ) { uris -> if (uris.isNotEmpty()) vm.importMedia(uris) }
+            ) { uris ->
+                if (uris.isNotEmpty()) {
+                    vm.importMedia(uris, targetBin = pendingImportBin)
+                }
+                pendingImportBin = null
+            }
 
             if (inEditor) {
                 EditorScreen(
@@ -35,7 +44,19 @@ class MainActivity : ComponentActivity() {
                         inEditor = false
                         projectVersion++
                     },
-                    onImport = { picker.launch(arrayOf("video/*", "audio/*", "image/*")) }
+                    onImport = {
+                        pendingImportBin = null
+                        picker.launch(arrayOf("video/*", "audio/*", "image/*"))
+                    },
+                    onImportToBin = { bin ->
+                        pendingImportBin = bin
+                        val mime = if (bin == "Voiceovers" || bin == "SFX") {
+                            arrayOf("audio/*")
+                        } else {
+                            arrayOf("video/*", "audio/*", "image/*")
+                        }
+                        picker.launch(mime)
+                    }
                 )
             } else {
                 HomeScreen(
@@ -53,6 +74,28 @@ class MainActivity : ComponentActivity() {
                         projectVersion++
                     }
                 )
+            }
+        }
+    }
+
+    private fun enableHighRefreshRate() {
+        window.addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+            val current = activeDisplay.mode
+            val best = activeDisplay.supportedModes
+                .filter { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight }
+                .maxByOrNull { it.refreshRate }
+                ?: activeDisplay.supportedModes.maxByOrNull { it.refreshRate }
+            if (best != null && best.refreshRate > current.refreshRate) {
+                window.attributes = window.attributes.apply {
+                    preferredDisplayModeId = best.modeId
+                }
             }
         }
     }

@@ -1,0 +1,464 @@
+package com.editpro
+
+import com.editpro.gpu.GpuMath
+import com.editpro.model.AssetKind
+import com.editpro.model.ClipFilters
+import com.editpro.model.Keyframe
+import com.editpro.model.MediaAsset
+import com.editpro.model.ResolvedClip
+import com.editpro.model.TimelineClip
+import com.editpro.model.TimelineEngine
+import com.editpro.model.TimelineTrack
+import com.editpro.model.TrackState
+import com.editpro.ui.PremiereCommand
+import com.editpro.ui.PremiereTool
+import com.editpro.ui.PremiereWorkspace
+import com.editpro.ui.formatShortcutHint
+import com.editpro.ui.formatSmpte
+import com.editpro.ui.mapPremiereShortcut
+import com.editpro.viewmodel.PremiereEditOps
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PremiereEditingTest {
+
+    @Test
+    fun `maps core Premiere tool shortcuts`() {
+        assertEquals(PremiereCommand.SelectTool(PremiereTool.SELECTION), mapPremiereShortcut("v"))
+        assertEquals(PremiereCommand.SelectTool(PremiereTool.TRACK_SELECT), mapPremiereShortcut("a"))
+        assertEquals(PremiereCommand.SelectTool(PremiereTool.RIPPLE), mapPremiereShortcut("b"))
+        assertEquals(PremiereCommand.SelectTool(PremiereTool.ROLLING), mapPremiereShortcut("n"))
+        assertEquals(PremiereCommand.SelectTool(PremiereTool.RATE_STRETCH), mapPremiereShortcut("r"))
+        assertEquals(PremiereCommand.SelectTool(PremiereTool.RAZOR), mapPremiereShortcut("c"))
+        assertEquals(PremiereCommand.SelectTool(PremiereTool.SLIP), mapPremiereShortcut("y"))
+        assertEquals(PremiereCommand.SelectTool(PremiereTool.SLIDE), mapPremiereShortcut("u"))
+        assertEquals(PremiereCommand.SelectTool(PremiereTool.PEN), mapPremiereShortcut("p"))
+        assertEquals(PremiereCommand.SelectTool(PremiereTool.HAND), mapPremiereShortcut("h"))
+        assertEquals(PremiereCommand.SelectTool(PremiereTool.ZOOM), mapPremiereShortcut("z"))
+        assertEquals(PremiereCommand.SelectTool(PremiereTool.TYPE), mapPremiereShortcut("t"))
+    }
+
+    @Test
+    fun `maps playback shuttle trim marks and workspaces`() {
+        assertEquals(PremiereCommand.TogglePlay, mapPremiereShortcut("space"))
+        assertEquals(PremiereCommand.ShuttleReverse, mapPremiereShortcut("j"))
+        assertEquals(PremiereCommand.ShuttleStop, mapPremiereShortcut("k"))
+        assertEquals(PremiereCommand.ShuttleForward, mapPremiereShortcut("l"))
+        assertEquals(PremiereCommand.StepFrames(-5), mapPremiereShortcut("left", shift = true))
+        assertEquals(PremiereCommand.StepFrames(5), mapPremiereShortcut("right", shift = true))
+        assertEquals(PremiereCommand.AddEdit, mapPremiereShortcut("k", ctrl = true))
+        assertEquals(PremiereCommand.AddEditAllTracks, mapPremiereShortcut("k", ctrl = true, shift = true))
+        assertEquals(PremiereCommand.TrimHeadToPlayhead, mapPremiereShortcut("q"))
+        assertEquals(PremiereCommand.TrimTailToPlayhead, mapPremiereShortcut("w"))
+        assertEquals(PremiereCommand.RippleDelete, mapPremiereShortcut("delete", shift = true))
+        assertEquals(PremiereCommand.DeleteSelected, mapPremiereShortcut("delete"))
+        assertEquals(PremiereCommand.ClearInOut, mapPremiereShortcut("x", ctrl = true, shift = true))
+        assertEquals(PremiereCommand.SelectWorkspace(PremiereWorkspace.COLOR), mapPremiereShortcut("2", alt = true))
+        assertEquals(PremiereCommand.SelectWorkspace(PremiereWorkspace.EXPORT), mapPremiereShortcut("m", ctrl = true))
+        assertEquals(PremiereCommand.ZoomFit, mapPremiereShortcut("\\"))
+    }
+
+    @Test
+    fun `maps all timeline zoom in out and fit shortcuts`() {
+        // Zoom Out
+        assertEquals(PremiereCommand.ZoomOut, mapPremiereShortcut("-"))
+        assertEquals(PremiereCommand.ZoomOut, mapPremiereShortcut("_"))
+        assertEquals(PremiereCommand.ZoomOut, mapPremiereShortcut("-", shift = true))
+        assertEquals(PremiereCommand.ZoomOut, mapPremiereShortcut("NumPadSubtract"))
+        assertEquals(PremiereCommand.ZoomOut, mapPremiereShortcut("numpad subtract"))
+        assertEquals(PremiereCommand.ZoomOut, mapPremiereShortcut("minus"))
+        assertEquals(PremiereCommand.ZoomOut, mapPremiereShortcut("-", ctrl = true))
+        assertEquals(PremiereCommand.ZoomOut, mapPremiereShortcut("_", ctrl = true))
+        assertEquals(PremiereCommand.ZoomOut, mapPremiereShortcut("NumPadSubtract", ctrl = true))
+
+        // Zoom In
+        assertEquals(PremiereCommand.ZoomIn, mapPremiereShortcut("="))
+        assertEquals(PremiereCommand.ZoomIn, mapPremiereShortcut("+"))
+        assertEquals(PremiereCommand.ZoomIn, mapPremiereShortcut("=", shift = true))
+        assertEquals(PremiereCommand.ZoomIn, mapPremiereShortcut("NumPadAdd"))
+        assertEquals(PremiereCommand.ZoomIn, mapPremiereShortcut("numpad add"))
+        assertEquals(PremiereCommand.ZoomIn, mapPremiereShortcut("NumPadEquals"))
+        assertEquals(PremiereCommand.ZoomIn, mapPremiereShortcut("numpad equals"))
+        assertEquals(PremiereCommand.ZoomIn, mapPremiereShortcut("equals"))
+        assertEquals(PremiereCommand.ZoomIn, mapPremiereShortcut("plus"))
+        assertEquals(PremiereCommand.ZoomIn, mapPremiereShortcut("=", ctrl = true))
+        assertEquals(PremiereCommand.ZoomIn, mapPremiereShortcut("+", ctrl = true))
+        assertEquals(PremiereCommand.ZoomIn, mapPremiereShortcut("NumPadAdd", ctrl = true))
+
+        // Zoom Fit
+        assertEquals(PremiereCommand.ZoomFit, mapPremiereShortcut("\\"))
+        assertEquals(PremiereCommand.ZoomFit, mapPremiereShortcut("backslash"))
+        assertEquals(PremiereCommand.ZoomFit, mapPremiereShortcut("\\", ctrl = true))
+        assertEquals(PremiereCommand.ZoomFit, mapPremiereShortcut("z", shift = true))
+    }
+
+    @Test
+    fun `preserves Redo and ZOOM tool precedence over ZoomFit and blocks zoom while typing`() {
+        assertEquals(PremiereCommand.Redo, mapPremiereShortcut("z", ctrl = true, shift = true))
+        assertEquals(PremiereCommand.Undo, mapPremiereShortcut("z", ctrl = true))
+        assertEquals(PremiereCommand.SelectTool(PremiereTool.ZOOM), mapPremiereShortcut("z"))
+        assertNull(mapPremiereShortcut("-", textFieldFocused = true))
+        assertNull(mapPremiereShortcut("-", ctrl = true, textFieldFocused = true))
+        assertNull(mapPremiereShortcut("=", ctrl = true, textFieldFocused = true))
+        assertNull(mapPremiereShortcut("z", shift = true, textFieldFocused = true))
+    }
+
+    @Test
+    fun `blocks single key shortcuts when text field is focused`() {
+        assertNull(mapPremiereShortcut("c", textFieldFocused = true))
+        assertNull(mapPremiereShortcut("space", textFieldFocused = true))
+        assertNull(mapPremiereShortcut("delete", textFieldFocused = true))
+        assertEquals(PremiereCommand.SaveProject, mapPremiereShortcut("s", ctrl = true, textFieldFocused = true))
+    }
+
+    @Test
+    fun `formatShortcutHint converts modifiers to macOS symbols`() {
+        assertEquals("⌘K", formatShortcutHint("Ctrl+K"))
+        assertEquals("⌘⇧Z", formatShortcutHint("Ctrl + Shift + Z"))
+        assertEquals("⌥1..4", formatShortcutHint("Alt+1..4"))
+        assertEquals("⇧⌫", formatShortcutHint("Shift+Delete"))
+        assertEquals("⌫", formatShortcutHint("Del"))
+        assertEquals("Ctrl+K", formatShortcutHint("Ctrl+K", macStyle = false))
+    }
+
+    @Test
+    fun `formats SMPTE timecode accurately`() {
+        assertEquals("00:00:00:00", formatSmpte(0.0, 30))
+        assertEquals("00:00:01:15", formatSmpte(1.5, 30))
+        assertEquals("00:01:02:12", formatSmpte(62.5, 24))
+    }
+
+    @Test
+    fun `slip keeps clip duration fixed and clamps to asset bounds`() {
+        val asset = MediaAsset(id = "a1", name = "clip.mp4", kind = AssetKind.VIDEO, durationSec = 20.0)
+        val clip = TimelineClip(id = "c1", assetId = "a1", track = TimelineTrack.VIDEO, startAt = 2.0, trimIn = 5.0, trimOut = 10.0)
+        val slipped = PremiereEditOps.slipClip(clip, 3.0, mapOf("a1" to asset))
+        assertEquals(2.0, slipped.startAt, 1e-6)
+        assertEquals(8.0, slipped.trimIn, 1e-6)
+        assertEquals(13.0, slipped.trimOut, 1e-6)
+
+        val clamped = PremiereEditOps.slipClip(clip, 99.0, mapOf("a1" to asset))
+        assertEquals(15.0, clamped.trimIn, 1e-6)
+        assertEquals(20.0, clamped.trimOut, 1e-6)
+    }
+
+    @Test
+    fun `rate stretch adjusts speed to hit target end`() {
+        val clip = TimelineClip(id = "c1", track = TimelineTrack.VIDEO, startAt = 0.0, trimIn = 0.0, trimOut = 6.0, speed = 1.0)
+        val stretched = PremiereEditOps.rateStretch(clip, 3.0, emptyMap())
+        assertEquals(2.0, stretched.speed, 1e-6)
+        val slowed = PremiereEditOps.rateStretch(clip, 12.0, emptyMap())
+        assertEquals(0.5, slowed.speed, 1e-6)
+    }
+
+    @Test
+    fun `ripple trim tail shifts downstream clips cleanly`() {
+        val c1 = TimelineClip(id = "c1", track = TimelineTrack.VIDEO, startAt = 0.0, trimIn = 0.0, trimOut = 5.0)
+        val c2 = TimelineClip(id = "c2", track = TimelineTrack.VIDEO, startAt = 5.0, trimIn = 0.0, trimOut = 4.0)
+        val updated = PremiereEditOps.rippleTrimTail(listOf(c1, c2), "c1", 3.0, emptyMap())
+        assertEquals(3.0, updated[0].trimOut, 1e-6)
+        assertEquals(3.0, updated[1].startAt, 1e-6)
+    }
+
+    @Test
+    fun `rolling edit moves shared cut between adjacent clips`() {
+        val left = TimelineClip(id = "l", track = TimelineTrack.VIDEO, startAt = 0.0, trimIn = 0.0, trimOut = 5.0)
+        val right = TimelineClip(id = "r", track = TimelineTrack.VIDEO, startAt = 5.0, trimIn = 0.0, trimOut = 5.0)
+        val rolled = PremiereEditOps.rollingEdit(listOf(left, right), "l", "r", 7.0, emptyMap())
+        assertEquals(7.0, rolled[0].trimOut, 1e-6)
+        assertEquals(7.0, rolled[1].startAt, 1e-6)
+        assertEquals(2.0, rolled[1].trimIn, 1e-6)
+    }
+
+    @Test
+    fun `razor split divides clip cleanly`() {
+        val clip = TimelineClip(id = "c1", track = TimelineTrack.VIDEO, startAt = 2.0, trimIn = 1.0, trimOut = 7.0, speed = 1.0)
+        val pair = PremiereEditOps.splitClip(clip, 4.0, emptyMap())
+        assertNotNull(pair)
+        assertEquals(3.0, pair!!.first.trimOut, 1e-6)
+        assertEquals(4.0, pair.second.startAt, 1e-6)
+        assertEquals(3.0, pair.second.trimIn, 1e-6)
+        assertNull(PremiereEditOps.splitClip(clip, 0.5, emptyMap()))
+    }
+
+    @Test
+    fun `applyAutoKeyframe updates base when empty inserts interpolated and updates within tolerance`() {
+        val base = TimelineClip(id = "c1", startAt = 2.0, trimIn = 0.0, trimOut = 6.0, scale = 100.0)
+        // 1. Empty keyframes -> mutates base clip directly
+        val baseUpdated = PremiereEditOps.applyAutoKeyframe(
+            clip = base,
+            playheadSec = 4.0,
+            assetsById = emptyMap(),
+            mutateClip = { it.copy(scale = 140.0) },
+            mutateKeyframe = { it.copy(scale = 140.0) }
+        )
+        assertTrue(baseUpdated.keyframes.isEmpty())
+        assertEquals(140.0, baseUpdated.scale, 1e-6)
+
+        // 2. Active keyframes -> inserts interpolated keyframe at playhead (localT = 2.0)
+        val animated = base.copy(
+            ease = "linear",
+            keyframes = listOf(
+                Keyframe(time = 0.0, scale = 100.0, opacity = 100.0),
+                Keyframe(time = 4.0, scale = 200.0, opacity = 20.0)
+            )
+        )
+        val inserted = PremiereEditOps.applyAutoKeyframe(
+            clip = animated,
+            playheadSec = 4.0, // localT = 2.0 (midpoint -> interpolated opacity = 60.0)
+            assetsById = emptyMap(),
+            mutateClip = { it.copy(scale = 175.0) },
+            mutateKeyframe = { it.copy(scale = 175.0) }
+        )
+        assertEquals(3, inserted.keyframes.size)
+        assertEquals(2.0, inserted.keyframes[1].time, 1e-6)
+        assertEquals(175.0, inserted.keyframes[1].scale, 1e-6)
+        assertEquals(60.0, inserted.keyframes[1].opacity, 1e-3)
+
+        // 3. Within 0.08s tolerance -> updates existing keyframe in place
+        val updatedInPlace = PremiereEditOps.applyAutoKeyframe(
+            clip = inserted,
+            playheadSec = 4.05, // localT = 2.05 (within 0.08s of 2.0)
+            assetsById = emptyMap(),
+            mutateClip = { it.copy(scale = 190.0) },
+            mutateKeyframe = { it.copy(scale = 190.0) }
+        )
+        assertEquals(3, updatedInPlace.keyframes.size)
+        assertEquals(190.0, updatedInPlace.keyframes[1].scale, 1e-6)
+    }
+
+    @Test
+    fun `retimeKeyframe clamps sorts and tracks new post-sort index across neighbor swap`() {
+        val clip = TimelineClip(
+            id = "c1",
+            startAt = 0.0,
+            trimIn = 0.0,
+            trimOut = 5.0,
+            keyframes = listOf(
+                Keyframe(time = 1.0, scale = 110.0),
+                Keyframe(time = 3.0, scale = 180.0)
+            )
+        )
+        // Drag index 0 (110%) past index 1 (3.0s) to 4.5s
+        val (swapped, newIdx) = PremiereEditOps.retimeKeyframe(clip, 0, 4.5, emptyMap())
+        assertEquals(1, newIdx)
+        assertEquals(3.0, swapped.keyframes[0].time, 1e-6)
+        assertEquals(180.0, swapped.keyframes[0].scale, 1e-6)
+        assertEquals(4.5, swapped.keyframes[1].time, 1e-6)
+        assertEquals(110.0, swapped.keyframes[1].scale, 1e-6)
+
+        // Clamp above duration and below zero
+        val (clampedHigh, highIdx) = PremiereEditOps.retimeKeyframe(swapped, newIdx, 99.0, emptyMap())
+        assertEquals(1, highIdx)
+        assertEquals(5.0, clampedHigh.keyframes[highIdx].time, 1e-6)
+        val (clampedLow, lowIdx) = PremiereEditOps.retimeKeyframe(clampedHigh, highIdx, -4.0, emptyMap())
+        assertEquals(0, lowIdx)
+        assertEquals(0.0, clampedLow.keyframes[lowIdx].time, 1e-6)
+    }
+
+    @Test
+    fun `activeVisualLayers orders V1 to V2 to OVERLAY and excludes hidden tracks`() {
+        val v1 = TimelineClip(id = "v1", track = TimelineTrack.VIDEO, startAt = 0.0, trimIn = 0.0, trimOut = 5.0)
+        val v2 = TimelineClip(id = "v2", track = TimelineTrack.VIDEO2, startAt = 1.0, trimIn = 0.0, trimOut = 4.0)
+        val v3 = TimelineClip(id = "v3", track = TimelineTrack.OVERLAY, startAt = 2.0, trimIn = 0.0, trimOut = 3.0)
+        val txt = TimelineClip(id = "t1", track = TimelineTrack.TEXT, startAt = 0.0, trimIn = 0.0, trimOut = 5.0)
+        val aud = TimelineClip(id = "a1", track = TimelineTrack.AUDIO, startAt = 0.0, trimIn = 0.0, trimOut = 5.0)
+        val resolved = TimelineEngine.starts(listOf(v3, v1, aud, v2, txt), emptyMap())
+
+        val allVisible = TimelineEngine.activeVisualLayers(resolved, 2.5, emptyMap())
+        assertEquals(listOf("v1", "v2", "v3"), allVisible.map { it.clip.id })
+
+        val hiddenV2 = mapOf(TimelineTrack.VIDEO2 to TrackState(hidden = true))
+        val filtered = TimelineEngine.activeVisualLayers(resolved, 2.5, hiddenV2)
+        assertEquals(listOf("v1", "v3"), filtered.map { it.clip.id })
+    }
+
+    @Test
+    fun `bin category filtering counts and drop routing work accurately`() {
+        val v = MediaAsset(id = "v1", name = "Sunset.mp4", kind = AssetKind.VIDEO)
+        val i = MediaAsset(id = "i1", name = "Logo.png", kind = AssetKind.IMAGE)
+        val a = MediaAsset(id = "a1", name = "Beat.wav", kind = AssetKind.AUDIO)
+        val m = MediaAsset(id = "m1", name = "Slate Matte", kind = AssetKind.COLOR)
+        val assets = listOf(v, i, a, m)
+
+        val counts = PremiereEditOps.binCategoryCounts(assets)
+        assertEquals(4, counts[PremiereEditOps.BinCategory.ALL])
+        assertEquals(1, counts[PremiereEditOps.BinCategory.VIDEO])
+        assertEquals(1, counts[PremiereEditOps.BinCategory.IMAGES])
+        assertEquals(1, counts[PremiereEditOps.BinCategory.AUDIO])
+        assertEquals(1, counts[PremiereEditOps.BinCategory.MATTES])
+
+        assertEquals(listOf(i), PremiereEditOps.filterBinAssets(assets, PremiereEditOps.BinCategory.IMAGES, ""))
+        assertEquals(listOf(a), PremiereEditOps.filterBinAssets(assets, PremiereEditOps.BinCategory.ALL, "beat"))
+        assertTrue(PremiereEditOps.filterBinAssets(assets, PremiereEditOps.BinCategory.VIDEO, "logo").isEmpty())
+
+        // Drop routing
+        assertEquals(
+            TimelineTrack.AUDIO2,
+            PremiereEditOps.resolveDropTrack(a, TimelineTrack.VIDEO, TimelineTrack.VIDEO2, TimelineTrack.AUDIO2)
+        )
+        assertEquals(
+            TimelineTrack.VIDEO2,
+            PremiereEditOps.resolveDropTrack(v, TimelineTrack.AUDIO, TimelineTrack.VIDEO2, TimelineTrack.AUDIO)
+        )
+        assertEquals(
+            TimelineTrack.VIDEO2,
+            PremiereEditOps.resolveDropTrack(v, TimelineTrack.TEXT, TimelineTrack.VIDEO2, TimelineTrack.AUDIO)
+        )
+        assertEquals(
+            TimelineTrack.OVERLAY,
+            PremiereEditOps.resolveDropTrack(i, TimelineTrack.OVERLAY, TimelineTrack.VIDEO, TimelineTrack.AUDIO)
+        )
+    }
+
+    @Test
+    fun `findThroughEditPairs validates adjacency continuity assetId and speed`() {
+        val left = ResolvedClip(
+            TimelineClip(id = "l", assetId = "a1", track = TimelineTrack.VIDEO, startAt = 0.0, trimIn = 0.0, trimOut = 3.0, speed = 1.0),
+            start = 0.0,
+            duration = 3.0
+        )
+        val validRight = ResolvedClip(
+            TimelineClip(id = "r", assetId = "a1", track = TimelineTrack.VIDEO, startAt = 3.0, trimIn = 3.0, trimOut = 6.0, speed = 1.0),
+            start = 3.0,
+            duration = 3.0
+        )
+        assertEquals(1, PremiereEditOps.findThroughEditPairs(listOf(left, validRight)).size)
+
+        // Gap rejected
+        val gapped = validRight.copy(start = 3.5)
+        assertTrue(PremiereEditOps.findThroughEditPairs(listOf(left, gapped)).isEmpty())
+
+        // Asset mismatch rejected
+        val otherAsset = validRight.copy(clip = validRight.clip.copy(assetId = "a2"))
+        assertTrue(PremiereEditOps.findThroughEditPairs(listOf(left, otherAsset)).isEmpty())
+
+        // Trim discontinuity rejected
+        val jumpedTrim = validRight.copy(clip = validRight.clip.copy(trimIn = 4.0))
+        assertTrue(PremiereEditOps.findThroughEditPairs(listOf(left, jumpedTrim)).isEmpty())
+
+        // Speed mismatch rejected
+        val diffSpeed = validRight.copy(clip = validRight.clip.copy(speed = 1.5))
+        assertTrue(PremiereEditOps.findThroughEditPairs(listOf(left, diffSpeed)).isEmpty())
+    }
+
+    @Test
+    fun `fxBadgeState classifies untouched motion-only and all color FX channels`() {
+        val untouched = TimelineClip(id = "c0")
+        assertEquals(PremiereEditOps.FxBadgeState.NONE, PremiereEditOps.fxBadgeState(untouched))
+        assertFalse(PremiereEditOps.hasFxApplied(untouched))
+
+        val motionOnly = TimelineClip(id = "c1", scale = 125.0)
+        assertEquals(PremiereEditOps.FxBadgeState.MOTION_ONLY, PremiereEditOps.fxBadgeState(motionOnly))
+        assertTrue(PremiereEditOps.hasFxApplied(motionOnly))
+
+        val speedOnly = TimelineClip(id = "c2", speed = 2.0)
+        assertEquals(PremiereEditOps.FxBadgeState.MOTION_ONLY, PremiereEditOps.fxBadgeState(speedOnly))
+
+        assertEquals(PremiereEditOps.FxBadgeState.COLOR_OR_FX, PremiereEditOps.fxBadgeState(TimelineClip(filters = ClipFilters(liftG = 5.0))))
+        assertEquals(PremiereEditOps.FxBadgeState.COLOR_OR_FX, PremiereEditOps.fxBadgeState(TimelineClip(filters = ClipFilters(gainB = -8.0))))
+        assertEquals(PremiereEditOps.FxBadgeState.COLOR_OR_FX, PremiereEditOps.fxBadgeState(TimelineClip(filters = ClipFilters(blur = 10.0))))
+        assertEquals(PremiereEditOps.FxBadgeState.COLOR_OR_FX, PremiereEditOps.fxBadgeState(TimelineClip(filters = ClipFilters(sharpen = 12.0))))
+        assertEquals(PremiereEditOps.FxBadgeState.COLOR_OR_FX, PremiereEditOps.fxBadgeState(TimelineClip(filters = ClipFilters(hue = 15.0))))
+        assertEquals(PremiereEditOps.FxBadgeState.COLOR_OR_FX, PremiereEditOps.fxBadgeState(TimelineClip(filters = ClipFilters(grain = 20.0))))
+        assertEquals(PremiereEditOps.FxBadgeState.COLOR_OR_FX, PremiereEditOps.fxBadgeState(TimelineClip(keyframes = listOf(Keyframe(time = 0.0)))))
+    }
+
+    @Test
+    fun `resolveGrade includes clamped Lift Gamma Gain wheel uniforms`() {
+        val filters = ClipFilters(liftR = 25.0, gammaG = -20.0, gainB = 120.0)
+        val u = GpuMath.resolveGrade(filters)
+        assertEquals(0.25f, u.liftR, 1e-4f)
+        assertEquals(-0.20f, u.gammaG, 1e-4f)
+        assertEquals(0.60f, u.gainB, 1e-4f)
+        assertTrue(u.gainB <= 0.6f)
+    }
+
+    @Test
+    fun `shift question mark opens shortcuts dialog`() {
+        assertEquals(PremiereCommand.ToggleShortcutsOverlay, mapPremiereShortcut("?", shift = true))
+        assertEquals(PremiereCommand.ToggleShortcutsOverlay, mapPremiereShortcut("/", shift = true))
+    }
+
+    @Test
+    fun `retimeKeyframe ignores NaN and infinity safely`() {
+        val clip = TimelineClip(
+            id = "c1",
+            startAt = 0.0,
+            trimIn = 0.0,
+            trimOut = 5.0,
+            keyframes = listOf(Keyframe(time = 1.0, scale = 120.0), Keyframe(time = 3.0, scale = 180.0))
+        )
+        val (nanClip, nanIdx) = PremiereEditOps.retimeKeyframe(clip, 0, Double.NaN, emptyMap())
+        assertEquals(0, nanIdx)
+        assertEquals(1.0, nanClip.keyframes[0].time, 1e-6)
+        val (infClip, infIdx) = PremiereEditOps.retimeKeyframe(clip, 0, Double.POSITIVE_INFINITY, emptyMap())
+        assertEquals(0, infIdx)
+        assertEquals(1.0, infClip.keyframes[0].time, 1e-6)
+    }
+
+    @Test
+    fun `nearestKeyframeIndex picks closest keyframe and handles float boundary`() {
+        val kfs = listOf(Keyframe(time = 1.00, scale = 100.0), Keyframe(time = 1.06, scale = 150.0))
+        // At 1.05s, index 1 (1.06s, dist 0.01) is closer than index 0 (1.00s, dist 0.05)
+        assertEquals(1, PremiereEditOps.nearestKeyframeIndex(kfs, 1.05))
+        // At 1.08s, 1.08 - 1.00 = 0.08000000000000007 in IEEE-754 still matches within epsilon
+        assertEquals(0, PremiereEditOps.nearestKeyframeIndex(listOf(Keyframe(time = 1.0)), 1.08))
+    }
+
+    @Test
+    fun `filterBinAssets trims surrounding whitespace from query`() {
+        val assets = listOf(
+            MediaAsset(id = "v1", name = "intro_logo.mp4", kind = AssetKind.VIDEO, durationSec = 4.0),
+            MediaAsset(id = "i1", name = "sunset.png", kind = AssetKind.IMAGE, durationSec = 5.0)
+        )
+        val matches = PremiereEditOps.filterBinAssets(assets, PremiereEditOps.BinCategory.ALL, "  logo  ")
+        assertEquals(1, matches.size)
+        assertEquals("v1", matches[0].id)
+    }
+
+    @Test
+    fun `SimpleTransition fromId resolves all presets and returns null for unknown ids`() {
+        com.editpro.gpu.SimpleTransition.entries.forEach { preset ->
+            assertEquals(preset, com.editpro.gpu.SimpleTransition.fromId(preset.id))
+        }
+        assertNull(com.editpro.gpu.SimpleTransition.fromId(null))
+        assertNull(com.editpro.gpu.SimpleTransition.fromId("unknown_preset"))
+    }
+
+    @Test
+    fun `Voiceovers and SFX bins stay strictly separated from general Audio bin`() {
+        val music = MediaAsset(id = "a1", name = "score.wav", kind = AssetKind.AUDIO, bin = "Root")
+        val vo = MediaAsset(id = "vo1", name = "narration.m4a", kind = AssetKind.AUDIO, bin = "Voiceovers")
+        val sfx = MediaAsset(id = "sfx1", name = "whoosh.wav", kind = AssetKind.AUDIO, bin = "SFX")
+        val vid = MediaAsset(id = "v1", name = "shot.mp4", kind = AssetKind.VIDEO, bin = "Root")
+        val assets = listOf(music, vo, sfx, vid)
+
+        val counts = PremiereEditOps.binCategoryCounts(assets)
+        assertEquals(4, counts[PremiereEditOps.BinCategory.ALL])
+        assertEquals(1, counts[PremiereEditOps.BinCategory.AUDIO])
+        assertEquals(1, counts[PremiereEditOps.BinCategory.VOICEOVERS])
+        assertEquals(1, counts[PremiereEditOps.BinCategory.SFX])
+        assertEquals(1, counts[PremiereEditOps.BinCategory.VIDEO])
+
+        assertEquals(listOf(music), PremiereEditOps.filterBinAssets(assets, PremiereEditOps.BinCategory.AUDIO, ""))
+        assertEquals(listOf(vo), PremiereEditOps.filterBinAssets(assets, PremiereEditOps.BinCategory.VOICEOVERS, ""))
+        assertEquals(listOf(sfx), PremiereEditOps.filterBinAssets(assets, PremiereEditOps.BinCategory.SFX, ""))
+    }
+
+    @Test
+    fun `maps dedicated keyframe add remove and navigation shortcuts`() {
+        assertEquals(PremiereCommand.ToggleKeyframe, mapPremiereShortcut("k", alt = true))
+        assertEquals(PremiereCommand.ToggleKeyframe, mapPremiereShortcut("k", shift = true))
+        assertEquals(PremiereCommand.ToggleKeyframe, mapPremiereShortcut("f9"))
+        assertEquals(PremiereCommand.PrevKeyframe, mapPremiereShortcut("["))
+        assertEquals(PremiereCommand.NextKeyframe, mapPremiereShortcut("]"))
+        assertNull(mapPremiereShortcut("[", textFieldFocused = true))
+        assertNull(mapPremiereShortcut("]", textFieldFocused = true))
+        assertNull(mapPremiereShortcut("f9", textFieldFocused = true))
+    }
+}

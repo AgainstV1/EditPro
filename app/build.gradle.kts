@@ -23,6 +23,14 @@ android {
         }
     }
 
+    applicationVariants.all {
+        val variantName = name
+        outputs.all {
+            val out = this as? com.android.build.gradle.internal.api.BaseVariantOutputImpl
+            out?.outputFileName = if (variantName == "debug") "EditPro.apk" else "EditPro-$variantName.apk"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
