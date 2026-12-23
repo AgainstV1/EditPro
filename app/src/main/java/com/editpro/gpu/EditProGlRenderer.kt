@@ -31,9 +31,11 @@ class EditProGlRenderer {
 
     fun init() {
         program2d = ShaderProgram(externalOes = false)
-        programOes = ShaderProgram(externalOes = true)
+        // Optional so hardware encoder EGL contexts without OES external support still export cleanly.
+        programOes = runCatching { ShaderProgram(externalOes = true) }.getOrNull()
         texPrimary = ShaderProgram.createTexture2D()
         texSecondary = ShaderProgram.createTexture2D()
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
         GLES20.glEnable(GLES20.GL_DEPTH_TEST)
@@ -41,7 +43,7 @@ class EditProGlRenderer {
 
     fun clear(viewportW: Int, viewportH: Int) {
         GLES20.glViewport(0, 0, max(1, viewportW), max(1, viewportH))
-        GLES20.glClearColor(0.03f, 0.035f, 0.045f, 1f)
+        GLES20.glClearColor(0.0f, 0.0f, 0.0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
     }
 
@@ -61,6 +63,11 @@ class EditProGlRenderer {
         animation: EffectDefinition? = null,
         animProgress: Float = 0f
     ) {
+        // Never draw an uninitialized black texture when frame decode returned null.
+        if (flatColorRgba == null && externalTextureId == 0 && (bitmap == null || bitmap.isRecycled)) {
+            return
+        }
+
         val aspect = viewportW.toFloat() / max(1, viewportH).toFloat()
         val useOes = externalTextureId != 0 && bitmap == null && flatColorRgba == null
         val program = (if (useOes) programOes else program2d) ?: return
@@ -117,7 +124,7 @@ class EditProGlRenderer {
             if (useOes) {
                 GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, externalTextureId)
             } else {
-                if (bitmap != null) ShaderProgram.uploadBitmap(texPrimary, bitmap)
+                ShaderProgram.uploadBitmap(texPrimary, bitmap!!)
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texPrimary)
             }
             GLES20.glUniform1i(program.uTexture, 0)
@@ -125,6 +132,59 @@ class EditProGlRenderer {
 
         for (face in faces) {
             drawMesh(program, face.vertices, face.vertexCount)
+        }
+    }
+
+    /** Renders a GPU-accelerated [SimpleTransition] between [outgoing] and [incoming] at `[0, 1]`. */
+    fun drawSimpleTransition(
+        viewportW: Int,
+        viewportH: Int,
+        transition: SimpleTransition,
+        rawProgress: Float,
+        outgoing: Bitmap?,
+        incoming: Bitmap?,
+        grade: GpuMath.GradeUniforms = GpuMath.GradeUniforms()
+    ) {
+        val p = GpuMath.ease(rawProgress.toDouble(), "easeInOut").coerceIn(0f, 1f)
+        when (transition) {
+            SimpleTransition.CROSS_DISSOLVE, SimpleTransition.WIPE_FADE -> {
+                drawClip(viewportW, viewportH, outgoing, grade = grade.copy(opacity = 1f))
+                drawClip(viewportW, viewportH, incoming, grade = grade.copy(opacity = p))
+            }
+            SimpleTransition.DIP_TO_BLACK -> {
+                if (p < 0.5f) {
+                    val alpha = 1f - p * 2f
+                    drawClip(viewportW, viewportH, outgoing, grade = grade.copy(opacity = alpha))
+                } else {
+                    val alpha = (p - 0.5f) * 2f
+                    drawClip(viewportW, viewportH, incoming, grade = grade.copy(opacity = alpha))
+                }
+            }
+            SimpleTransition.DIP_TO_WHITE -> {
+                if (p < 0.5f) {
+                    drawClip(viewportW, viewportH, outgoing, grade = grade.copy(opacity = 1f))
+                    drawClip(viewportW, viewportH, null, flatColorRgba = floatArrayOf(1f, 1f, 1f, p * 2f))
+                } else {
+                    drawClip(viewportW, viewportH, incoming, grade = grade.copy(opacity = 1f))
+                    drawClip(viewportW, viewportH, null, flatColorRgba = floatArrayOf(1f, 1f, 1f, (1f - p) * 2f))
+                }
+            }
+            SimpleTransition.SLIDE_LEFT -> {
+                drawClip(viewportW, viewportH, outgoing, tx = -p, grade = grade)
+                drawClip(viewportW, viewportH, incoming, tx = 1f - p, grade = grade)
+            }
+            SimpleTransition.SLIDE_RIGHT -> {
+                drawClip(viewportW, viewportH, outgoing, tx = p, grade = grade)
+                drawClip(viewportW, viewportH, incoming, tx = -1f + p, grade = grade)
+            }
+            SimpleTransition.PUSH_UP -> {
+                drawClip(viewportW, viewportH, outgoing, ty = -p, grade = grade)
+                drawClip(viewportW, viewportH, incoming, ty = 1f - p, grade = grade)
+            }
+            SimpleTransition.ZOOM_IN -> {
+                drawClip(viewportW, viewportH, outgoing, scaleX = 1f + p * 0.45f, scaleY = 1f + p * 0.45f, grade = grade.copy(opacity = 1f - p))
+                drawClip(viewportW, viewportH, incoming, scaleX = 0.72f + p * 0.28f, scaleY = 0.72f + p * 0.28f, grade = grade.copy(opacity = p))
+            }
         }
     }
 

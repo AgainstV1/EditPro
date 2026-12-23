@@ -192,6 +192,8 @@ object PremiereEditOps {
         VIDEO("Video"),
         IMAGES("Images"),
         AUDIO("Audio"),
+        VOICEOVERS("Voiceovers"),
+        SFX("SFX"),
         MATTES("Mattes")
     }
 
@@ -199,7 +201,11 @@ object PremiereEditOps {
         BinCategory.ALL -> true
         BinCategory.VIDEO -> asset.kind == AssetKind.VIDEO
         BinCategory.IMAGES -> asset.kind == AssetKind.IMAGE
-        BinCategory.AUDIO -> asset.kind == AssetKind.AUDIO
+        BinCategory.AUDIO -> asset.kind == AssetKind.AUDIO &&
+            !asset.bin.equals("Voiceovers", ignoreCase = true) &&
+            !asset.bin.equals("SFX", ignoreCase = true)
+        BinCategory.VOICEOVERS -> asset.bin.equals("Voiceovers", ignoreCase = true)
+        BinCategory.SFX -> asset.bin.equals("SFX", ignoreCase = true)
         BinCategory.MATTES -> asset.kind == AssetKind.COLOR
     }
 

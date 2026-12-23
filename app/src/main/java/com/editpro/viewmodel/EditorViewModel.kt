@@ -59,6 +59,8 @@ data class EditorUiState(
     val effectErrors: List<String> = emptyList(),
     val activeLookId: String? = null,
     val activeTransitionId: String? = null,
+    val activeSimpleTransitionId: String? = null,
+    val textLaneByClipId: Map<String, Int> = emptyMap(),
     val useGpuExport: Boolean = true,
     // EditPro / Premiere Pro workflow state
     val snapEnabled: Boolean = true,
@@ -85,6 +87,8 @@ data class EditorUiState(
         get() = effects.firstOrNull { it.id == activeLookId && it.kind == EffectKind.LOOK }
     val activeTransition: EffectDefinition?
         get() = effects.firstOrNull { it.id == activeTransitionId && it.kind == EffectKind.TRANSITION }
+    val activeSimpleTransition: com.editpro.gpu.SimpleTransition?
+        get() = com.editpro.gpu.SimpleTransition.fromId(activeSimpleTransitionId)
 }
 
 class EditorViewModel(application: Application) : AndroidViewModel(application) {
@@ -136,7 +140,22 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setTransition(id: String?) {
-        _ui.value = _ui.value.copy(activeTransitionId = id)
+        _ui.value = _ui.value.copy(
+            activeTransitionId = id,
+            activeSimpleTransitionId = if (id != null) null else _ui.value.activeSimpleTransitionId
+        )
+    }
+
+    fun setSimpleTransition(id: String?) {
+        _ui.value = _ui.value.copy(
+            activeSimpleTransitionId = id,
+            activeTransitionId = if (id != null) null else _ui.value.activeTransitionId
+        )
+    }
+
+    fun setTextLane(clipId: String, lane: Int) {
+        val clamped = lane.coerceIn(0, 1)
+        _ui.value = _ui.value.copy(textLaneByClipId = _ui.value.textLaneByClipId + (clipId to clamped))
     }
 
     fun setUseGpuExport(enabled: Boolean) {
@@ -319,20 +338,22 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     // ------------------------------------------------------------------ media
 
-    fun importMedia(uris: List<Uri>) {
+    fun importMedia(uris: List<Uri>, targetBin: String? = null) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
             var added = 0
             for (uri in uris) {
-                val asset = withContext(Dispatchers.IO) {
+                val raw = withContext(Dispatchers.IO) {
                     MediaEngine.importMediaUri(getApplication(), uri)
                 }
-                if (asset != null) {
+                if (raw != null) {
+                    val asset = if (targetBin != null) raw.copy(bin = targetBin) else raw
                     _ui.value = _ui.value.copy(assets = _ui.value.assets + asset)
                     added++
                 }
             }
-            toast(if (added == 1) "1 clip imported" else "$added clips imported")
+            val dest = if (targetBin != null) " → $targetBin" else ""
+            toast(if (added == 1) "1 imported$dest" else "$added imported$dest")
         }
     }
 
@@ -396,9 +417,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         toast("Dropped ${asset.name} on ${resolvedTrack.label}")
     }
 
-    fun addText() {
+    fun addText(lane: Int = 0) {
         snap()
-        val start = _ui.value.playheadSec
+        val s = _ui.value
+        val start = s.playheadSec
+        val targetLane = lane.coerceIn(0, 1)
         val clip = TimelineClip(
             id = generateUid(),
             track = TimelineTrack.TEXT,
@@ -406,9 +429,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             trimIn = 0.0,
             trimOut = 3.0,
             text = "Title",
-            label = "Title"
+            label = if (targetLane == 1) "Title 2" else "Title"
         )
-        _ui.value = _ui.value.copy(clips = _ui.value.clips + clip, selectedClipId = clip.id)
+        _ui.value = s.copy(
+            clips = s.clips + clip,
+            selectedClipId = clip.id,
+            textLaneByClipId = s.textLaneByClipId + (clip.id to targetLane)
+        )
         recalc()
     }
 
@@ -1005,7 +1032,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         trackStates = cur.trackStates,
                         settings = cur.exportSettings,
                         activeLook = cur.activeLook,
-                        activeTransition = cur.activeTransition
+                        activeTransition = cur.activeTransition,
+                        activeSimpleTransition = cur.activeSimpleTransition
                     ) { pct, status ->
                         _ui.value = _ui.value.copy(exportProgress = pct, exportStatus = status)
                     }

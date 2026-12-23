@@ -236,8 +236,17 @@ class ShaderProgram(private val externalOes: Boolean = false) {
         }
 
         fun uploadBitmap(textureId: Int, bitmap: Bitmap) {
+            if (bitmap.isRecycled) return
+            val safe = if (bitmap.config == Bitmap.Config.ARGB_8888) {
+                bitmap
+            } else {
+                bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: bitmap
+            }
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
-            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, safe, 0)
+            if (safe !== bitmap) {
+                safe.recycle()
+            }
         }
     }
 }

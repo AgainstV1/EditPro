@@ -37,6 +37,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +50,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -75,6 +77,8 @@ import com.editpro.model.TimelineEngine
 import com.editpro.model.TimelineTrack
 import com.editpro.viewmodel.EditorUiState
 import com.editpro.viewmodel.EditorViewModel
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -92,7 +96,8 @@ fun EditorScreen(
     vm: EditorViewModel,
     state: EditorUiState,
     onBack: () -> Unit,
-    onImport: () -> Unit
+    onImport: () -> Unit,
+    onImportToBin: (String?) -> Unit = { onImport() }
 ) {
     val haptic = LocalHapticFeedback.current
     val focusRequester = remember { FocusRequester() }
@@ -284,6 +289,7 @@ fun EditorScreen(
                                     else -> PrProjectBinPanel(
                                         state = state,
                                         onImport = onImport,
+                                        onImportToBin = onImportToBin,
                                         onAddToTimeline = vm::addToTimeline,
                                         onAddText = vm::addText,
                                         onAddMatte = { h, n -> vm.addSolidColor(h, n) },
@@ -365,6 +371,7 @@ fun EditorScreen(
                                 PrProjectBinPanel(
                                     state = state,
                                     onImport = onImport,
+                                    onImportToBin = onImportToBin,
                                     onAddToTimeline = vm::addToTimeline,
                                     onAddText = vm::addText,
                                     onAddMatte = { h, n -> vm.addSolidColor(h, n) },
@@ -430,6 +437,7 @@ fun EditorScreen(
                                     0 -> PrProjectBinPanel(
                                         state = state,
                                         onImport = onImport,
+                                        onImportToBin = onImportToBin,
                                         onAddToTimeline = vm::addToTimeline,
                                         onAddText = vm::addText,
                                         onAddMatte = { h, n -> vm.addSolidColor(h, n) },
@@ -511,6 +519,7 @@ fun EditorScreen(
                                 0 -> PrProjectBinPanel(
                                     state = state,
                                     onImport = onImport,
+                                    onImportToBin = onImportToBin,
                                     onAddToTimeline = vm::addToTimeline,
                                     onAddText = vm::addText,
                                     onAddMatte = { h, n -> vm.addSolidColor(h, n) },
@@ -685,9 +694,34 @@ private fun PrHeaderBar(
                 )
             }
 
-            // Right utility actions
-            PrIconTap(PrIcon.UNDO, tint = if (canUndo) PrTheme.TextPrimary else PrTheme.TextDim, size = 12.dp, onClick = onUndo)
-            PrIconTap(PrIcon.REDO, tint = if (canRedo) PrTheme.TextPrimary else PrTheme.TextDim, size = 12.dp, onClick = onRedo)
+            // Right utility actions (Undo / Redo pinned & always visible)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(RoundedCornerShape(PrTheme.RadiusControl))
+                        .background(if (canUndo) PrTheme.BgControl else Color.Transparent)
+                        .border(PrTheme.Hairline, if (canUndo) PrTheme.BorderStrong else PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
+                        .clickable(enabled = canUndo, onClick = onUndo)
+                ) {
+                    PrGlyph(PrIcon.UNDO, tint = if (canUndo) PrTheme.TextPrimary else PrTheme.TextDim, size = 12.dp)
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(RoundedCornerShape(PrTheme.RadiusControl))
+                        .background(if (canRedo) PrTheme.BgControl else Color.Transparent)
+                        .border(PrTheme.Hairline, if (canRedo) PrTheme.BorderStrong else PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
+                        .clickable(enabled = canRedo, onClick = onRedo)
+                ) {
+                    PrGlyph(PrIcon.REDO, tint = if (canRedo) PrTheme.TextPrimary else PrTheme.TextDim, size = 12.dp)
+                }
+            }
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(PrTheme.RadiusControl))
@@ -695,7 +729,7 @@ private fun PrHeaderBar(
                     .border(PrTheme.Hairline, if (isGpu) PrTheme.BlueBright.copy(0.6f) else PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
-                Text(if (isGpu) "GLES" else "CPU", color = if (isGpu) PrTheme.BlueTimecode else PrTheme.TextMuted, fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
+                Text(if (isGpu) "GPU" else "CPU", color = if (isGpu) PrTheme.BlueTimecode else PrTheme.TextMuted, fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
             }
             PrIconTap(PrIcon.KEYBOARD, tint = PrTheme.TextSecondary, size = 12.dp, onClick = onShortcuts)
             PrCompactButton("Save", onClick = onSave)
@@ -729,10 +763,24 @@ private fun PrProgramMonitor(
     val fps = state.exportSettings.fps
     var resMenuOpen by remember { mutableStateOf(false) }
 
-    val activeText = remember(state.playheadSec, state.clips, state.trackStates) {
+    val activeTexts = remember(state.playheadSec, state.clips, state.trackStates, state.textLaneByClipId) {
+        if (state.trackStates[TimelineTrack.TEXT]?.hidden == true) emptyList()
+        else state.resolvedClips
+            .filter { rc ->
+                rc.clip.track == TimelineTrack.TEXT &&
+                    state.playheadSec >= rc.start && state.playheadSec <= rc.end
+            }
+            .sortedBy { rc -> state.textLaneByClipId[rc.clip.id] ?: 0 }
+    }
+
+    val activeSelectedRc = remember(state.playheadSec, state.clips, state.selectedClipId, state.trackStates) {
+        val selId = state.selectedClipId ?: return@remember null
         state.resolvedClips.firstOrNull { rc ->
-            rc.clip.track == TimelineTrack.TEXT &&
-                state.trackStates[TimelineTrack.TEXT]?.hidden != true &&
+            rc.clip.id == selId &&
+                rc.clip.track != TimelineTrack.AUDIO &&
+                rc.clip.track != TimelineTrack.AUDIO2 &&
+                state.trackStates[rc.clip.track]?.hidden != true &&
+                state.trackStates[rc.clip.track]?.locked != true &&
                 state.playheadSec >= rc.start && state.playheadSec <= rc.end
         }
     }
@@ -783,7 +831,7 @@ private fun PrProgramMonitor(
                 .background(PrTheme.BgMonitorSurround)
                 .padding(horizontal = if (compact) 6.dp else 14.dp, vertical = if (compact) 4.dp else 8.dp)
         ) {
-            Box(
+            BoxWithConstraints(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .aspectRatio(canvasAspect)
@@ -791,32 +839,47 @@ private fun PrProgramMonitor(
                     .background(Color.Black)
                     .border(0.75.dp, Color(0xFF222222))
             ) {
+                val canvasWpx = constraints.maxWidth.coerceAtLeast(1).toFloat()
+                val canvasHpx = constraints.maxHeight.coerceAtLeast(1).toFloat()
+
                 GpuPreviewView(
                     state = state,
                     activeLook = state.activeLook,
                     activeTransition = state.activeTransition,
+                    activeSimpleTransition = state.activeSimpleTransition,
                     previewScale = state.previewScale,
                     playbackRate = state.playbackRate,
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Live animated text overlay matching TimelineEngine.animatedProps
-                if (activeText != null) {
-                    val anim = TimelineEngine.animatedProps(activeText.clip, state.playheadSec - activeText.start)
+                // Live animated text overlays for BOTH T1 & T2 matching export math
+                activeTexts.forEach { rc ->
+                    val anim = TimelineEngine.animatedProps(rc.clip, state.playheadSec - rc.start)
+                    val textColor = remember(rc.clip.textColor) {
+                        runCatching { Color(android.graphics.Color.parseColor(rc.clip.textColor)) }.getOrDefault(Color.White)
+                    }
+                    val baseScale = if (compact) 0.40f else 0.56f
                     Text(
-                        text = activeText.clip.text,
-                        color = Color.White.copy(alpha = (anim.opacity / 100.0).toFloat().coerceIn(0f, 1f)),
-                        fontSize = (activeText.clip.fontSize * (if (compact) 0.40f else 0.56f)).sp,
-                        fontWeight = FontWeight.Bold
+                        text = rc.clip.text.ifEmpty { "Title" },
+                        color = textColor.copy(alpha = (anim.opacity / 100.0).toFloat().coerceIn(0f, 1f)),
+                        fontSize = (rc.clip.fontSize * (anim.scale / 100.0).toFloat() * baseScale).coerceAtLeast(6f).sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.graphicsLayer {
+                            translationX = (anim.x / 100.0).toFloat() * canvasWpx
+                            translationY = (anim.y / 100.0).toFloat() * canvasHpx
+                            rotationZ = anim.rotation.toFloat()
+                        }
                     )
                 }
 
-                // Empty state prompt (honest, minimal, never hides the viewport)
-                if (state.clips.isEmpty()) {
-                    Text(
-                        "No clips in Sequence 01 — import media from Project bin",
-                        color = PrTheme.TextDim,
-                        fontSize = 10.5.sp
+                // Direct on-canvas drag-to-move & corner-handle resize overlay
+                if (activeSelectedRc != null) {
+                    PrPreviewTransformOverlay(
+                        rc = activeSelectedRc,
+                        playheadSec = state.playheadSec,
+                        canvasWpx = canvasWpx,
+                        canvasHpx = canvasHpx,
+                        vm = vm
                     )
                 }
 
@@ -980,6 +1043,173 @@ private fun PrProgramMonitor(
             if (!compact) {
                 Spacer(Modifier.width(12.dp))
                 PrIconTap(PrIcon.LOOP, tint = if (state.loopPlayback) PrTheme.BlueTimecode else PrTheme.TextSecondary, size = 12.dp, activeBg = state.loopPlayback) { vm.toggleLoopPlayback() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrPreviewTransformOverlay(
+    rc: com.editpro.model.ResolvedClip,
+    playheadSec: Double,
+    canvasWpx: Float,
+    canvasHpx: Float,
+    vm: EditorViewModel
+) {
+    val anim = TimelineEngine.animatedProps(rc.clip, (playheadSec - rc.start).coerceAtLeast(0.0))
+    val isText = rc.clip.track == TimelineTrack.TEXT
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val cornerHitPx = with(density) { 20.dp.toPx() }
+    val bodyPadPx = with(density) { 10.dp.toPx() }
+    val handleSizePx = with(density) { 7.dp.toPx() }
+    val strokePx = with(density) { 1.25.dp.toPx() }
+    val latestAnim by rememberUpdatedState(anim)
+    val latestW by rememberUpdatedState(canvasWpx)
+    val latestH by rememberUpdatedState(canvasHpx)
+    val latestVm by rememberUpdatedState(vm)
+
+    var dragging by remember(rc.clip.id) { mutableStateOf(false) }
+    var dragMode by remember(rc.clip.id) { mutableStateOf(0) } // 0=none, 1=move, 2=scale
+    var startCenter by remember(rc.clip.id) { mutableStateOf(Offset.Zero) }
+    var startPos by remember(rc.clip.id) { mutableStateOf(Offset.Zero) }
+    var startX by remember(rc.clip.id) { mutableStateOf(0.0) }
+    var startY by remember(rc.clip.id) { mutableStateOf(0.0) }
+    var startScale by remember(rc.clip.id) { mutableStateOf(100.0) }
+    var startDist by remember(rc.clip.id) { mutableFloatStateOf(1f) }
+
+    val sc = (anim.scale / 100.0).toFloat().coerceIn(0.10f, 3.0f)
+    val cx = canvasWpx / 2f + (anim.x / 100.0).toFloat() * canvasWpx
+    val cy = canvasHpx / 2f + (anim.y / 100.0).toFloat() * canvasHpx
+    val minBoxW = with(density) { 44.dp.toPx() }
+    val minBoxH = with(density) { 28.dp.toPx() }
+    val boxW = max(minBoxW, canvasWpx * (if (isText) 0.44f else 1f) * sc)
+    val boxH = max(minBoxH, canvasHpx * (if (isText) 0.20f else 1f) * sc)
+    val halfW = boxW / 2f
+    val halfH = boxH / 2f
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(rc.clip.id) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        latestVm.snap()
+                        latestVm.updateAnimatedProperty(
+                            { it.copy(x = 0.0, y = 0.0, scale = 100.0) },
+                            { it.copy(x = 0.0, y = 0.0, scale = 100.0) }
+                        )
+                    }
+                )
+            }
+            .pointerInput(rc.clip.id) {
+                detectDragGestures(
+                    onDragStart = { pos ->
+                        val a = latestAnim
+                        val w = latestW
+                        val h = latestH
+                        val s = (a.scale / 100.0).toFloat().coerceIn(0.10f, 3.0f)
+                        val cX = w / 2f + (a.x / 100.0).toFloat() * w
+                        val cY = h / 2f + (a.y / 100.0).toFloat() * h
+                        val hW = max(minBoxW, w * (if (isText) 0.44f else 1f) * s) / 2f
+                        val hH = max(minBoxH, h * (if (isText) 0.20f else 1f) * s) / 2f
+
+                        val corners = listOf(
+                            Offset(cX - hW, cY - hH),
+                            Offset(cX + hW, cY - hH),
+                            Offset(cX - hW, cY + hH),
+                            Offset(cX + hW, cY + hH)
+                        )
+                        val hitCorner = corners.any { hypot(pos.x - it.x, pos.y - it.y) <= cornerHitPx }
+                        val hitBody = abs(pos.x - cX) <= hW + bodyPadPx && abs(pos.y - cY) <= hH + bodyPadPx
+                        if (!hitCorner && !hitBody) {
+                            dragMode = 0
+                            dragging = false
+                            return@detectDragGestures
+                        }
+
+                        latestVm.snap()
+                        startCenter = Offset(cX, cY)
+                        startPos = pos
+                        startX = a.x
+                        startY = a.y
+                        startScale = a.scale
+                        startDist = hypot(pos.x - cX, pos.y - cY).coerceAtLeast(16f)
+                        dragMode = if (hitCorner) 2 else 1
+                        dragging = true
+                    },
+                    onDragEnd = {
+                        dragging = false
+                        dragMode = 0
+                    },
+                    onDragCancel = {
+                        dragging = false
+                        dragMode = 0
+                    },
+                    onDrag = { change, _ ->
+                        if (dragMode == 0) return@detectDragGestures
+                        change.consume()
+                        val w = latestW.coerceAtLeast(1f)
+                        val h = latestH.coerceAtLeast(1f)
+                        if (dragMode == 1) {
+                            val newX = (startX + ((change.position.x - startPos.x) / w) * 100.0).coerceIn(-100.0, 100.0)
+                            val newY = (startY + ((change.position.y - startPos.y) / h) * 100.0).coerceIn(-100.0, 100.0)
+                            latestVm.updateAnimatedProperty(
+                                { it.copy(x = newX, y = newY) },
+                                { it.copy(x = newX, y = newY) }
+                            )
+                        } else if (dragMode == 2) {
+                            val curDist = hypot(change.position.x - startCenter.x, change.position.y - startCenter.y)
+                            val ratio = (curDist / startDist).coerceIn(0.05f, 8f)
+                            val newScale = (startScale * ratio).coerceIn(10.0, 300.0)
+                            latestVm.updateAnimatedProperty(
+                                { it.copy(scale = newScale) },
+                                { it.copy(scale = newScale) }
+                            )
+                        }
+                    }
+                )
+            }
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val topLeft = Offset(cx - halfW, cy - halfH)
+            val outlineColor = if (dragging) PrTheme.BlueTimecode else PrTheme.BlueBright.copy(alpha = 0.72f)
+            drawRect(
+                color = outlineColor,
+                topLeft = topLeft,
+                size = Size(boxW, boxH),
+                style = Stroke(width = if (dragging) strokePx * 1.4f else strokePx)
+            )
+            // Center crosshair anchor dot
+            drawCircle(outlineColor, radius = handleSizePx * 0.35f, center = Offset(cx, cy))
+            // 4 corner resize handles
+            listOf(
+                Offset(cx - halfW, cy - halfH),
+                Offset(cx + halfW, cy - halfH),
+                Offset(cx - halfW, cy + halfH),
+                Offset(cx + halfW, cy + halfH)
+            ).forEach { corner ->
+                drawRect(Color.White, Offset(corner.x - handleSizePx / 2f, corner.y - handleSizePx / 2f), Size(handleSizePx, handleSizePx))
+                drawRect(PrTheme.BlueBright, Offset(corner.x - handleSizePx / 2f, corner.y - handleSizePx / 2f), Size(handleSizePx, handleSizePx), style = Stroke(strokePx))
+            }
+        }
+
+        if (dragging) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 6.dp)
+                    .clip(RoundedCornerShape(PrTheme.RadiusControl))
+                    .background(PrTheme.BgMenuFrosted)
+                    .border(PrTheme.Hairline, PrTheme.BlueBright.copy(alpha = 0.65f), RoundedCornerShape(PrTheme.RadiusControl))
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    "X ${anim.x.roundToInt()}  Y ${anim.y.roundToInt()}  ${anim.scale.roundToInt()}%",
+                    color = PrTheme.BlueTimecode,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
     }

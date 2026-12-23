@@ -272,6 +272,7 @@ fun PrToolStrip(
 fun PrProjectBinPanel(
     state: EditorUiState,
     onImport: () -> Unit,
+    onImportToBin: (String?) -> Unit = { onImport() },
     onAddToTimeline: (MediaAsset) -> Unit,
     onAddText: () -> Unit,
     onAddMatte: (String, String) -> Unit,
@@ -287,6 +288,17 @@ fun PrProjectBinPanel(
     val counts = remember(state.assets) { PremiereEditOps.binCategoryCounts(state.assets) }
     val filtered = remember(state.assets, selectedCategory, query) {
         PremiereEditOps.filterBinAssets(state.assets, selectedCategory, query)
+    }
+
+    val activeImportBin: String? = when (selectedCategory) {
+        PremiereEditOps.BinCategory.VOICEOVERS -> "Voiceovers"
+        PremiereEditOps.BinCategory.SFX -> "SFX"
+        else -> null
+    }
+    val importBtnLabel = when (activeImportBin) {
+        "Voiceovers" -> "+ VO"
+        "SFX" -> "+ SFX"
+        else -> "Import"
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -309,7 +321,7 @@ fun PrProjectBinPanel(
                 PrGlyph(PrIcon.SEARCH, tint = PrTheme.TextMuted, size = 10.dp)
                 Spacer(Modifier.width(5.dp))
                 Box(Modifier.weight(1f)) {
-                    if (query.isEmpty()) Text("Search media…", color = PrTheme.TextDim, fontSize = 10.sp)
+                    if (query.isEmpty()) Text("Search…", color = PrTheme.TextDim, fontSize = 10.sp)
                     BasicTextField(
                         value = query,
                         onValueChange = { query = it },
@@ -322,10 +334,10 @@ fun PrProjectBinPanel(
                     )
                 }
             }
-            PrCompactButton("Import", accent = true, onClick = onImport)
+            PrCompactButton(importBtnLabel, accent = true, onClick = { onImportToBin(activeImportBin) })
         }
 
-        // Content-type category filter pills (All, Video, Images, Audio, Mattes with counts)
+        // Content-type category filter pills (All, Video, Images, Audio, Voiceovers, SFX, Mattes)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -368,18 +380,20 @@ fun PrProjectBinPanel(
             }
         }
 
-        // Item count + quick create items
+        // Item count + quick actions (always expose +VO & +SFX)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
         ) {
             Text(
-                "${filtered.size} item${if (filtered.size == 1) "" else "s"}",
+                "${filtered.size}",
                 color = PrTheme.TextMuted,
                 fontSize = 9.sp,
-                modifier = Modifier.weight(1f)
+                fontFamily = FontFamily.Monospace
             )
+            PrCompactButton("+ VO", onClick = { onImportToBin("Voiceovers") })
+            PrCompactButton("+ SFX", onClick = { onImportToBin("SFX") })
             PrCompactButton("+ Title", onClick = onAddText)
             PrCompactButton("+ Matte", onClick = { onAddMatte("#1B2838", "Slate Matte") })
             Text(
@@ -394,15 +408,10 @@ fun PrProjectBinPanel(
         }
 
         if (filtered.isEmpty()) {
-            val isTrulyEmpty = state.assets.isEmpty()
             val emptyTitle = when {
-                isTrulyEmpty -> "Import media to start"
-                query.isNotBlank() -> "No matches for \"$query\""
-                else -> "No ${selectedCategory.label.lowercase()} yet"
-            }
-            val emptySubtitle = when {
-                isTrulyEmpty -> formatShortcutHint("Tap to browse video, audio, or images (Ctrl+I)")
-                else -> "Switch category, clear search, or drag imported media to the timeline"
+                query.isNotBlank() -> "No matches"
+                activeImportBin != null -> "No $activeImportBin"
+                else -> "Empty"
             }
             Box(
                 contentAlignment = Alignment.Center,
@@ -412,13 +421,12 @@ fun PrProjectBinPanel(
                     .clip(RoundedCornerShape(PrTheme.RadiusControl))
                     .background(PrTheme.BgPanelDeep)
                     .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
-                    .let { if (isTrulyEmpty) it.clickable(onClick = onImport) else it }
+                    .clickable { onImportToBin(activeImportBin) }
                     .padding(12.dp)
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    PrGlyph(PrIcon.FOLDER, tint = PrTheme.TextMuted, size = 20.dp)
-                    Text(emptyTitle, color = PrTheme.TextSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
-                    Text(emptySubtitle, color = PrTheme.TextDim, fontSize = 9.sp, textAlign = TextAlign.Center)
+                    PrGlyph(PrIcon.FOLDER, tint = PrTheme.TextMuted, size = 18.dp)
+                    Text(emptyTitle, color = PrTheme.TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
                 }
             }
         } else if (gridView) {
@@ -632,7 +640,7 @@ fun PrEffectControlsPanel(
     if (clip == null) {
         Box(Modifier.fillMaxSize().padding(14.dp), contentAlignment = Alignment.Center) {
             Text(
-                "Select a clip on the timeline to inspect Motion, Opacity, Keyframes, and Text.",
+                "No clip",
                 color = PrTheme.TextMuted,
                 fontSize = 10.5.sp
             )
@@ -1080,26 +1088,74 @@ fun PrEffectsPanel(
         }
 
         Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            PrAccordionSection(title = "Video Looks (GLES Shader)", defaultOpen = true) {
+            val simpleMatches = com.editpro.gpu.SimpleTransition.entries.filter {
+                search.isBlank() || it.label.contains(search, ignoreCase = true)
+            }
+            PrAccordionSection(title = "Simple Transitions", defaultOpen = true) {
                 PrEffectListItem(
-                    name = "None (Bypass)",
-                    meta = "Original",
+                    name = "None",
+                    meta = "Cut",
+                    active = state.activeSimpleTransitionId == null && state.activeTransitionId == null,
+                    onClick = {
+                        vm.setSimpleTransition(null)
+                        vm.setTransition(null)
+                    }
+                )
+                simpleMatches.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        pair.forEach { preset ->
+                            val active = state.activeSimpleTransitionId == preset.id
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(if (active) PrTheme.BlueSoft else PrTheme.BgControl)
+                                    .border(
+                                        0.75.dp,
+                                        if (active) PrTheme.BlueBright else PrTheme.BorderSubtle,
+                                        RoundedCornerShape(3.dp)
+                                    )
+                                    .clickable { vm.setSimpleTransition(preset.id) }
+                                    .padding(horizontal = 6.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    preset.label,
+                                    color = if (active) Color.White else PrTheme.TextPrimary,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+
+            PrAccordionSection(title = "Video Looks", defaultOpen = true) {
+                PrEffectListItem(
+                    name = "None",
+                    meta = "Bypass",
                     active = state.activeLookId == null,
                     onClick = { vm.setLook(null) }
                 )
                 looks.forEach { fx ->
                     PrEffectListItem(
                         name = fx.name,
-                        meta = "JSON Look",
+                        meta = "Look",
                         active = state.activeLookId == fx.id,
                         onClick = { vm.setLook(fx.id) }
                     )
                 }
             }
 
-            PrAccordionSection(title = "3D Video Transitions (GLES)", defaultOpen = true) {
+            PrAccordionSection(title = "3D Transitions", defaultOpen = false) {
                 PrEffectListItem(
-                    name = "None (Hard Cut)",
+                    name = "None",
                     meta = "Cut",
                     active = state.activeTransitionId == null,
                     onClick = { vm.setTransition(null) }
@@ -1114,17 +1170,17 @@ fun PrEffectsPanel(
                 }
             }
 
-            PrAccordionSection(title = "Generators · Color Mattes", defaultOpen = false) {
+            PrAccordionSection(title = "Color Mattes", defaultOpen = false) {
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    PrCompactButton("Black", onClick = { onAddMatte("#09090B", "Black Video") })
-                    PrCompactButton("Slate", onClick = { onAddMatte("#1E293B", "Slate Matte") })
-                    PrCompactButton("Blue", onClick = { onAddMatte("#0D47A1", "Blue Matte") })
+                    PrCompactButton("Black", onClick = { onAddMatte("#09090B", "Black") })
+                    PrCompactButton("Slate", onClick = { onAddMatte("#1E293B", "Slate") })
+                    PrCompactButton("Blue", onClick = { onAddMatte("#0D47A1", "Blue") })
                 }
             }
 
             if (state.effectErrors.isNotEmpty()) {
                 Text(
-                    "${state.effectErrors.size} JSON effect error(s): ${state.effectErrors.first()}",
+                    state.effectErrors.first(),
                     color = PrTheme.Warning,
                     fontSize = 9.sp,
                     modifier = Modifier.padding(top = 4.dp)
@@ -1267,7 +1323,7 @@ fun PrLumetriPanel(
         // Basic Correction
         PrAccordionSection(title = "Basic Correction", defaultOpen = true, onReset = { vm.resetClipColor() }) {
             if (clip == null) {
-                Text("Select a clip to adjust GPU color sliders.", color = PrTheme.TextDim, fontSize = 9.5.sp)
+                Text("No clip", color = PrTheme.TextDim, fontSize = 9.5.sp)
             } else {
                 PrLumetriParamRow("Temperature", filters.temperature.toFloat(), -100f..100f, 0f, { "${it.roundToInt()}" }, vm, onTextFocusChanged) { d ->
                     vm.updateAnimatedProperty({ it.copy(filters = it.filters.copy(temperature = d)) }, { it.copy(filters = it.filters.copy(temperature = d)) })
@@ -1290,7 +1346,7 @@ fun PrLumetriPanel(
         // 3-Way Color Wheels (wired directly to upgraded GLSL Lift/Gamma/Gain shader!)
         PrAccordionSection(title = "Color Wheels (Lift / Gamma / Gain)", defaultOpen = true) {
             if (clip == null) {
-                Text("Select a clip to grade shadows, midtones & highlights.", color = PrTheme.TextDim, fontSize = 9.5.sp)
+                Text("No clip", color = PrTheme.TextDim, fontSize = 9.5.sp)
             } else {
                 Row(
                     horizontalArrangement = Arrangement.SpaceEvenly,
@@ -1443,18 +1499,6 @@ fun PrAudioPanel(state: EditorUiState, vm: EditorViewModel) {
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(
-            "Live stereo AudioTrack preview plays audio tracks and video clip audio with volume, fades, pan, mute/solo, and JKL shuttle. Export uses AAC via MediaCodec.",
-            color = PrTheme.TextMuted,
-            fontSize = 9.5.sp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(3.dp))
-                .background(PrTheme.BgPanelDeep)
-                .border(0.75.dp, PrTheme.BorderSubtle, RoundedCornerShape(3.dp))
-                .padding(7.dp)
-        )
-
         PrAccordionSection(title = "Track Mixer", defaultOpen = true) {
             listOf(TimelineTrack.AUDIO, TimelineTrack.AUDIO2).forEach { track ->
                 val ts = state.trackStates[track] ?: com.editpro.model.TrackState()
@@ -1516,9 +1560,9 @@ fun PrExportPanel(state: EditorUiState, vm: EditorViewModel) {
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text("Export Media · H.264 MP4", style = PrTheme.SectionTitle)
+        Text("Export · H.264 MP4", style = PrTheme.SectionTitle)
         Text(
-            "Output: ${dims.first}×${dims.second} · ${es.fps} fps · ${if (state.useGpuExport) "OpenGL ES 2.0 Surface" else "Legacy CPU"}",
+            "${dims.first}×${dims.second} · ${es.fps} fps · ${if (state.useGpuExport) "GPU" else "CPU"}",
             color = PrTheme.BlueTimecode,
             fontSize = 9.5.sp,
             fontFamily = FontFamily.Monospace
@@ -1526,8 +1570,8 @@ fun PrExportPanel(state: EditorUiState, vm: EditorViewModel) {
 
         PrAccordionSection(title = "Renderer", defaultOpen = true) {
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                PrToggleChip("GPU (GLES 2.0)", state.useGpuExport) { vm.setUseGpuExport(true) }
-                PrToggleChip("Legacy CPU", !state.useGpuExport) { vm.setUseGpuExport(false) }
+                PrToggleChip("GPU", state.useGpuExport) { vm.setUseGpuExport(true) }
+                PrToggleChip("CPU", !state.useGpuExport) { vm.setUseGpuExport(false) }
             }
         }
 

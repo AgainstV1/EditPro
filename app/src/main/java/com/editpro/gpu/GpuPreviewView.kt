@@ -49,6 +49,7 @@ fun GpuPreviewView(
     state: EditorUiState,
     activeLook: EffectDefinition?,
     activeTransition: EffectDefinition?,
+    activeSimpleTransition: SimpleTransition? = null,
     previewScale: Float = 1f,
     playbackRate: Double = 1.0,
     modifier: Modifier = Modifier
@@ -66,10 +67,11 @@ fun GpuPreviewView(
         state.trackStates,
         activeLook,
         activeTransition,
+        activeSimpleTransition,
         previewScale
     ) {
         val frame = withContext(Dispatchers.IO) {
-            controller.prepareFrame(state, activeLook, activeTransition, previewScale)
+            controller.prepareFrame(state, activeLook, activeTransition, activeSimpleTransition, previewScale)
         }
         controller.renderFrame(frame)
         if (state.isPlaying && playbackRate != 0.0) {
@@ -152,6 +154,14 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
             val grade: GpuMath.GradeUniforms,
             val overlayLayers: List<LayerDraw> = emptyList()
         ) : PreparedFrame
+        data class SimpleTransitionFrame(
+            val transition: SimpleTransition,
+            val progress: Float,
+            val outgoing: Bitmap?,
+            val incoming: Bitmap?,
+            val grade: GpuMath.GradeUniforms,
+            val overlayLayers: List<LayerDraw> = emptyList()
+        ) : PreparedFrame
     }
 
     private fun buildLayerDraw(
@@ -185,6 +195,7 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
         state: EditorUiState,
         activeLook: EffectDefinition?,
         activeTransition: EffectDefinition?,
+        activeSimpleTransition: SimpleTransition?,
         previewScale: Float
     ): PreparedFrame {
         val started = state.resolvedClips
@@ -201,8 +212,9 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
             .filter { it.clip.track == TimelineTrack.VIDEO && state.trackStates[it.clip.track]?.hidden != true }
             .sortedBy { it.start }
 
-        if (activeTransition != null && primary.size >= 2) {
-            val half = max(0.05, activeTransition.durationSec / 2.0)
+        val trDur = activeTransition?.durationSec ?: activeSimpleTransition?.durationSec ?: 0.0
+        if (trDur > 0.0 && primary.size >= 2) {
+            val half = max(0.05, trDur / 2.0)
             for (i in 0 until primary.size - 1) {
                 val outRc = primary[i]
                 val inRc = primary[i + 1]
@@ -212,14 +224,12 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                     val outBmp = loadPreviewBitmap(outRc, tSec, assetsById, maxW)
                     val inBmp = loadPreviewBitmap(inRc, tSec, assetsById, maxW)
                     val anim = TimelineEngine.animatedProps(outRc.clip, tSec - outRc.start)
-                    return PreparedFrame.Transition(
-                        effect = activeTransition,
-                        progress = p,
-                        outgoing = outBmp,
-                        incoming = inBmp,
-                        grade = GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity),
-                        overlayLayers = overlays
-                    )
+                    val g = GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity)
+                    return if (activeTransition != null) {
+                        PreparedFrame.Transition(activeTransition, p, outBmp, inBmp, g, overlays)
+                    } else {
+                        PreparedFrame.SimpleTransitionFrame(activeSimpleTransition!!, p, outBmp, inBmp, g, overlays)
+                    }
                 }
             }
         }
@@ -358,6 +368,31 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                         viewportW = surfaceW,
                         viewportH = surfaceH,
                         transition = frame.effect,
+                        rawProgress = frame.progress,
+                        outgoing = frame.outgoing?.takeUnless { it.isRecycled },
+                        incoming = frame.incoming?.takeUnless { it.isRecycled },
+                        grade = frame.grade
+                    )
+                    for (layer in frame.overlayLayers) {
+                        r.drawClip(
+                            viewportW = surfaceW,
+                            viewportH = surfaceH,
+                            bitmap = layer.bitmap?.takeUnless { it.isRecycled },
+                            flatColorRgba = layer.flatRgba,
+                            tx = layer.tx,
+                            ty = layer.ty,
+                            rotZDeg = layer.rotZDeg,
+                            scaleX = layer.scaleX,
+                            scaleY = layer.scaleY,
+                            grade = layer.grade
+                        )
+                    }
+                }
+                is PreparedFrame.SimpleTransitionFrame -> {
+                    r.drawSimpleTransition(
+                        viewportW = surfaceW,
+                        viewportH = surfaceH,
+                        transition = frame.transition,
                         rawProgress = frame.progress,
                         outgoing = frame.outgoing?.takeUnless { it.isRecycled },
                         incoming = frame.incoming?.takeUnless { it.isRecycled },

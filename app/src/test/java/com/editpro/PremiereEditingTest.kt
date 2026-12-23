@@ -420,4 +420,33 @@ class PremiereEditingTest {
         assertEquals(1, matches.size)
         assertEquals("v1", matches[0].id)
     }
+
+    @Test
+    fun `SimpleTransition fromId resolves all presets and returns null for unknown ids`() {
+        com.editpro.gpu.SimpleTransition.entries.forEach { preset ->
+            assertEquals(preset, com.editpro.gpu.SimpleTransition.fromId(preset.id))
+        }
+        assertNull(com.editpro.gpu.SimpleTransition.fromId(null))
+        assertNull(com.editpro.gpu.SimpleTransition.fromId("unknown_preset"))
+    }
+
+    @Test
+    fun `Voiceovers and SFX bins stay strictly separated from general Audio bin`() {
+        val music = MediaAsset(id = "a1", name = "score.wav", kind = AssetKind.AUDIO, bin = "Root")
+        val vo = MediaAsset(id = "vo1", name = "narration.m4a", kind = AssetKind.AUDIO, bin = "Voiceovers")
+        val sfx = MediaAsset(id = "sfx1", name = "whoosh.wav", kind = AssetKind.AUDIO, bin = "SFX")
+        val vid = MediaAsset(id = "v1", name = "shot.mp4", kind = AssetKind.VIDEO, bin = "Root")
+        val assets = listOf(music, vo, sfx, vid)
+
+        val counts = PremiereEditOps.binCategoryCounts(assets)
+        assertEquals(4, counts[PremiereEditOps.BinCategory.ALL])
+        assertEquals(1, counts[PremiereEditOps.BinCategory.AUDIO])
+        assertEquals(1, counts[PremiereEditOps.BinCategory.VOICEOVERS])
+        assertEquals(1, counts[PremiereEditOps.BinCategory.SFX])
+        assertEquals(1, counts[PremiereEditOps.BinCategory.VIDEO])
+
+        assertEquals(listOf(music), PremiereEditOps.filterBinAssets(assets, PremiereEditOps.BinCategory.AUDIO, ""))
+        assertEquals(listOf(vo), PremiereEditOps.filterBinAssets(assets, PremiereEditOps.BinCategory.VOICEOVERS, ""))
+        assertEquals(listOf(sfx), PremiereEditOps.filterBinAssets(assets, PremiereEditOps.BinCategory.SFX, ""))
+    }
 }

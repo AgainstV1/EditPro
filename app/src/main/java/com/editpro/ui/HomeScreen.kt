@@ -62,10 +62,7 @@ fun HomeScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         EdLogoBadge(size = 30.dp)
-                        Column {
-                            Text("EditPro", color = PrTheme.TextPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
-                            Text("GLES 2.0 · Android", color = PrTheme.TextMuted, fontSize = 9.5.sp)
-                        }
+                        Text("EditPro", color = PrTheme.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     }
 
                     Box(
@@ -111,19 +108,19 @@ fun HomeScreen(
                     ) {
                         Text("SHORTCUTS", color = PrTheme.TextDim, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
                         Text(
-                            formatShortcutHint("Space · J/K/L · C Razor · V Select"),
+                            formatShortcutHint("Space · J/K/L · C · V"),
                             color = PrTheme.TextMuted,
                             fontSize = 9.sp,
                             fontFamily = FontFamily.Monospace
                         )
                         Text(
-                            formatShortcutHint("Ctrl+K Cut · Q/W Trim · Alt+1..4"),
+                            formatShortcutHint("Ctrl+K · Q/W · Alt+1..4"),
                             color = PrTheme.TextMuted,
                             fontSize = 9.sp,
                             fontFamily = FontFamily.Monospace
                         )
                         Text(
-                            formatShortcutHint("= / - / Shift+Z Zoom"),
+                            formatShortcutHint("= / - / Shift+Z"),
                             color = PrTheme.TextMuted,
                             fontSize = 9.sp,
                             fontFamily = FontFamily.Monospace
@@ -145,19 +142,13 @@ fun HomeScreen(
                         EdLogoBadge(size = 28.dp)
                         Spacer(Modifier.width(10.dp))
                     }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            if (showSideRail) "Welcome to EditPro" else "EditPro",
-                            color = PrTheme.TextPrimary,
-                            fontSize = if (showSideRail) 20.sp else 17.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            "Multi-track OpenGL ES 2.0 editor for foldables, tablets & desktop mode",
-                            color = PrTheme.TextMuted,
-                            fontSize = 11.sp
-                        )
-                    }
+                    Text(
+                        "EditPro",
+                        color = PrTheme.TextPrimary,
+                        fontSize = if (showSideRail) 20.sp else 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
                     if (!showSideRail) {
                         PrCompactButton("New Project", accent = true, onClick = onNew)
                     }
@@ -189,12 +180,7 @@ fun HomeScreen(
                             ) {
                                 PrGlyph(PrIcon.PLAY, tint = PrTheme.BlueTimecode, size = 18.dp)
                             }
-                            Text("No projects yet", color = PrTheme.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "Create a sequence with Premiere Pro shortcuts, Lumetri color wheels, 3D JSON transitions, and hardware MP4 export.",
-                                color = PrTheme.TextMuted,
-                                fontSize = 11.5.sp
-                            )
+                            Text("No projects", color = PrTheme.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.height(4.dp))
                             Box(
                                 contentAlignment = Alignment.Center,
@@ -205,7 +191,7 @@ fun HomeScreen(
                                     .clickable(onClick = onNew)
                                     .padding(horizontal = 22.dp)
                             ) {
-                                Text("Create First Project", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text("New Project", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }

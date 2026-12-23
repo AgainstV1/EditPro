@@ -21,10 +21,16 @@ class MainActivity : ComponentActivity() {
             val state by vm.ui.collectAsState()
             var inEditor by remember { mutableStateOf(false) }
             var projectVersion by remember { mutableStateOf(0) }
+            var pendingImportBin by remember { mutableStateOf<String?>(null) }
 
             val picker = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenMultipleDocuments()
-            ) { uris -> if (uris.isNotEmpty()) vm.importMedia(uris) }
+            ) { uris ->
+                if (uris.isNotEmpty()) {
+                    vm.importMedia(uris, targetBin = pendingImportBin)
+                }
+                pendingImportBin = null
+            }
 
             if (inEditor) {
                 EditorScreen(
@@ -35,7 +41,19 @@ class MainActivity : ComponentActivity() {
                         inEditor = false
                         projectVersion++
                     },
-                    onImport = { picker.launch(arrayOf("video/*", "audio/*", "image/*")) }
+                    onImport = {
+                        pendingImportBin = null
+                        picker.launch(arrayOf("video/*", "audio/*", "image/*"))
+                    },
+                    onImportToBin = { bin ->
+                        pendingImportBin = bin
+                        val mime = if (bin == "Voiceovers" || bin == "SFX") {
+                            arrayOf("audio/*")
+                        } else {
+                            arrayOf("video/*", "audio/*", "image/*")
+                        }
+                        picker.launch(mime)
+                    }
                 )
             } else {
                 HomeScreen(
