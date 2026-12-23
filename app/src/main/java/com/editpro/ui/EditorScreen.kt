@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
@@ -47,6 +48,7 @@ import com.editpro.model.AssetKind
 import com.editpro.model.ExportSettings
 import com.editpro.model.ResolvedClip
 import com.editpro.model.TimelineClip
+import com.editpro.model.TimelineEngine
 import com.editpro.model.TimelineTrack
 import com.editpro.model.formatTimecode
 import com.editpro.viewmodel.EditorUiState
@@ -217,6 +219,7 @@ private fun Preview(state: EditorUiState, modifier: Modifier = Modifier) {
             val clip = visual.clip
             val asset = clip.assetId?.let { state.assetsById[it] }
             val local = state.playheadSec - visual.start
+            val anim = TimelineEngine.animatedProps(clip, local)
             val frame by produceState<ImageBitmap?>(null, clip.id, (state.playheadSec * 8).toInt()) {
                 value = when {
                     asset == null -> null
@@ -234,16 +237,37 @@ private fun Preview(state: EditorUiState, modifier: Modifier = Modifier) {
                     bitmap = it,
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize().padding(6.dp)
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(6.dp)
+                        .graphicsLayer {
+                            alpha = (anim.opacity / 100.0).toFloat().coerceIn(0f, 1f)
+                            val sc = (anim.scale / 100.0).toFloat()
+                            scaleX = sc * if (clip.flipH) -1f else 1f
+                            scaleY = sc * if (clip.flipV) -1f else 1f
+                            rotationZ = anim.rotation.toFloat()
+                            translationX = (anim.x / 100.0 * size.width).toFloat()
+                            translationY = (anim.y / 100.0 * size.height).toFloat()
+                        }
                 )
             }
             texts.forEach { rc ->
+                val textAnim = TimelineEngine.animatedProps(rc.clip, state.playheadSec - rc.start)
                 Text(
                     rc.clip.text,
                     color = runCatching { Color(android.graphics.Color.parseColor(rc.clip.textColor)) }
                         .getOrDefault(Color.White),
                     fontSize = (rc.clip.fontSize * 0.42f).sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = (textAnim.opacity / 100.0).toFloat().coerceIn(0f, 1f)
+                        val sc = (textAnim.scale / 100.0).toFloat()
+                        scaleX = sc
+                        scaleY = sc
+                        rotationZ = textAnim.rotation.toFloat()
+                        translationX = (textAnim.x / 100.0 * size.width).toFloat()
+                        translationY = (textAnim.y / 100.0 * size.height).toFloat()
+                    }
                 )
             }
         }
