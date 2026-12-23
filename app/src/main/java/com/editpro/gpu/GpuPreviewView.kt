@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.SurfaceTexture
 import android.media.MediaMetadataRetriever
 import android.opengl.EGLSurface
+import android.os.Build
 import android.view.TextureView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -24,20 +25,32 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * Live OpenGL ES 2.0 preview surface backed by [EditProGlRenderer].
  *
- * Uses the exact same shader, color-grading uniforms, 3D primitives, camera math,
- * and `TimelineEngine.animatedProps` keyframe evaluation as [GpuVideoExporter].
+ * Uses the exact same shader, color-grading uniforms (including Lift/Gamma/Gain),
+ * 3D primitives, camera math, and `TimelineEngine.animatedProps` keyframe evaluation
+ * as [GpuVideoExporter].
+ *
+ * Performance optimizations:
+ * - Byte-bounded LRU frame cache keyed by `(assetId, timeBucketUs, maxWidth)`
+ * - Resolution scaling (`Full`, `1/2`, `1/4`) via `getScaledFrameAtTime` on API 27+
+ * - Coalesced single-slot latest-frame GL submission (no backlog while scrubbing)
+ * - Background look-ahead prefetching of the next frame during playback
  */
 @Composable
 fun GpuPreviewView(
     state: EditorUiState,
     activeLook: EffectDefinition?,
     activeTransition: EffectDefinition?,
+    previewScale: Float = 1f,
+    playbackRate: Double = 1.0,
     modifier: Modifier = Modifier
 ) {
     val controller = remember { GpuPreviewController() }
@@ -46,11 +59,23 @@ fun GpuPreviewView(
         onDispose { controller.release() }
     }
 
-    LaunchedEffect(state.playheadSec, state.clips, state.assets, state.trackStates, activeLook, activeTransition) {
+    LaunchedEffect(
+        state.playheadSec,
+        state.clips,
+        state.assets,
+        state.trackStates,
+        activeLook,
+        activeTransition,
+        previewScale
+    ) {
         val frame = withContext(Dispatchers.IO) {
-            controller.prepareFrame(state, activeLook, activeTransition)
+            controller.prepareFrame(state, activeLook, activeTransition, previewScale)
         }
         controller.renderFrame(frame)
+        if (state.isPlaying && playbackRate != 0.0) {
+            val step = (if (playbackRate > 0) 0.12 else -0.12) * abs(playbackRate).coerceIn(1.0, 2.0)
+            controller.schedulePrefetch(state, state.playheadSec + step, previewScale)
+        }
     }
 
     AndroidView(
@@ -69,22 +94,44 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
     private val glExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "EditPro-GL-Preview").apply { isDaemon = true }
     }
+    private val prefetchExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "EditPro-Frame-Prefetch").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 }
+    }
+
     private var eglCore: EglCore? = null
     private var eglSurface: EGLSurface? = null
     private var renderer: EditProGlRenderer? = null
     private var surfaceW = 1
     private var surfaceH = 1
-    private var lastFrame: PreparedFrame? = null
 
-    // Persistent retriever cache so preview doesn't recreate MediaMetadataRetriever every frame
+    // Single-slot coalesced latest frame so rapid scrubbing drops stale frames instead of queueing
+    private val pendingFrame = AtomicReference<PreparedFrame?>(null)
+    private val drainScheduled = AtomicBoolean(false)
+    @Volatile
+    private var lastSubmittedFrame: PreparedFrame = PreparedFrame.Empty
+
+    // Persistent retriever cache (never recreate MediaMetadataRetriever per frame)
     private val retrievers = mutableMapOf<String, MediaMetadataRetriever>()
     private val imageCache = mutableMapOf<String, Bitmap>()
+
+    // Byte-bounded LRU cache for decoded video preview frames (~24 MB budget)
+    private val maxCacheBytes = 24L * 1024L * 1024L
+    private var cachedBytes = 0L
+    private val videoFrameCache = object : LinkedHashMap<String, Bitmap>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean {
+            if (eldest != null && cachedBytes > maxCacheBytes && size > 4) {
+                cachedBytes -= eldest.value.allocationByteCount.toLong()
+                // Do not aggressively recycle synchronously while GL may still be reading it
+                return true
+            }
+            return false
+        }
+    }
 
     sealed interface PreparedFrame {
         data object Empty : PreparedFrame
         data class Single(
             val bitmap: Bitmap?,
-            val ownsBitmap: Boolean,
             val flatRgba: FloatArray?,
             val tx: Float,
             val ty: Float,
@@ -99,9 +146,7 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
             val effect: EffectDefinition,
             val progress: Float,
             val outgoing: Bitmap?,
-            val ownsOutgoing: Boolean,
             val incoming: Bitmap?,
-            val ownsIncoming: Boolean,
             val grade: GpuMath.GradeUniforms
         ) : PreparedFrame
     }
@@ -109,11 +154,13 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
     fun prepareFrame(
         state: EditorUiState,
         activeLook: EffectDefinition?,
-        activeTransition: EffectDefinition?
+        activeTransition: EffectDefinition?,
+        previewScale: Float
     ): PreparedFrame {
         val started = state.resolvedClips
         val tSec = state.playheadSec
         val assetsById = state.assetsById
+        val maxW = targetDecodeWidth(previewScale)
 
         val primary = started
             .filter { it.clip.track == TimelineTrack.VIDEO && state.trackStates[it.clip.track]?.hidden != true }
@@ -127,16 +174,14 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                 val cut = outRc.end
                 if (abs(inRc.start - cut) <= 0.25 && tSec in (cut - half)..(cut + half)) {
                     val p = ((tSec - (cut - half)) / (2.0 * half)).toFloat().coerceIn(0f, 1f)
-                    val outPair = loadPreviewBitmap(outRc, tSec, assetsById)
-                    val inPair = loadPreviewBitmap(inRc, tSec, assetsById)
+                    val outBmp = loadPreviewBitmap(outRc, tSec, assetsById, maxW)
+                    val inBmp = loadPreviewBitmap(inRc, tSec, assetsById, maxW)
                     val anim = TimelineEngine.animatedProps(outRc.clip, tSec - outRc.start)
                     return PreparedFrame.Transition(
                         effect = activeTransition,
                         progress = p,
-                        outgoing = outPair?.first,
-                        ownsOutgoing = outPair?.second == true,
-                        incoming = inPair?.first,
-                        ownsIncoming = inPair?.second == true,
+                        outgoing = outBmp,
+                        incoming = inBmp,
                         grade = GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity)
                     )
                 }
@@ -152,11 +197,10 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
             val c = runCatching { Color.parseColor(asset.colorHex ?: "#2678ff") }.getOrDefault(Color.DKGRAY)
             floatArrayOf(Color.red(c) / 255f, Color.green(c) / 255f, Color.blue(c) / 255f, 1f)
         } else null
-        val bmpPair = if (asset.kind == AssetKind.COLOR) null else loadPreviewBitmap(visual, tSec, assetsById)
+        val bmp = if (asset.kind == AssetKind.COLOR) null else loadPreviewBitmap(visual, tSec, assetsById, maxW)
 
         return PreparedFrame.Single(
-            bitmap = bmpPair?.first,
-            ownsBitmap = bmpPair?.second == true,
+            bitmap = bmp,
             flatRgba = flat,
             tx = (anim.x / 100.0).toFloat(),
             ty = (anim.y / 100.0).toFloat(),
@@ -169,89 +213,138 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
         )
     }
 
-    /** Returns `(bitmap, isTransientVideoFrame)` so transient frames can be recycled after GL upload. */
+    fun schedulePrefetch(state: EditorUiState, futureSec: Double, previewScale: Float) {
+        if (futureSec < 0.0 || futureSec > state.durationSec) return
+        val maxW = targetDecodeWidth(previewScale)
+        prefetchExecutor.execute {
+            runCatching {
+                val started = state.resolvedClips
+                val visual = TimelineEngine.activeVisualLayers(started, futureSec, state.trackStates).lastOrNull()
+                    ?: return@execute
+                loadPreviewBitmap(visual, futureSec, state.assetsById, maxW)
+            }
+        }
+    }
+
+    private fun targetDecodeWidth(previewScale: Float): Int = when {
+        previewScale <= 0.30f -> 360
+        previewScale <= 0.60f -> 640
+        else -> 1280
+    }
+
     private fun loadPreviewBitmap(
         rc: ResolvedClip,
         tSec: Double,
-        assetsById: Map<String, MediaAsset>
-    ): Pair<Bitmap, Boolean>? {
+        assetsById: Map<String, MediaAsset>,
+        maxWidth: Int
+    ): Bitmap? {
         val asset = rc.clip.assetId?.let { assetsById[it] } ?: return null
         val path = asset.localPath ?: return null
         if (!File(path).exists()) return null
         return when (asset.kind) {
             AssetKind.IMAGE -> synchronized(imageCache) {
-                val bmp = imageCache.getOrPut(asset.id) {
+                imageCache.getOrPut(asset.id) {
                     BitmapFactory.decodeFile(path) ?: return null
                 }
-                bmp to false
             }
-            AssetKind.VIDEO -> synchronized(retrievers) {
-                val ret = retrievers.getOrPut(asset.id) {
-                    MediaMetadataRetriever().apply { setDataSource(path) }
-                }
+            AssetKind.VIDEO -> {
                 val localT = (tSec - rc.start).coerceAtLeast(0.0)
                 val targetUs = max(0L, ((rc.clip.trimIn + localT * rc.clip.speed) * 1_000_000.0).toLong())
-                val bmp = runCatching {
-                    ret.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                }.getOrNull() ?: return null
-                bmp to true
+                // Bucket to 80 ms (~12.5fps scrubbing grid) for high cache hit rate without recreating frames
+                val bucketUs = (targetUs / 80_000L) * 80_000L
+                val cacheKey = "${asset.id}:$bucketUs:$maxWidth"
+
+                synchronized(videoFrameCache) {
+                    videoFrameCache[cacheKey]?.takeUnless { it.isRecycled }?.let { return it }
+                }
+
+                val decoded = synchronized(retrievers) {
+                    val ret = retrievers.getOrPut(asset.id) {
+                        MediaMetadataRetriever().apply { setDataSource(path) }
+                    }
+                    runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && maxWidth < 1280) {
+                            val maxH = (maxWidth * 9f / 16f).roundToInt().coerceAtLeast(180)
+                            ret.getScaledFrameAtTime(
+                                bucketUs,
+                                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                maxWidth,
+                                maxH
+                            )
+                        } else {
+                            ret.getFrameAtTime(bucketUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        }
+                    }.getOrNull()
+                } ?: return null
+
+                synchronized(videoFrameCache) {
+                    val prev = videoFrameCache.put(cacheKey, decoded)
+                    if (prev != null) cachedBytes -= prev.allocationByteCount.toLong()
+                    cachedBytes += decoded.allocationByteCount.toLong()
+                }
+                decoded
             }
             else -> null
         }
     }
 
-    private fun recycleOwned(frame: PreparedFrame?) {
-        when (frame) {
-            is PreparedFrame.Single -> if (frame.ownsBitmap) frame.bitmap?.takeUnless { it.isRecycled }?.recycle()
-            is PreparedFrame.Transition -> {
-                if (frame.ownsOutgoing) frame.outgoing?.takeUnless { it.isRecycled }?.recycle()
-                if (frame.ownsIncoming) frame.incoming?.takeUnless { it.isRecycled }?.recycle()
+    fun renderFrame(frame: PreparedFrame) {
+        lastSubmittedFrame = frame
+        pendingFrame.set(frame)
+        scheduleDrain()
+    }
+
+    private fun scheduleDrain() {
+        if (!drainScheduled.compareAndSet(false, true)) return
+        glExecutor.execute {
+            try {
+                while (true) {
+                    val frame = pendingFrame.getAndSet(null) ?: break
+                    drawNow(frame)
+                }
+            } finally {
+                drainScheduled.set(false)
+                if (pendingFrame.get() != null) {
+                    scheduleDrain()
+                }
             }
-            else -> Unit
         }
     }
 
-    fun renderFrame(frame: PreparedFrame) {
-        val prev = lastFrame
-        lastFrame = frame
-        glExecutor.execute {
-            val core = eglCore ?: return@execute
-            val surf = eglSurface ?: return@execute
-            val r = renderer ?: return@execute
-            runCatching {
-                core.makeCurrent(surf)
-                r.clear(surfaceW, surfaceH)
-                when (frame) {
-                    is PreparedFrame.Empty -> Unit
-                    is PreparedFrame.Single -> r.drawClip(
-                        viewportW = surfaceW,
-                        viewportH = surfaceH,
-                        bitmap = frame.bitmap?.takeUnless { it.isRecycled },
-                        flatColorRgba = frame.flatRgba,
-                        tx = frame.tx,
-                        ty = frame.ty,
-                        rotZDeg = frame.rotZDeg,
-                        scaleX = frame.scaleX,
-                        scaleY = frame.scaleY,
-                        grade = frame.grade,
-                        animation = frame.animation,
-                        animProgress = frame.animProgress
-                    )
-                    is PreparedFrame.Transition -> r.drawTransition(
-                        viewportW = surfaceW,
-                        viewportH = surfaceH,
-                        transition = frame.effect,
-                        rawProgress = frame.progress,
-                        outgoing = frame.outgoing?.takeUnless { it.isRecycled },
-                        incoming = frame.incoming?.takeUnless { it.isRecycled },
-                        grade = frame.grade
-                    )
-                }
-                core.swapBuffers(surf)
+    private fun drawNow(frame: PreparedFrame) {
+        val core = eglCore ?: return
+        val surf = eglSurface ?: return
+        val r = renderer ?: return
+        runCatching {
+            core.makeCurrent(surf)
+            r.clear(surfaceW, surfaceH)
+            when (frame) {
+                is PreparedFrame.Empty -> Unit
+                is PreparedFrame.Single -> r.drawClip(
+                    viewportW = surfaceW,
+                    viewportH = surfaceH,
+                    bitmap = frame.bitmap?.takeUnless { it.isRecycled },
+                    flatColorRgba = frame.flatRgba,
+                    tx = frame.tx,
+                    ty = frame.ty,
+                    rotZDeg = frame.rotZDeg,
+                    scaleX = frame.scaleX,
+                    scaleY = frame.scaleY,
+                    grade = frame.grade,
+                    animation = frame.animation,
+                    animProgress = frame.animProgress
+                )
+                is PreparedFrame.Transition -> r.drawTransition(
+                    viewportW = surfaceW,
+                    viewportH = surfaceH,
+                    transition = frame.effect,
+                    rawProgress = frame.progress,
+                    outgoing = frame.outgoing?.takeUnless { it.isRecycled },
+                    incoming = frame.incoming?.takeUnless { it.isRecycled },
+                    grade = frame.grade
+                )
             }
-            if (prev != null && prev !== frame) {
-                recycleOwned(prev)
-            }
+            core.swapBuffers(surf)
         }
     }
 
@@ -268,14 +361,14 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                 eglSurface = surf
                 renderer = r
             }
-            lastFrame?.let { renderFrame(it) }
+            drawNow(lastSubmittedFrame)
         }
     }
 
     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
         surfaceW = max(1, width)
         surfaceH = max(1, height)
-        lastFrame?.let { renderFrame(it) }
+        renderFrame(lastSubmittedFrame)
     }
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
@@ -293,9 +386,9 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
     override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
 
     fun release() {
+        prefetchExecutor.shutdownNow()
         glExecutor.execute {
-            recycleOwned(lastFrame)
-            lastFrame = null
+            pendingFrame.set(null)
             renderer?.release()
             renderer = null
             eglCore?.releaseSurface(eglSurface)
@@ -309,6 +402,10 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
             synchronized(imageCache) {
                 imageCache.values.forEach { runCatching { it.recycle() } }
                 imageCache.clear()
+            }
+            synchronized(videoFrameCache) {
+                videoFrameCache.clear()
+                cachedBytes = 0L
             }
         }
         glExecutor.shutdown()

@@ -57,7 +57,21 @@ data class EditorUiState(
     val effectErrors: List<String> = emptyList(),
     val activeLookId: String? = null,
     val activeTransitionId: String? = null,
-    val useGpuExport: Boolean = true
+    val useGpuExport: Boolean = true,
+    // Fold Edit Pro / Premiere Pro workflow state
+    val snapEnabled: Boolean = true,
+    val linkedSelection: Boolean = true,
+    val targetedTracks: Set<TimelineTrack> = setOf(TimelineTrack.VIDEO, TimelineTrack.AUDIO),
+    val syncLockedTracks: Set<TimelineTrack> = TimelineTrack.entries.toSet(),
+    val sourcePatchVideo: TimelineTrack = TimelineTrack.VIDEO,
+    val sourcePatchAudio: TimelineTrack = TimelineTrack.AUDIO,
+    val markInSec: Double? = null,
+    val markOutSec: Double? = null,
+    val playbackRate: Double = 1.0,
+    val loopPlayback: Boolean = false,
+    val previewResLabel: String = "Full",
+    val previewScale: Float = 1f,
+    val clipboardClip: TimelineClip? = null
 ) {
     val assetsById: Map<String, MediaAsset> get() = assets.associateBy { it.id }
     val resolvedClips: List<ResolvedClip> get() = TimelineEngine.starts(clips, assetsById)
@@ -122,7 +136,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             canRedo = redoStack.isNotEmpty(),
             effects = cur.effects,
             effectErrors = cur.effectErrors,
-            useGpuExport = cur.useGpuExport
+            useGpuExport = cur.useGpuExport,
+            clipboardClip = cur.clipboardClip,
+            snapEnabled = cur.snapEnabled,
+            previewResLabel = cur.previewResLabel,
+            previewScale = cur.previewScale
         )
         recalc()
     }
@@ -136,9 +154,57 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             canRedo = redoStack.isNotEmpty(),
             effects = cur.effects,
             effectErrors = cur.effectErrors,
-            useGpuExport = cur.useGpuExport
+            useGpuExport = cur.useGpuExport,
+            clipboardClip = cur.clipboardClip,
+            snapEnabled = cur.snapEnabled,
+            previewResLabel = cur.previewResLabel,
+            previewScale = cur.previewScale
         )
         recalc()
+    }
+
+    fun toggleSnap() {
+        val next = !_ui.value.snapEnabled
+        _ui.value = _ui.value.copy(snapEnabled = next)
+        toast(if (next) "Snap: ON" else "Snap: OFF")
+    }
+
+    fun toggleLinkedSelection() {
+        val next = !_ui.value.linkedSelection
+        _ui.value = _ui.value.copy(linkedSelection = next)
+        toast(if (next) "Linked Selection: ON" else "Linked Selection: OFF")
+    }
+
+    fun toggleLoopPlayback() {
+        val next = !_ui.value.loopPlayback
+        _ui.value = _ui.value.copy(loopPlayback = next)
+        toast(if (next) "Loop: ON" else "Loop: OFF")
+    }
+
+    fun setPreviewResolution(label: String) {
+        val scale = when (label) {
+            "1/4" -> 0.25f
+            "1/2" -> 0.50f
+            else -> 1f
+        }
+        _ui.value = _ui.value.copy(previewResLabel = label, previewScale = scale)
+    }
+
+    fun toggleTrackTarget(track: TimelineTrack) {
+        val cur = _ui.value.targetedTracks
+        val next = if (track in cur) cur - track else cur + track
+        _ui.value = _ui.value.copy(targetedTracks = next)
+    }
+
+    fun toggleSyncLock(track: TimelineTrack) {
+        val cur = _ui.value.syncLockedTracks
+        val next = if (track in cur) cur - track else cur + track
+        _ui.value = _ui.value.copy(syncLockedTracks = next)
+    }
+
+    fun setSourcePatch(track: TimelineTrack) {
+        if (track.isVisual) _ui.value = _ui.value.copy(sourcePatchVideo = track)
+        else if (track.isAudio) _ui.value = _ui.value.copy(sourcePatchAudio = track)
     }
 
     fun toggleTrackLock(track: TimelineTrack) {
@@ -245,8 +311,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun addToTimeline(asset: MediaAsset) {
         snap()
-        val track = if (asset.kind.id == "audio") TimelineTrack.AUDIO else TimelineTrack.VIDEO
-        val end = _ui.value.resolvedClips.filter { it.clip.track == track }.maxOfOrNull { it.end } ?: 0.0
+        val s = _ui.value
+        val track = if (asset.kind.id == "audio") s.sourcePatchAudio else s.sourcePatchVideo
+        val end = s.resolvedClips.filter { it.clip.track == track }.maxOfOrNull { it.end } ?: 0.0
         val clip = TimelineClip(
             id = generateUid(),
             assetId = asset.id,
@@ -256,7 +323,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             trimOut = asset.durationSec,
             label = asset.name
         )
-        _ui.value = _ui.value.copy(clips = _ui.value.clips + clip, selectedClipId = clip.id)
+        _ui.value = s.copy(clips = s.clips + clip, selectedClipId = clip.id)
         recalc()
     }
 
@@ -269,8 +336,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             startAt = start,
             trimIn = 0.0,
             trimOut = 3.0,
-            text = "Text",
-            label = "Text"
+            text = "Title",
+            label = "Title"
         )
         _ui.value = _ui.value.copy(clips = _ui.value.clips + clip, selectedClipId = clip.id)
         recalc()
@@ -290,18 +357,89 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         recalc()
     }
 
+    fun resetClipTransform() {
+        val clip = _ui.value.selectedClip ?: return
+        snap()
+        updateSelected { it.copy(scale = 100.0, x = 0.0, y = 0.0, rotation = 0.0, opacity = 100.0, flipH = false, flipV = false) }
+        toast("Reset Motion: ${clip.label}")
+    }
+
+    fun resetClipColor() {
+        if (_ui.value.selectedClip == null) return
+        snap()
+        updateSelected { it.copy(filters = com.editpro.model.ClipFilters()) }
+        toast("Reset Lumetri Color")
+    }
+
+    fun toggleKeyframeAtPlayhead() {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        val localT = (s.playheadSec - clip.startAt).coerceAtLeast(0.0)
+        val existingIdx = clip.keyframes.indexOfFirst { abs(it.time - localT) < 0.06 }
+        snap()
+        if (existingIdx >= 0) {
+            updateSelected { c -> c.copy(keyframes = c.keyframes.filterIndexed { i, _ -> i != existingIdx }) }
+            toast("Keyframe removed")
+        } else {
+            val anim = TimelineEngine.animatedProps(clip, localT)
+            val kf = com.editpro.model.Keyframe(
+                time = localT,
+                scale = anim.scale,
+                opacity = anim.opacity,
+                rotation = anim.rotation,
+                x = anim.x,
+                y = anim.y,
+                filters = anim.filters
+            )
+            updateSelected { c -> c.copy(keyframes = (c.keyframes + kf).sortedBy { it.time }) }
+            toast("Keyframe added")
+        }
+    }
+
+    fun jumpKeyframe(direction: Int) {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (clip.keyframes.isEmpty()) return
+        val localT = s.playheadSec - clip.startAt
+        val sorted = clip.keyframes.map { it.time }.sorted()
+        val targetLocal = if (direction < 0) {
+            sorted.lastOrNull { it < localT - 0.02 } ?: sorted.first()
+        } else {
+            sorted.firstOrNull { it > localT + 0.02 } ?: sorted.last()
+        }
+        seek(clip.startAt + targetLocal)
+    }
+
     fun moveClip(id: String, track: TimelineTrack, startAt: Double) {
-        _ui.value = _ui.value.copy(
-            clips = _ui.value.clips.map {
-                if (it.id == id) it.copy(track = track, startAt = max(0.0, startAt)) else it
-            }
+        val s = _ui.value
+        if (s.trackStates[track]?.locked == true) return
+        val moved = s.clips.find { it.id == id } ?: return
+        if (s.trackStates[moved.track]?.locked == true) return
+        val dur = TimelineEngine.clipDuration(moved, s.assetsById)
+        val resolved = TimelineEngine.resolveTimelineStart(
+            desired = max(0.0, startAt),
+            duration = dur,
+            track = track,
+            clipId = id,
+            scalePxPerSec = 42.0,
+            direction = startAt - moved.startAt,
+            allClips = s.clips,
+            assetsById = s.assetsById,
+            playhead = s.playheadSec,
+            magneticSnap = s.snapEnabled
+        )
+        _ui.value = s.copy(
+            clips = s.clips.map { if (it.id == id) it.copy(track = track, startAt = resolved) else it }
         )
         recalc()
     }
 
     fun trimClip(id: String, newStart: Double, newEnd: Double) {
-        _ui.value = _ui.value.copy(
-            clips = _ui.value.clips.map { c ->
+        val s = _ui.value
+        val target = s.clips.find { it.id == id } ?: return
+        if (s.trackStates[target.track]?.locked == true) return
+        _ui.value = s.copy(
+            clips = s.clips.map { c ->
                 if (c.id != id) return@map c
                 val deltaStart = newStart - c.startAt
                 val newTrimIn = (c.trimIn + deltaStart * c.speed).coerceAtLeast(0.0)
@@ -312,32 +450,123 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         recalc()
     }
 
+    fun rippleTrimTail(id: String, newEnd: Double) {
+        val s = _ui.value
+        val target = s.clips.find { it.id == id } ?: return
+        if (s.trackStates[target.track]?.locked == true) return
+        _ui.value = s.copy(clips = PremiereEditOps.rippleTrimTail(s.clips, id, newEnd, s.assetsById))
+        recalc()
+    }
+
+    fun rollingEdit(leftId: String, rightId: String, cutSec: Double) {
+        val s = _ui.value
+        _ui.value = s.copy(clips = PremiereEditOps.rollingEdit(s.clips, leftId, rightId, cutSec, s.assetsById))
+        recalc()
+    }
+
+    fun slipClip(id: String, deltaSec: Double) {
+        val s = _ui.value
+        val target = s.clips.find { it.id == id } ?: return
+        if (s.trackStates[target.track]?.locked == true) return
+        _ui.value = s.copy(
+            clips = s.clips.map { if (it.id == id) PremiereEditOps.slipClip(it, deltaSec, s.assetsById) else it }
+        )
+        recalc()
+    }
+
+    fun rateStretchClip(id: String, newEnd: Double) {
+        val s = _ui.value
+        val target = s.clips.find { it.id == id } ?: return
+        if (s.trackStates[target.track]?.locked == true) return
+        _ui.value = s.copy(
+            clips = s.clips.map { if (it.id == id) PremiereEditOps.rateStretch(it, newEnd, s.assetsById) else it }
+        )
+        recalc()
+    }
+
     // ---------------------------------------------------------------- editing
 
-    fun splitAtPlayhead() {
+    fun splitClipAt(clipId: String, timeSec: Double) {
         val s = _ui.value
-        val clip = s.selectedClip ?: return
-        val resolved = s.resolvedClips.find { it.clip.id == clip.id } ?: return
-        val t = s.playheadSec
-        if (t <= resolved.start + 0.05 || t >= resolved.end - 0.05) {
-            toast("Playhead is outside the clip")
+        val clip = s.clips.find { it.id == clipId } ?: return
+        if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
+        val split = PremiereEditOps.splitClip(clip, timeSec, s.assetsById) ?: run {
+            toast("Click inside the clip to split")
             return
         }
         snap()
-        val localSec = (t - resolved.start) * clip.speed
-        val cut = clip.trimIn + localSec
-        val left = clip.copy(id = generateUid(), trimOut = cut)
-        val right = clip.copy(id = generateUid(), startAt = t, trimIn = cut)
         _ui.value = _ui.value.copy(
-            clips = _ui.value.clips.flatMap { if (it.id == clip.id) listOf(left, right) else listOf(it) },
-            selectedClipId = right.id
+            clips = s.clips.flatMap { if (it.id == clip.id) listOf(split.first, split.second) else listOf(it) },
+            selectedClipId = split.second.id
         )
         recalc()
-        toast("Split")
+        toast("Razor cut")
+    }
+
+    fun splitAtPlayhead() {
+        val s = _ui.value
+        val selected = s.selectedClip
+        if (selected != null) {
+            splitClipAt(selected.id, s.playheadSec)
+            return
+        }
+        // Fallback like Premiere Ctrl+K: cut clips under playhead on targeted tracks
+        razorAtTime(s.playheadSec, s.targetedTracks)
+    }
+
+    fun razorAllAtPlayhead() {
+        razorAtTime(_ui.value.playheadSec, null)
+    }
+
+    private fun razorAtTime(timeSec: Double, tracks: Set<TimelineTrack>?) {
+        val s = _ui.value
+        var cuts = 0
+        var lastRight: String? = null
+        val newClips = s.clips.flatMap { c ->
+            val allowed = (tracks == null || c.track in tracks) && s.trackStates[c.track]?.locked != true
+            val pair = if (allowed) PremiereEditOps.splitClip(c, timeSec, s.assetsById) else null
+            if (pair != null) {
+                cuts++
+                lastRight = pair.second.id
+                listOf(pair.first, pair.second)
+            } else listOf(c)
+        }
+        if (cuts == 0) {
+            toast("No clip at playhead")
+            return
+        }
+        snap()
+        _ui.value = _ui.value.copy(clips = newClips, selectedClipId = lastRight ?: s.selectedClipId)
+        recalc()
+        toast(if (cuts == 1) "Add Edit (1 cut)" else "Add Edit ($cuts cuts)")
+    }
+
+    fun trimHeadToPlayhead() {
+        val s = _ui.value
+        val target = s.selectedClip ?: s.playheadResolved.firstOrNull { it.clip.track in s.targetedTracks }?.clip ?: return
+        val updated = PremiereEditOps.rippleTrimHeadToPlayhead(s.clips, target.id, s.playheadSec, s.assetsById)
+        if (updated === s.clips) { toast("Move playhead inside clip"); return }
+        snap()
+        _ui.value = _ui.value.copy(clips = updated, selectedClipId = target.id)
+        recalc()
+        toast("Ripple trim head (Q)")
+    }
+
+    fun trimTailToPlayhead() {
+        val s = _ui.value
+        val target = s.selectedClip ?: s.playheadResolved.firstOrNull { it.clip.track in s.targetedTracks }?.clip ?: return
+        val updated = PremiereEditOps.rippleTrimTailToPlayhead(s.clips, target.id, s.playheadSec, s.assetsById)
+        if (updated === s.clips) { toast("Move playhead inside clip"); return }
+        snap()
+        _ui.value = _ui.value.copy(clips = updated, selectedClipId = target.id)
+        recalc()
+        toast("Ripple trim tail (W)")
     }
 
     fun deleteSelected() {
         val id = _ui.value.selectedClipId ?: return
+        val clip = _ui.value.selectedClip ?: return
+        if (_ui.value.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
         snap()
         _ui.value = _ui.value.copy(
             clips = _ui.value.clips.filterNot { it.id == id },
@@ -355,20 +584,94 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         recalc()
     }
 
+    fun copySelected() {
+        val clip = _ui.value.selectedClip ?: return
+        _ui.value = _ui.value.copy(clipboardClip = clip)
+        toast("Copied ${clip.label}")
+    }
+
+    fun cutSelected() {
+        val clip = _ui.value.selectedClip ?: return
+        _ui.value = _ui.value.copy(clipboardClip = clip)
+        deleteSelected()
+        toast("Cut ${clip.label}")
+    }
+
+    fun pasteAtPlayhead() {
+        val src = _ui.value.clipboardClip ?: return
+        snap()
+        val copy = src.copy(id = generateUid(), startAt = _ui.value.playheadSec)
+        _ui.value = _ui.value.copy(clips = _ui.value.clips + copy, selectedClipId = copy.id)
+        recalc()
+        toast("Pasted ${src.label}")
+    }
+
     fun rippleDeleteSelected() {
         val s = _ui.value
         val clip = s.selectedClip ?: return
+        if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
         val resolved = s.resolvedClips.find { it.clip.id == clip.id } ?: return
         val gap = resolved.duration
         snap()
         _ui.value = _ui.value.copy(
             clips = s.clips.filterNot { it.id == clip.id }.map { c ->
-                if (c.track == clip.track && c.startAt >= resolved.end) c.copy(startAt = c.startAt - gap) else c
+                if (c.track == clip.track && c.startAt >= resolved.end) c.copy(startAt = max(0.0, c.startAt - gap)) else c
             },
             selectedClipId = null
         )
         recalc()
         toast("Ripple delete")
+    }
+
+    // ------------------------------------------------------------- in/out & nav
+
+    fun setMarkIn() {
+        val s = _ui.value
+        val t = s.playheadSec.coerceIn(0.0, max(0.0, s.durationSec))
+        val out = s.markOutSec?.takeIf { it > t }
+        _ui.value = s.copy(
+            markInSec = t,
+            markOutSec = out,
+            exportSettings = s.exportSettings.copy(rangeInSec = t, rangeOutSec = out)
+        )
+        toast("Mark In")
+    }
+
+    fun setMarkOut() {
+        val s = _ui.value
+        val t = s.playheadSec.coerceIn(0.0, max(0.0, s.durationSec))
+        val inp = s.markInSec?.takeIf { it < t }
+        _ui.value = s.copy(
+            markInSec = inp,
+            markOutSec = t,
+            exportSettings = s.exportSettings.copy(rangeInSec = inp, rangeOutSec = t)
+        )
+        toast("Mark Out")
+    }
+
+    fun clearInOut() {
+        val s = _ui.value
+        _ui.value = s.copy(
+            markInSec = null,
+            markOutSec = null,
+            exportSettings = s.exportSettings.copy(rangeInSec = null, rangeOutSec = null)
+        )
+        toast("Cleared In / Out")
+    }
+
+    fun goToIn() { _ui.value.markInSec?.let { seek(it) } ?: seek(0.0) }
+    fun goToOut() { _ui.value.markOutSec?.let { seek(it) } ?: seek(_ui.value.durationSec) }
+
+    fun jumpPrevEdit() {
+        val s = _ui.value
+        val pts = PremiereEditOps.editPoints(s.clips, s.assetsById, s.targetedTracks.ifEmpty { null })
+        seek(PremiereEditOps.prevEditPoint(pts, s.playheadSec))
+    }
+
+    fun jumpNextEdit() {
+        val s = _ui.value
+        val pts = PremiereEditOps.editPoints(s.clips, s.assetsById, s.targetedTracks.ifEmpty { null })
+        seek(PremiereEditOps.nextEditPoint(pts, s.playheadSec, s.durationSec))
     }
 
     // -------------------------------------------------------------- transport
@@ -382,32 +685,94 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * Premiere **J / K / L** dynamic shuttle:
+     * - `-1` (J): reverse 1x → 2x → 4x
+     * - `0` (K): stop
+     * - `+1` (L): forward 1x → 2x → 4x
+     */
+    fun shuttle(direction: Int) {
+        val s = _ui.value
+        if (direction == 0) {
+            pause()
+            _ui.value = _ui.value.copy(playbackRate = 1.0)
+            return
+        }
+        val nextRate = if (!s.isPlaying) {
+            direction.toDouble()
+        } else if ((direction > 0 && s.playbackRate > 0) || (direction < 0 && s.playbackRate < 0)) {
+            val mag = when {
+                abs(s.playbackRate) < 1.5 -> 2.0
+                abs(s.playbackRate) < 3.0 -> 4.0
+                else -> 4.0
+            }
+            direction * mag
+        } else {
+            direction.toDouble()
+        }
+        _ui.value = s.copy(playbackRate = nextRate)
+        toast("Shuttle ${if (nextRate > 0) "+" else ""}${nextRate.toInt()}x")
+        startPlayback(nextRate)
+    }
+
     fun togglePlay() {
         val s = _ui.value
         if (s.isPlaying) { pause(); return }
+        _ui.value = s.copy(playbackRate = 1.0)
+        startPlayback(1.0)
+    }
+
+    private fun startPlayback(rate: Double) {
+        val s = _ui.value
         if (s.durationSec <= 0.0) { toast("Add a clip first"); return }
-        if (s.playheadSec >= s.durationSec - 0.02) _ui.value = _ui.value.copy(playheadSec = 0.0)
+        if (rate > 0 && s.playheadSec >= s.durationSec - 0.02) {
+            _ui.value = _ui.value.copy(playheadSec = s.markInSec ?: 0.0)
+        } else if (rate < 0 && s.playheadSec <= 0.02) {
+            _ui.value = _ui.value.copy(playheadSec = s.markOutSec ?: s.durationSec)
+        }
         playAnchorSec = _ui.value.playheadSec
         playAnchorNanos = System.nanoTime()
-        _ui.value = _ui.value.copy(isPlaying = true)
+        _ui.value = _ui.value.copy(isPlaying = true, playbackRate = rate)
         playJob?.cancel()
         playJob = viewModelScope.launch {
             var lastWritten = playAnchorSec
             while (isActive && _ui.value.isPlaying) {
                 delay(16)
                 val cur = _ui.value
+                val r = cur.playbackRate
                 if (abs(cur.playheadSec - lastWritten) > 0.05) {
                     playAnchorSec = cur.playheadSec
                     playAnchorNanos = System.nanoTime()
                 }
                 val elapsed = (System.nanoTime() - playAnchorNanos) / 1_000_000_000.0
-                val next = playAnchorSec + elapsed
-                if (next >= cur.durationSec) {
-                    _ui.value = cur.copy(playheadSec = cur.durationSec, isPlaying = false)
-                    break
+                val next = playAnchorSec + elapsed * r
+                val boundStart = cur.markInSec ?: 0.0
+                val boundEnd = cur.markOutSec ?: cur.durationSec
+                if (r > 0 && next >= boundEnd) {
+                    if (cur.loopPlayback && boundEnd > boundStart) {
+                        playAnchorSec = boundStart
+                        playAnchorNanos = System.nanoTime()
+                        _ui.value = cur.copy(playheadSec = boundStart)
+                        lastWritten = boundStart
+                    } else {
+                        _ui.value = cur.copy(playheadSec = boundEnd, isPlaying = false, playbackRate = 1.0)
+                        break
+                    }
+                } else if (r < 0 && next <= boundStart) {
+                    if (cur.loopPlayback && boundEnd > boundStart) {
+                        playAnchorSec = boundEnd
+                        playAnchorNanos = System.nanoTime()
+                        _ui.value = cur.copy(playheadSec = boundEnd)
+                        lastWritten = boundEnd
+                    } else {
+                        _ui.value = cur.copy(playheadSec = boundStart, isPlaying = false, playbackRate = 1.0)
+                        break
+                    }
+                } else {
+                    val clamped = next.coerceIn(0.0, max(0.0, cur.durationSec))
+                    _ui.value = cur.copy(playheadSec = clamped)
+                    lastWritten = clamped
                 }
-                _ui.value = cur.copy(playheadSec = next)
-                lastWritten = next
             }
         }
     }

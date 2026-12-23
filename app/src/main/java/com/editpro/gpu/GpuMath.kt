@@ -69,7 +69,16 @@ object GpuMath {
         val vignette: Float = 0f,
         val opacity: Float = 1f,
         val sepia: Float = 0f,
-        val invert: Float = 0f
+        val invert: Float = 0f,
+        val liftR: Float = 0f,
+        val liftG: Float = 0f,
+        val liftB: Float = 0f,
+        val gammaR: Float = 0f,
+        val gammaG: Float = 0f,
+        val gammaB: Float = 0f,
+        val gainR: Float = 0f,
+        val gainG: Float = 0f,
+        val gainB: Float = 0f
     )
 
     fun resolveGrade(
@@ -93,7 +102,16 @@ object GpuMath {
             vignette = vignette.toFloat(),
             opacity = (opacityPct / 100.0).toFloat().coerceIn(0f, 1f),
             sepia = (filters.sepia / 100.0).toFloat().coerceIn(0f, 1f),
-            invert = (filters.invert / 100.0).toFloat().coerceIn(0f, 1f)
+            invert = (filters.invert / 100.0).toFloat().coerceIn(0f, 1f),
+            liftR = ((filters.liftR + filters.liftY) / 100.0).toFloat().coerceIn(-0.6f, 0.6f),
+            liftG = ((filters.liftG + filters.liftY) / 100.0).toFloat().coerceIn(-0.6f, 0.6f),
+            liftB = ((filters.liftB + filters.liftY) / 100.0).toFloat().coerceIn(-0.6f, 0.6f),
+            gammaR = ((filters.gammaR + filters.gammaY) / 100.0).toFloat().coerceIn(-0.6f, 0.6f),
+            gammaG = ((filters.gammaG + filters.gammaY) / 100.0).toFloat().coerceIn(-0.6f, 0.6f),
+            gammaB = ((filters.gammaB + filters.gammaY) / 100.0).toFloat().coerceIn(-0.6f, 0.6f),
+            gainR = ((filters.gainR + filters.gainY) / 100.0).toFloat().coerceIn(-0.6f, 0.6f),
+            gainG = ((filters.gainG + filters.gainY) / 100.0).toFloat().coerceIn(-0.6f, 0.6f),
+            gainB = ((filters.gainB + filters.gainY) / 100.0).toFloat().coerceIn(-0.6f, 0.6f)
         )
     }
 

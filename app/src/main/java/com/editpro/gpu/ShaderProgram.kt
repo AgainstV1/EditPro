@@ -27,6 +27,9 @@ class ShaderProgram(private val externalOes: Boolean = false) {
     val uOpacity: Int
     val uSepia: Int
     val uInvert: Int
+    val uLift: Int
+    val uGamma: Int
+    val uGain: Int
     val uUseLighting: Int
     val uFlatColor: Int
     val uUseFlatColor: Int
@@ -71,6 +74,9 @@ class ShaderProgram(private val externalOes: Boolean = false) {
         uOpacity = GLES20.glGetUniformLocation(prog, "uOpacity")
         uSepia = GLES20.glGetUniformLocation(prog, "uSepia")
         uInvert = GLES20.glGetUniformLocation(prog, "uInvert")
+        uLift = GLES20.glGetUniformLocation(prog, "uLift")
+        uGamma = GLES20.glGetUniformLocation(prog, "uGamma")
+        uGain = GLES20.glGetUniformLocation(prog, "uGain")
         uUseLighting = GLES20.glGetUniformLocation(prog, "uUseLighting")
         uFlatColor = GLES20.glGetUniformLocation(prog, "uFlatColor")
         uUseFlatColor = GLES20.glGetUniformLocation(prog, "uUseFlatColor")
@@ -90,6 +96,9 @@ class ShaderProgram(private val externalOes: Boolean = false) {
         GLES20.glUniform1f(uOpacity, grade.opacity)
         GLES20.glUniform1f(uSepia, grade.sepia)
         GLES20.glUniform1f(uInvert, grade.invert)
+        GLES20.glUniform3f(uLift, grade.liftR, grade.liftG, grade.liftB)
+        GLES20.glUniform3f(uGamma, grade.gammaR, grade.gammaG, grade.gammaB)
+        GLES20.glUniform3f(uGain, grade.gainR, grade.gainG, grade.gainB)
     }
 
     fun release() {
@@ -125,6 +134,9 @@ class ShaderProgram(private val externalOes: Boolean = false) {
             uniform float uOpacity;
             uniform float uSepia;
             uniform float uInvert;
+            uniform vec3 uLift;
+            uniform vec3 uGamma;
+            uniform vec3 uGain;
             uniform float uUseLighting;
             uniform vec4 uFlatColor;
             uniform float uUseFlatColor;
@@ -137,6 +149,15 @@ class ShaderProgram(private val externalOes: Boolean = false) {
                 // Brightness & contrast around mid-grey
                 col = (col - 0.5) * uContrast + 0.5;
                 col *= uBrightness;
+
+                // 3-Way Lift / Gamma / Gain color wheels (Premiere Lumetri style)
+                float lumaRaw = clamp(dot(col, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+                float wLift = (1.0 - lumaRaw) * (1.0 - lumaRaw);
+                float wGain = lumaRaw * lumaRaw;
+                float wGamma = clamp(1.0 - wLift - wGain, 0.0, 1.0);
+                col += uLift * wLift * 0.45;
+                col += uGamma * wGamma * 0.45;
+                col *= (vec3(1.0) + uGain * wGain * 0.65);
 
                 // Saturation (Rec.709)
                 float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));

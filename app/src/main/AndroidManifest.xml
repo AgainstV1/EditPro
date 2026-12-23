@@ -3,7 +3,7 @@
 
     <application
         android:allowBackup="true"
-        android:label="EditPro"
+        android:label="Fold Edit Pro"
         android:supportsRtl="true"
         android:theme="@style/Theme.EditPro">
         <activity

@@ -178,14 +178,29 @@ class EditProGlRenderer {
         }
     }
 
+    private var vertexBuffer: FloatBuffer? = null
+
+    private fun acquireVertexBuffer(vertices: FloatArray): FloatBuffer {
+        val existing = vertexBuffer
+        val buf = if (existing == null || existing.capacity() < vertices.size) {
+            val newCap = max(vertices.size, 1024)
+            ByteBuffer.allocateDirect(newCap * 4)
+                .order(ByteOrder.nativeOrder())
+                .asFloatBuffer()
+                .also { vertexBuffer = it }
+        } else {
+            existing
+        }
+        buf.clear()
+        buf.put(vertices)
+        buf.flip()
+        return buf
+    }
+
     private fun drawMesh(program: ShaderProgram, vertices: FloatArray, vertexCount: Int) {
         if (vertexCount <= 0) return
         val strideBytes = PrimitiveGeometry.FLOATS_PER_VERTEX * 4
-        val buf: FloatBuffer = ByteBuffer.allocateDirect(vertices.size * 4)
-            .order(ByteOrder.nativeOrder())
-            .asFloatBuffer()
-            .put(vertices)
-        buf.position(0)
+        val buf = acquireVertexBuffer(vertices)
 
         buf.position(0)
         GLES20.glEnableVertexAttribArray(program.aPosition)
@@ -211,6 +226,7 @@ class EditProGlRenderer {
         if (ids.isNotEmpty()) GLES20.glDeleteTextures(ids.size, ids, 0)
         texPrimary = 0
         texSecondary = 0
+        vertexBuffer = null
         program2d?.release()
         program2d = null
         programOes?.release()
