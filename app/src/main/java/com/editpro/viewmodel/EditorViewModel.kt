@@ -320,6 +320,40 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     // ---------------------------------------------------------------- AI presets & custom fonts
 
+    fun importAssetFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val text = withContext(Dispatchers.IO) {
+                runCatching { app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } }.getOrNull()
+            }
+            if (text.isNullOrBlank()) { toast("Unreadable MotionPro file"); return@launch }
+            val format = runCatching { org.json.JSONObject(text).optString("format", "") }.getOrDefault("")
+            when (format) {
+                "editpro-effect" -> when (val r = EffectLibrary.importEffect(app, text)) {
+                    is com.editpro.effects.EffectParseResult.Ok -> {
+                        val loaded = EffectLibrary.load(app)
+                        _ui.value = _ui.value.copy(effects = loaded.effects, effectErrors = loaded.errors)
+                        toast("Imported ${r.effect.name} from MotionPro")
+                    }
+                    is com.editpro.effects.EffectParseResult.Failed -> {
+                        toast(r.errors.firstOrNull() ?: "Invalid effect JSON")
+                    }
+                }
+                "editpro-transition" -> when (val r = com.editpro.gpu.SimpleTransitionLibrary.importTransition(app, text)) {
+                    is com.editpro.gpu.SimpleTransitionLibrary.Result.Ok -> {
+                        val loaded = com.editpro.gpu.SimpleTransitionLibrary.load(app)
+                        _ui.value = _ui.value.copy(simpleTransitions = loaded.transitions)
+                        toast("Imported ${r.transition.label} from MotionPro")
+                    }
+                    is com.editpro.gpu.SimpleTransitionLibrary.Result.Failed -> {
+                        toast(r.errors.firstOrNull() ?: "Invalid transition JSON")
+                    }
+                }
+                else -> importPresetFromUri(uri)
+            }
+        }
+    }
+
     fun importPresetFromUri(uri: Uri) {
         viewModelScope.launch {
             val app = getApplication<Application>()

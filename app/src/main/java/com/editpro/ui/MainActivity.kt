@@ -1,5 +1,7 @@
 package com.editpro.ui
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -7,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -16,15 +19,25 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.editpro.viewmodel.EditorViewModel
 
 class MainActivity : ComponentActivity() {
+    private var pendingBridgeUri by mutableStateOf<Uri?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableHighRefreshRate()
+        captureBridgeIntent(intent)
         setContent {
             val vm: EditorViewModel = viewModel()
             val state by vm.ui.collectAsState()
             var inEditor by remember { mutableStateOf(false) }
             var projectVersion by remember { mutableStateOf(0) }
             var pendingImportBin by remember { mutableStateOf<String?>(null) }
+
+            LaunchedEffect(pendingBridgeUri) {
+                pendingBridgeUri?.let { uri ->
+                    vm.importAssetFromUri(uri)
+                    pendingBridgeUri = null
+                }
+            }
 
             val picker = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenMultipleDocuments()
@@ -75,6 +88,17 @@ class MainActivity : ComponentActivity() {
                     }
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        captureBridgeIntent(intent)
+    }
+
+    private fun captureBridgeIntent(intent: Intent?) {
+        if (intent?.action == "com.editpro.action.IMPORT_ASSET") {
+            intent.data?.let { pendingBridgeUri = it }
         }
     }
 
