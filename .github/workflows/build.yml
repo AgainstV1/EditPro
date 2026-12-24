@@ -48,3 +48,12 @@ jobs:
           name: editpro-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Assemble fast APK
+        run: ./gradlew --no-daemon assembleFast
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: editpro-fast-apk
+          path: app/build/outputs/apk/fast/*.apk
+          if-no-files-found: error

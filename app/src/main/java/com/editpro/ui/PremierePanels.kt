@@ -1,5 +1,13 @@
 package com.editpro.ui
 
+import android.app.Activity
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.mimeTypes
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -268,6 +276,7 @@ fun PrToolStrip(
 // Project / Media Browser Bin (with Content-Type Sections & Drag-and-Drop)
 // ---------------------------------------------------------------------------
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PrProjectBinPanel(
     state: EditorUiState,
@@ -301,7 +310,43 @@ fun PrProjectBinPanel(
         else -> "Import"
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    // Accept files dragged in from another app (split screen / desktop mode).
+    val activity = LocalContext.current as? Activity
+    val vm: EditorViewModel = viewModel()
+    val dropBin by rememberUpdatedState(activeImportBin)
+    var dropHover by remember { mutableStateOf(false) }
+    val dropTarget = remember(activity, vm) {
+        object : DragAndDropTarget {
+            override fun onEntered(event: DragAndDropEvent) { dropHover = true }
+            override fun onExited(event: DragAndDropEvent) { dropHover = false }
+            override fun onEnded(event: DragAndDropEvent) { dropHover = false }
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                dropHover = false
+                val drag = event.toAndroidDragEvent()
+                val clip = drag.clipData ?: return false
+                val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+                if (uris.isEmpty()) return false
+                // Held until the activity is destroyed, so the async import can read the files.
+                activity?.requestDragAndDropPermissions(drag)
+                vm.importMedia(uris, targetBin = dropBin)
+                return true
+            }
+        }
+    }
+
+    Column(modifier = Modifier
+        .fillMaxSize()
+        .dragAndDropTarget(
+            shouldStartDragAndDrop = { event ->
+                event.mimeTypes().any {
+                    it.startsWith("audio/") || (dropBin == null &&
+                        (it.startsWith("video/") || it.startsWith("image/")))
+                }
+            },
+            target = dropTarget
+        )
+        .border(2.dp, if (dropHover) PrTheme.BlueBright else Color.Transparent)
+        .padding(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         // Search + quick action row
         Row(
             verticalAlignment = Alignment.CenterVertically,

@@ -23,6 +23,16 @@ android {
         }
     }
 
+    // Non-debuggable build for real-world use: Compose is far slower in debug builds.
+    buildTypes {
+        create("fast") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            applicationIdSuffix = ".fast"
+            matchingFallbacks += "release"
+        }
+    }
+
     applicationVariants.all {
         val variantName = name
         outputs.all {
@@ -46,6 +56,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.0")
     implementation(platform("androidx.compose:compose-bom:2024.06.00"))
     implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui-tooling-preview")
     debugImplementation("androidx.compose.ui:ui-tooling")
