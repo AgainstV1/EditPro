@@ -33,8 +33,11 @@ object SimpleTransitionLibrary {
 
     private val ID = Regex("^[a-z0-9][a-z0-9-]{1,40}$")
 
+    private fun userDir(context: Context): java.io.File =
+        java.io.File(context.filesDir, "transitions").apply { mkdirs() }
+
     fun load(context: Context, dir: String = "transitions"): Loaded {
-        val out = mutableListOf<SimpleTransition>()
+        val byId = linkedMapOf<String, SimpleTransition>()
         val errors = mutableListOf<String>()
         val names = runCatching { context.assets.list(dir)?.sorted().orEmpty() }.getOrDefault(emptyList())
         for (name in names) {
@@ -44,11 +47,39 @@ object SimpleTransitionLibrary {
             }.getOrNull()
             if (text == null) { errors += "$name: could not be read"; continue }
             when (val r = parse(text)) {
-                is Result.Ok -> out += r.transition
+                is Result.Ok -> byId[r.transition.id] = r.transition
                 is Result.Failed -> errors += r.errors.map { "$name: $it" }
             }
         }
-        return Loaded(out, errors)
+        // User / MotionPro-imported 2D transitions override same-id built-ins
+        userDir(context).listFiles { f -> f.isFile && f.name.endsWith(".json") }
+            ?.sortedBy { it.name.lowercase() }
+            ?.forEach { file ->
+                val text = runCatching { file.readText() }.getOrNull() ?: return@forEach
+                when (val r = parse(text)) {
+                    is Result.Ok -> byId[r.transition.id] = r.transition
+                    is Result.Failed -> errors += r.errors.map { "${file.name}: $it" }
+                }
+            }
+        return Loaded(byId.values.toList(), errors)
+    }
+
+    /** Validates and persists an `editpro-transition` JSON (e.g. sent from MotionPro). */
+    fun importTransition(context: Context, jsonText: String): Result {
+        val parsed = parse(jsonText)
+        if (parsed is Result.Ok) {
+            runCatching {
+                java.io.File(userDir(context), "${parsed.transition.id}.json").writeText(jsonText)
+            }.onFailure {
+                return Result.Failed(listOf("Could not save transition"))
+            }
+        }
+        return parsed
+    }
+
+    fun deleteImported(context: Context, id: String): Boolean {
+        if (!ID.matches(id)) return false
+        return java.io.File(userDir(context), "$id.json").delete()
     }
 
     sealed interface Result {
