@@ -7,7 +7,7 @@ import org.json.JSONObject
 enum class TransitionKind { DISSOLVE, DIP, SLIDE, PUSH, ZOOM, WIPE, SHAKE, SPIN }
 
 /**
- * A 2D transition loaded from `assets/transitions/*.json`.
+ * A 2D transition loaded from the JSON files in the transitions asset folder.
  *
  * The list used to be a Kotlin enum. It is data now: the renderer switches on [kind], and
  * [params] carry the direction, colour or strength. A new preset is a file, not a code change.
@@ -26,7 +26,7 @@ data class SimpleTransition(
         get() = kind == TransitionKind.DISSOLVE || kind == TransitionKind.DIP || kind == TransitionKind.WIPE
 }
 
-/** Loads and validates `assets/transitions/*.json`. Bad files are reported, never thrown. */
+/** Loads and validates the transition JSON files. Bad files are reported, never thrown. */
 object SimpleTransitionLibrary {
 
     data class Loaded(val transitions: List<SimpleTransition>, val errors: List<String>)
