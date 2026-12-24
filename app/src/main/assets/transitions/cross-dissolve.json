@@ -1,0 +1,8 @@
+{
+  "format": "editpro-transition",
+  "version": 1,
+  "id": "cross-dissolve",
+  "label": "Cross Dissolve",
+  "durationSec": 0.6,
+  "kind": "dissolve"
+}

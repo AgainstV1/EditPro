@@ -1,0 +1,9 @@
+{
+  "format": "editpro-transition",
+  "version": 1,
+  "id": "fade-white",
+  "label": "Fade to White",
+  "durationSec": 0.6,
+  "kind": "dip",
+  "params": { "r": 1, "g": 1, "b": 1 }
+}

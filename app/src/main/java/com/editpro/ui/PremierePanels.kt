@@ -779,6 +779,20 @@ fun PrEffectControlsPanel(
                 .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
                 .pointerInput(clip.id, dur) {
                     val hitRadiusPx = with(density) { 10.dp.toPx() }
+                    detectTapGestures { pos ->
+                        val w = size.width.coerceAtLeast(1).toFloat()
+                        val latest = vm.ui.value.selectedClip ?: return@detectTapGestures
+                        val hit = latest.keyframes.minByOrNull { kf ->
+                            abs(((kf.time / dur) * w).toFloat().coerceIn(4f, w - 4f) - pos.x)
+                        }?.takeIf { kf ->
+                            abs(((kf.time / dur) * w).toFloat().coerceIn(4f, w - 4f) - pos.x) <= hitRadiusPx
+                        }
+                        if (hit != null) vm.seek(clip.startAt + hit.time)
+                        else vm.seek(clip.startAt + (pos.x / w).coerceIn(0f, 1f) * dur)
+                    }
+                }
+                .pointerInput(clip.id, dur) {
+                    val hitRadiusPx = with(density) { 10.dp.toPx() }
                     detectDragGestures(
                         onDragStart = { pos ->
                             val w = size.width.coerceAtLeast(1).toFloat()
@@ -795,6 +809,9 @@ fun PrEffectControlsPanel(
                                 vm.snap()
                                 draggingKfIndex = hitIdx
                                 draggedKfTime = latestClip.keyframes[hitIdx].time
+                                // Move the playhead onto the diamond so the property edits that
+                                // follow apply to this keyframe and not to its neighbour.
+                                vm.seek(clip.startAt + draggedKfTime)
                             } else {
                                 draggingKfIndex = null
                                 val frac = (pos.x / w).coerceIn(0f, 1f)
@@ -880,7 +897,7 @@ fun PrEffectControlsPanel(
 
         // Motion section (live animatedProps + auto-keyframe stopwatch + scrubbable hot-text)
         val toggleStopwatch = {
-            if (hasKf) vm.clearAllKeyframes() else vm.toggleKeyframeAtPlayhead()
+            vm.toggleKeyframeAtPlayhead()
         }
         PrAccordionSection(title = "Motion", defaultOpen = true, onReset = { vm.resetClipTransform() }) {
             PrStopwatchRow(
@@ -1136,7 +1153,7 @@ fun PrEffectsPanel(
         }
 
         Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            val simpleMatches = com.editpro.gpu.SimpleTransition.entries.filter {
+            val simpleMatches = state.simpleTransitions.filter {
                 search.isBlank() || it.label.contains(search, ignoreCase = true)
             }
             PrAccordionSection(title = "Simple Transitions", defaultOpen = true) {

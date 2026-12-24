@@ -57,6 +57,7 @@ data class EditorUiState(
     val exportSettings: ExportSettings = ExportSettings(),
     val effects: List<EffectDefinition> = emptyList(),
     val effectErrors: List<String> = emptyList(),
+    val simpleTransitions: List<com.editpro.gpu.SimpleTransition> = emptyList(),
     val activeLookId: String? = null,
     val activeTransitionId: String? = null,
     val activeSimpleTransitionId: String? = null,
@@ -88,7 +89,7 @@ data class EditorUiState(
     val activeTransition: EffectDefinition?
         get() = effects.firstOrNull { it.id == activeTransitionId && it.kind == EffectKind.TRANSITION }
     val activeSimpleTransition: com.editpro.gpu.SimpleTransition?
-        get() = com.editpro.gpu.SimpleTransition.fromId(activeSimpleTransitionId)
+        get() = simpleTransitions.firstOrNull { it.id == activeSimpleTransitionId }
 }
 
 class EditorViewModel(application: Application) : AndroidViewModel(application) {
@@ -110,9 +111,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         val loaded = EffectLibrary.load(application)
+        val loadedTransitions = com.editpro.gpu.SimpleTransitionLibrary.load(application)
         _ui.value = _ui.value.copy(
             effects = loaded.effects,
-            effectErrors = loaded.errors
+            effectErrors = loaded.errors,
+            simpleTransitions = loadedTransitions.transitions
         )
         viewModelScope.launch {
             var lastClips: List<ResolvedClip>? = null

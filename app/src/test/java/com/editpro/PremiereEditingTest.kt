@@ -422,12 +422,22 @@ class PremiereEditingTest {
     }
 
     @Test
-    fun `SimpleTransition fromId resolves all presets and returns null for unknown ids`() {
-        com.editpro.gpu.SimpleTransition.entries.forEach { preset ->
-            assertEquals(preset, com.editpro.gpu.SimpleTransition.fromId(preset.id))
-        }
-        assertNull(com.editpro.gpu.SimpleTransition.fromId(null))
-        assertNull(com.editpro.gpu.SimpleTransition.fromId("unknown_preset"))
+    fun `SimpleTransition parses JSON presets and rejects malformed ones`() {
+        val ok = com.editpro.gpu.SimpleTransitionLibrary.parse(
+            """{"format":"editpro-transition","version":1,"id":"fade-black","label":"Fade to Black","durationSec":0.6,"kind":"dip","params":{"r":0,"g":0,"b":0}}"""
+        )
+        assertTrue(ok is com.editpro.gpu.SimpleTransitionLibrary.Result.Ok)
+        val t = (ok as com.editpro.gpu.SimpleTransitionLibrary.Result.Ok).transition
+        assertEquals("fade-black", t.id)
+        assertEquals(com.editpro.gpu.TransitionKind.DIP, t.kind)
+        assertEquals(0.0, t.num("r", 1.0), 1e-9)
+        assertTrue(t.fadesEdges)
+
+        val bad = com.editpro.gpu.SimpleTransitionLibrary.parse(
+            """{"format":"nope","version":9,"id":"Bad Id","label":"","kind":"melt"}"""
+        )
+        assertTrue(bad is com.editpro.gpu.SimpleTransitionLibrary.Result.Failed)
+        assertTrue((bad as com.editpro.gpu.SimpleTransitionLibrary.Result.Failed).errors.size >= 4)
     }
 
     @Test

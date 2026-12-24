@@ -364,14 +364,7 @@ object GpuVideoExporter {
                     drawOverlaysAt(tSec)
                 } else {
                     val layers = TimelineEngine.activeVisualLayers(started, tSec, trackStates)
-                    val simpleFade = activeSimpleTransition?.takeIf {
-                        layers.size == 1 && (
-                            it == SimpleTransition.DIP_TO_BLACK ||
-                                it == SimpleTransition.DIP_TO_WHITE ||
-                                it == SimpleTransition.WIPE_FADE ||
-                                it == SimpleTransition.CROSS_DISSOLVE
-                            )
-                    }
+                    val simpleFade = activeSimpleTransition?.takeIf { layers.size == 1 && it.fadesEdges }
                     if (simpleFade != null) {
                         val solo = layers.first()
                         val fadeLen = simpleFade.durationSec.coerceAtMost(solo.duration * 0.45)

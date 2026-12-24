@@ -1,0 +1,9 @@
+{
+  "format": "editpro-transition",
+  "version": 1,
+  "id": "slide-up",
+  "label": "Slide Up",
+  "durationSec": 0.5,
+  "kind": "slide",
+  "params": { "dx": 0, "dy": -1 }
+}

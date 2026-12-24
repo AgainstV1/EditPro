@@ -58,7 +58,7 @@ object PrTheme {
     val BlueBright = Color(0xFF2D8CEB)
     val BlueTimecode = Color(0xFF3994F5)
     val BlueSoft = Color(0x331473E6)
-    val BlueFocusBorder = Color(0xFF2D8CEB)
+    val BlueFocusBorder = Color(0xFF3C4046)
 
     // Badge colors (distinct EditPro identity matching adaptive launcher icon)
     val BadgeBg = Color(0xFF00005B)

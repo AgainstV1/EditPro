@@ -313,9 +313,7 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
 
             // Intro / outro fade fallback for single clips when a fade-style SimpleTransition is active
             val simple = activeSimpleTransition
-            if (simple != null && allActive.size == 1 &&
-                (simple == SimpleTransition.DIP_TO_BLACK || simple == SimpleTransition.DIP_TO_WHITE || simple == SimpleTransition.WIPE_FADE || simple == SimpleTransition.CROSS_DISSOLVE)
-            ) {
+            if (simple != null && allActive.size == 1 && simple.fadesEdges) {
                 val solo = allActive.first()
                 val fadeLen = simple.durationSec.coerceAtMost(solo.duration * 0.45)
                 val localT = tSec - solo.start

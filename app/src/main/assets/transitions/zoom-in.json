@@ -1,0 +1,9 @@
+{
+  "format": "editpro-transition",
+  "version": 1,
+  "id": "zoom-in",
+  "label": "Zoom In",
+  "durationSec": 0.5,
+  "kind": "zoom",
+  "params": { "fromScale": 0.72, "toScale": 1.45 }
+}

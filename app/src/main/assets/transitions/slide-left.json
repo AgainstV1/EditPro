@@ -1,0 +1,9 @@
+{
+  "format": "editpro-transition",
+  "version": 1,
+  "id": "slide-left",
+  "label": "Slide Left",
+  "durationSec": 0.5,
+  "kind": "slide",
+  "params": { "dx": -1, "dy": 0 }
+}

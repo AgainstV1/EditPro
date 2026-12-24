@@ -1,0 +1,9 @@
+{
+  "format": "editpro-transition",
+  "version": 1,
+  "id": "zoom-out",
+  "label": "Zoom Out",
+  "durationSec": 0.5,
+  "kind": "zoom",
+  "params": { "fromScale": 1.45, "toScale": 0.72 }
+}

@@ -1,0 +1,9 @@
+{
+  "format": "editpro-transition",
+  "version": 1,
+  "id": "push-left",
+  "label": "Push Left",
+  "durationSec": 0.5,
+  "kind": "push",
+  "params": { "dx": -1, "dy": 0 }
+}

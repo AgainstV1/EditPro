@@ -174,50 +174,69 @@ class EditProGlRenderer {
         grade: GpuMath.GradeUniforms = GpuMath.GradeUniforms()
     ) {
         val p = GpuMath.ease(rawProgress.toDouble(), "easeInOut").coerceIn(0f, 1f)
-        when (transition) {
-            SimpleTransition.CROSS_DISSOLVE -> {
+        when (transition.kind) {
+            TransitionKind.DISSOLVE -> {
                 if (outgoing != null) drawClip(viewportW, viewportH, outgoing, grade = grade.copy(opacity = 1f), useSecondaryTexture = false)
                 if (incoming != null) drawClip(viewportW, viewportH, incoming, grade = grade.copy(opacity = p), useSecondaryTexture = true)
             }
-            SimpleTransition.WIPE_FADE -> {
-                // Fast directional wipe-fade distinct from Cross Dissolve
+            TransitionKind.DIP -> {
+                val r = transition.num("r", 0.0).toFloat()
+                val g = transition.num("g", 0.0).toFloat()
+                val b = transition.num("b", 0.0).toFloat()
+                if (p < 0.5f) {
+                    val a = 1f - p * 2f
+                    if (outgoing != null) drawClip(viewportW, viewportH, outgoing, grade = grade.copy(opacity = a), useSecondaryTexture = false)
+                    drawClip(viewportW, viewportH, null, flatColorRgba = floatArrayOf(r, g, b, p * 2f))
+                } else {
+                    val a = (p - 0.5f) * 2f
+                    if (incoming != null) drawClip(viewportW, viewportH, incoming, grade = grade.copy(opacity = a), useSecondaryTexture = true)
+                    drawClip(viewportW, viewportH, null, flatColorRgba = floatArrayOf(r, g, b, 1f - a))
+                }
+            }
+            TransitionKind.SLIDE, TransitionKind.PUSH -> {
+                val dx = transition.num("dx", -1.0).toFloat()
+                val dy = transition.num("dy", 0.0).toFloat()
+                if (outgoing != null) drawClip(viewportW, viewportH, outgoing, tx = dx * p, ty = dy * p, grade = grade, useSecondaryTexture = false)
+                if (incoming != null) drawClip(viewportW, viewportH, incoming, tx = dx * (1f - p), ty = dy * (1f - p), grade = grade, useSecondaryTexture = true)
+            }
+            TransitionKind.ZOOM -> {
+                val from = transition.num("fromScale", 0.72).toFloat()
+                val to = transition.num("toScale", 1.45).toFloat()
+                val outScale = if (to >= from) 1f + (to - 1f) * p else from - (from - 1f) * p
+                val inScale = from + (1f - from) * p
+                if (outgoing != null) drawClip(
+                    viewportW, viewportH, outgoing,
+                    scaleX = outScale, scaleY = outScale,
+                    grade = grade.copy(opacity = 1f - p), useSecondaryTexture = false
+                )
+                if (incoming != null) drawClip(
+                    viewportW, viewportH, incoming,
+                    scaleX = inScale, scaleY = inScale,
+                    grade = grade.copy(opacity = p), useSecondaryTexture = true
+                )
+            }
+            TransitionKind.WIPE -> {
+                val dx = transition.num("dx", -1.0).toFloat()
+                val dy = transition.num("dy", 0.0).toFloat()
                 val wp = p * p * (3f - 2f * p)
-                if (outgoing != null) drawClip(viewportW, viewportH, outgoing, tx = -wp * 0.25f, grade = grade.copy(opacity = 1f - wp), useSecondaryTexture = false)
-                if (incoming != null) drawClip(viewportW, viewportH, incoming, tx = (1f - wp) * 0.25f, grade = grade.copy(opacity = wp), useSecondaryTexture = true)
+                if (outgoing != null) drawClip(viewportW, viewportH, outgoing, tx = dx * wp * 0.25f, ty = dy * wp * 0.25f, grade = grade.copy(opacity = 1f - wp), useSecondaryTexture = false)
+                if (incoming != null) drawClip(viewportW, viewportH, incoming, tx = -dx * (1f - wp) * 0.25f, ty = -dy * (1f - wp) * 0.25f, grade = grade.copy(opacity = wp), useSecondaryTexture = true)
             }
-            SimpleTransition.DIP_TO_BLACK -> {
-                if (p < 0.5f) {
-                    val alpha = 1f - p * 2f
-                    if (outgoing != null) drawClip(viewportW, viewportH, outgoing, grade = grade.copy(opacity = alpha), useSecondaryTexture = false)
-                } else {
-                    val alpha = (p - 0.5f) * 2f
-                    if (incoming != null) drawClip(viewportW, viewportH, incoming, grade = grade.copy(opacity = alpha), useSecondaryTexture = true)
-                }
+            TransitionKind.SHAKE -> {
+                val amp = transition.num("amplitude", 0.035).toFloat()
+                val freq = transition.num("frequency", 7.0).toFloat()
+                val decay = 1f - p
+                val osc = kotlin.math.sin(p * freq * 6.2831853f) * amp * decay
+                val cross = p.coerceIn(0f, 1f)
+                if (outgoing != null) drawClip(viewportW, viewportH, outgoing, tx = osc, ty = osc * 0.6f, grade = grade.copy(opacity = 1f - cross), useSecondaryTexture = false)
+                if (incoming != null) drawClip(viewportW, viewportH, incoming, tx = -osc, ty = -osc * 0.6f, grade = grade.copy(opacity = cross), useSecondaryTexture = true)
             }
-            SimpleTransition.DIP_TO_WHITE -> {
-                if (p < 0.5f) {
-                    if (outgoing != null) drawClip(viewportW, viewportH, outgoing, grade = grade.copy(opacity = 1f), useSecondaryTexture = false)
-                    drawClip(viewportW, viewportH, null, flatColorRgba = floatArrayOf(1f, 1f, 1f, p * 2f))
-                } else {
-                    if (incoming != null) drawClip(viewportW, viewportH, incoming, grade = grade.copy(opacity = 1f), useSecondaryTexture = true)
-                    drawClip(viewportW, viewportH, null, flatColorRgba = floatArrayOf(1f, 1f, 1f, (1f - p) * 2f))
-                }
-            }
-            SimpleTransition.SLIDE_LEFT -> {
-                if (outgoing != null) drawClip(viewportW, viewportH, outgoing, tx = -p, grade = grade, useSecondaryTexture = false)
-                if (incoming != null) drawClip(viewportW, viewportH, incoming, tx = 1f - p, grade = grade, useSecondaryTexture = true)
-            }
-            SimpleTransition.SLIDE_RIGHT -> {
-                if (outgoing != null) drawClip(viewportW, viewportH, outgoing, tx = p, grade = grade, useSecondaryTexture = false)
-                if (incoming != null) drawClip(viewportW, viewportH, incoming, tx = -1f + p, grade = grade, useSecondaryTexture = true)
-            }
-            SimpleTransition.PUSH_UP -> {
-                if (outgoing != null) drawClip(viewportW, viewportH, outgoing, ty = -p, grade = grade, useSecondaryTexture = false)
-                if (incoming != null) drawClip(viewportW, viewportH, incoming, ty = 1f - p, grade = grade, useSecondaryTexture = true)
-            }
-            SimpleTransition.ZOOM_IN -> {
-                if (outgoing != null) drawClip(viewportW, viewportH, outgoing, scaleX = 1f + p * 0.45f, scaleY = 1f + p * 0.45f, grade = grade.copy(opacity = 1f - p), useSecondaryTexture = false)
-                if (incoming != null) drawClip(viewportW, viewportH, incoming, scaleX = 0.72f + p * 0.28f, scaleY = 0.72f + p * 0.28f, grade = grade.copy(opacity = p), useSecondaryTexture = true)
+            TransitionKind.SPIN -> {
+                val turns = transition.num("turns", 0.25).toFloat()
+                val rot = p * 360f * turns
+                val s = 1f - p * 0.25f
+                if (outgoing != null) drawClip(viewportW, viewportH, outgoing, rotZDeg = rot, scaleX = s, scaleY = s, grade = grade.copy(opacity = 1f - p), useSecondaryTexture = false)
+                if (incoming != null) drawClip(viewportW, viewportH, incoming, rotZDeg = rot - 360f * turns, scaleX = 0.75f + p * 0.25f, scaleY = 0.75f + p * 0.25f, grade = grade.copy(opacity = p), useSecondaryTexture = true)
             }
         }
     }
