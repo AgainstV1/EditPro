@@ -315,6 +315,9 @@ fun PrProjectBinPanel(
     val vm: EditorViewModel = viewModel()
     val dropBin by rememberUpdatedState(activeImportBin)
     var dropHover by remember { mutableStateOf(false) }
+    // requestDragAndDropPermissions returns an object that must stay referenced: the grant is
+    // released when it is collected, which can happen before the async import reads the URIs.
+    var heldPermissions by remember { mutableStateOf<android.view.DragAndDropPermissions?>(null) }
     val dropTarget = remember(activity, vm) {
         object : DragAndDropTarget {
             override fun onEntered(event: DragAndDropEvent) { dropHover = true }
@@ -326,8 +329,8 @@ fun PrProjectBinPanel(
                 val clip = drag.clipData ?: return false
                 val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
                 if (uris.isEmpty()) return false
-                // Held until the activity is destroyed, so the async import can read the files.
-                activity?.requestDragAndDropPermissions(drag)
+                // Kept referenced so the grant outlives the async import.
+                heldPermissions = activity?.requestDragAndDropPermissions(drag)
                 vm.importMedia(uris, targetBin = dropBin)
                 return true
             }
