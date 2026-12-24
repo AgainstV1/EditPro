@@ -1,0 +1,38 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/AgainstV1/EditPro/blob/main/schema/editpro-preset.schema.json",
+  "title": "EditPro keyframe preset",
+  "description": "Parsed by KeyframePresetLibrary in EditPro and mirrored by EditProValidator in MotionPro. Change this file in BOTH repos or CI fails.",
+  "type": "object",
+  "required": ["format", "version", "id", "label", "keys"],
+  "properties": {
+    "format": { "const": "editpro-preset" },
+    "version": { "const": 1 },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,40}$" },
+    "label": { "type": "string", "minLength": 1 },
+    "anchor": { "enum": ["full", "head", "tail"] },
+    "spanSec": { "type": "number", "minimum": 0 },
+    "keys": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "required": ["at"],
+        "properties": {
+          "at": { "type": "number", "minimum": 0, "maximum": 1 },
+          "scale": { "type": "number" },
+          "opacity": { "type": "number" },
+          "rotation": { "type": "number" },
+          "x": { "type": "number" },
+          "y": { "type": "number" },
+          "brightness": { "type": "number" },
+          "contrast": { "type": "number" },
+          "saturation": { "type": "number" },
+          "temperature": { "type": "number" },
+          "vignette": { "type": "number" },
+          "curve": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 }
+        }
+      }
+    }
+  }
+}

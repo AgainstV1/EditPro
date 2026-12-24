@@ -1,0 +1,24 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/AgainstV1/EditPro/blob/main/schema/editpro-transition.schema.json",
+  "title": "EditPro 2D transition",
+  "description": "Parsed by SimpleTransitionLibrary in EditPro and mirrored by EditProValidator in MotionPro. Change this file in BOTH repos or CI fails.",
+  "type": "object",
+  "required": ["format", "version", "id", "label", "kind"],
+  "properties": {
+    "format": { "const": "editpro-transition" },
+    "version": { "const": 1 },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,40}$" },
+    "label": { "type": "string", "minLength": 1 },
+    "durationSec": { "type": "number", "minimum": 0.1, "maximum": 5 },
+    "kind": { "enum": ["dissolve", "dip", "slide", "push", "zoom", "wipe", "shake", "spin", "fx"] },
+    "params": { "type": "object", "additionalProperties": { "type": "number" } },
+    "fx": { "type": "object" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "kind": { "const": "fx" } } },
+      "then": { "required": ["fx"] }
+    }
+  ]
+}

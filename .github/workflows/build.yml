@@ -57,3 +57,21 @@ jobs:
           name: editpro-fast-apk
           path: app/build/outputs/apk/fast/*.apk
           if-no-files-found: error
+
+  schema-sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Schemas must match MotionPro
+        run: |
+          for f in editpro-effect editpro-transition editpro-preset; do
+            curl -fsSL "https://raw.githubusercontent.com/AgainstV1/MotionPro/main/schema/$f.schema.json" -o "/tmp/$f.other.json"
+            if ! diff -q "schema/$f.schema.json" "/tmp/$f.other.json" > /dev/null; then
+              echo "::error::$f.schema.json differs from MotionPro's copy"
+              diff -u "schema/$f.schema.json" "/tmp/$f.other.json" || true
+              exit 1
+            fi
+          done
+          echo "Schemas match."

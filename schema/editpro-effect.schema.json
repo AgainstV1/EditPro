@@ -1,0 +1,73 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/AgainstV1/EditPro/blob/main/schema/editpro-effect.schema.json",
+  "title": "EditPro effect",
+  "description": "A look, a 3D transition or an animation. Parsed by EffectParser in EditPro and mirrored by EditProValidator in MotionPro. Change this file in BOTH repos or CI fails.",
+  "type": "object",
+  "required": ["format", "version", "id", "name", "kind"],
+  "properties": {
+    "format": { "const": "editpro-effect" },
+    "version": { "const": 1 },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,40}$" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+    "kind": { "enum": ["transition", "look", "animation"] },
+    "durationSec": { "type": "number", "minimum": 0.1, "maximum": 10 },
+    "easing": { "enum": ["linear", "easeIn", "easeOut", "easeInOut", "spring"] },
+    "primitive": { "enum": ["plane", "cube", "fold", "page", "shards"] },
+    "camera": {
+      "type": "object",
+      "properties": {
+        "start": { "$ref": "#/definitions/cameraKey" },
+        "end": { "$ref": "#/definitions/cameraKey" }
+      },
+      "additionalProperties": false
+    },
+    "layers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["source"],
+        "properties": {
+          "source": { "enum": ["outgoing", "incoming"] },
+          "face": { "type": "string" }
+        }
+      }
+    },
+    "params": { "type": "object", "additionalProperties": { "type": "number" } },
+    "grade": {
+      "type": "object",
+      "properties": {
+        "brightness": { "type": "number", "minimum": 0, "maximum": 300 },
+        "contrast": { "type": "number", "minimum": 0, "maximum": 300 },
+        "saturation": { "type": "number", "minimum": 0, "maximum": 300 },
+        "temperature": { "type": "number", "minimum": -100, "maximum": 100 },
+        "vignette": { "type": "number", "minimum": 0, "maximum": 100 }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "kind": { "const": "transition" } } },
+      "then": { "required": ["primitive", "layers"], "properties": { "layers": { "minItems": 1 } } }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "look" } } },
+      "then": { "required": ["grade"] }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "animation" } } },
+      "then": { "required": ["primitive"] }
+    }
+  ],
+  "definitions": {
+    "cameraKey": {
+      "type": "object",
+      "required": ["distance"],
+      "properties": {
+        "distance": { "type": "number", "exclusiveMinimum": 0 },
+        "yawDeg": { "type": "number", "minimum": -360, "maximum": 360 },
+        "pitchDeg": { "type": "number", "minimum": -180, "maximum": 180 }
+      }
+    }
+  }
+}
