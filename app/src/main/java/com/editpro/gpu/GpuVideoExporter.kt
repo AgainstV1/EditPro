@@ -65,6 +65,8 @@ object GpuVideoExporter {
         activeLook: EffectDefinition? = null,
         activeTransition: EffectDefinition? = null,
         activeSimpleTransition: SimpleTransition? = null,
+        fontIdByClipId: Map<String, String> = emptyMap(),
+        customFonts: List<com.editpro.fonts.EditorFont> = emptyList(),
         onProgress: (Int, String) -> Unit
     ): ExportResult {
         val executor = Executors.newSingleThreadExecutor { r ->
@@ -83,6 +85,8 @@ object GpuVideoExporter {
                     activeLook = activeLook,
                     activeTransition = activeTransition,
                     activeSimpleTransition = activeSimpleTransition,
+                    fontIdByClipId = fontIdByClipId,
+                    customFonts = customFonts,
                     onProgress = onProgress
                 )
             }
@@ -102,6 +106,8 @@ object GpuVideoExporter {
         activeLook: EffectDefinition?,
         activeTransition: EffectDefinition?,
         activeSimpleTransition: SimpleTransition?,
+        fontIdByClipId: Map<String, String>,
+        customFonts: List<com.editpro.fonts.EditorFont>,
         onProgress: (Int, String) -> Unit
     ): ExportResult {
         val started = TimelineEngine.starts(clips, assetsById)
@@ -128,9 +134,10 @@ object GpuVideoExporter {
             if (mi.totalMem > 0L) (mi.totalMem / (1024L * 1024L * 1024L)).toInt().coerceAtLeast(1) else 8
         }.getOrDefault(8)
 
-        val (width, height) = settings.resolvedDimensions(deviceRamGb = deviceRamGb)
+        val (rawWidth, rawHeight) = settings.resolvedDimensions(deviceRamGb = deviceRamGb)
         val fps = settings.fps.coerceIn(24, 60)
-        val bitrate = ((width * height * fps * 0.14) * 0.88.pow((settings.crf - 18) / 2.0)).roundToInt()
+        var (width, height) = GpuMath.alignVideoSize(rawWidth, rawHeight, widthAlign = 16, heightAlign = 16)
+        var bitrate = ((width * height * fps * 0.14) * 0.88.pow((settings.crf - 18) / 2.0)).roundToInt()
             .coerceIn(1_200_000, 24_000_000)
 
         val totalProjectDur = TimelineEngine.calcProjectDuration(clips, assetsById)
@@ -190,20 +197,73 @@ object GpuVideoExporter {
                 null
             }
 
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
-                    setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
-                    setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+            val probeEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            val vCaps = runCatching {
+                probeEncoder.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities
+            }.getOrNull()
+            val wAlign = vCaps?.widthAlignment?.coerceAtLeast(2) ?: 16
+            val hAlign = vCaps?.heightAlignment?.coerceAtLeast(2) ?: 16
+            val maxSupportedW = vCaps?.supportedWidths?.upper ?: 4096
+            val maxSupportedH = vCaps?.supportedHeights?.upper ?: 4096
+
+            val candidates = listOf(1.0, 0.85, 0.70, 0.55).map { scale ->
+                GpuMath.alignVideoSize(
+                    rawW = (rawWidth * scale).roundToInt(),
+                    rawH = (rawHeight * scale).roundToInt(),
+                    widthAlign = max(16, wAlign),
+                    heightAlign = max(16, hAlign),
+                    maxW = maxSupportedW,
+                    maxH = maxSupportedH
+                )
+            }.distinct()
+
+            var configured = false
+            var lastConfigError: Exception? = null
+            for ((candW, candH) in candidates) {
+                if (vCaps != null && !runCatching { vCaps.isSizeSupported(candW, candH) }.getOrDefault(true)) {
+                    continue
+                }
+                val candBitrate = ((candW * candH * fps * 0.14) * 0.88.pow((settings.crf - 18) / 2.0)).roundToInt()
+                    .coerceIn(1_200_000, 24_000_000)
+                val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, candW, candH).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                    setInteger(MediaFormat.KEY_BIT_RATE, candBitrate)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+                        setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+                        setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+                    }
+                }
+                try {
+                    probeEncoder.reset()
+                    probeEncoder.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    width = candW
+                    height = candH
+                    bitrate = candBitrate
+                    configured = true
+                    break
+                } catch (e: Exception) {
+                    lastConfigError = e
                 }
             }
-            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
-                configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            if (!configured) {
+                // Final safe fallback: 16-aligned 1280x720 keeping orientation
+                val fallback = if (rawWidth >= rawHeight) 1280 to 720 else 720 to 1280
+                val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, fallback.first, fallback.second).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                    setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                }
+                probeEncoder.reset()
+                probeEncoder.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                width = fallback.first
+                height = fallback.second
+                if (lastConfigError != null) onProgress(3, "${width}×${height} @ ${fps}fps")
             }
+            encoder = probeEncoder
             encoderSurface = encoder.createInputSurface()
             encoder.start()
 
@@ -427,7 +487,7 @@ object GpuVideoExporter {
                 // Draw ALL active TEXT clips simultaneously
                 val texts = visibleTexts.filter { tSec in it.start..it.end }
                 if (texts.isNotEmpty()) {
-                    val textBmp = renderTextOverlay(texts, tSec, width, height)
+                    val textBmp = renderTextOverlay(texts, tSec, width, height, fontIdByClipId, customFonts)
                     renderer.drawClip(
                         viewportW = width,
                         viewportH = height,
@@ -564,7 +624,9 @@ object GpuVideoExporter {
         texts: List<ResolvedClip>,
         tSec: Double,
         width: Int,
-        height: Int
+        height: Int,
+        fontIdByClipId: Map<String, String>,
+        customFonts: List<com.editpro.fonts.EditorFont>
     ): Bitmap {
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
@@ -575,7 +637,11 @@ object GpuVideoExporter {
                 color = runCatching { Color.parseColor(rc.clip.textColor) }.getOrDefault(Color.WHITE)
                 alpha = ((anim.opacity / 100.0) * 255).roundToInt().coerceIn(0, 255)
                 textSize = max(12f, rc.clip.fontSize * (anim.scale / 100.0).toFloat() * scaleFactor)
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                typeface = com.editpro.fonts.EditorFontLibrary.androidTypeface(
+                    fontId = fontIdByClipId[rc.clip.id],
+                    customFonts = customFonts,
+                    bold = true
+                )
                 textAlign = Paint.Align.CENTER
                 if (rc.clip.shadow) setShadowLayer(8f, 0f, 3f, Color.argb(190, 0, 0, 0))
             }

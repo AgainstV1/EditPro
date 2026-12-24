@@ -1,0 +1,11 @@
+{
+  "format": "editpro-preset", "version": 1,
+  "id": "fade-black", "label": "Fade Black",
+  "anchor": "full",
+  "keys": [
+    { "at": 0.0, "brightness": 0, "opacity": 100 },
+    { "at": 0.18, "brightness": 100, "opacity": 100 },
+    { "at": 0.82, "brightness": 100, "opacity": 100 },
+    { "at": 1.0, "brightness": 0, "opacity": 100 }
+  ]
+}

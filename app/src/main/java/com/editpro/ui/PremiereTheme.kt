@@ -163,10 +163,10 @@ object PrTheme {
 }
 
 /**
- * Formats shortcut hint labels using crisp macOS modifier symbols (`⌘`, `⌥`, `⇧`, `⌫`)
- * when [macStyle] is true. Pure Kotlin so it is directly unit-testable on the JVM.
+ * Formats shortcut hint labels using standard keyboard names (`Ctrl`, `Alt`, `Shift`, `Del`)
+ * by default, or macOS symbols (`⌘`, `⌥`, `⇧`, `⌫`) only when [macStyle] is explicitly true.
  */
-fun formatShortcutHint(raw: String, macStyle: Boolean = true): String {
+fun formatShortcutHint(raw: String, macStyle: Boolean = false): String {
     if (!macStyle) return raw
     return raw
         .replace(Regex("\\bCtrl\\s*\\+\\s*Shift\\s*\\+\\s*", RegexOption.IGNORE_CASE), "⌘⇧")

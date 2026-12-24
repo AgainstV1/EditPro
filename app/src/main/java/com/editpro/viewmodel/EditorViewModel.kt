@@ -86,7 +86,10 @@ data class EditorUiState(
     val compareEnabled: Boolean = false,
     val compareSplitX: Float = 0.5f,
     val historyUndoLabels: List<String> = emptyList(),
-    val historyRedoLabels: List<String> = emptyList()
+    val historyRedoLabels: List<String> = emptyList(),
+    // Text fonts (built-in + imported .ttf/.otf)
+    val customFonts: List<com.editpro.fonts.EditorFont> = emptyList(),
+    val fontIdByClipId: Map<String, String> = emptyMap()
 ) {
     val assetsById: Map<String, MediaAsset> get() = assets.associateBy { it.id }
     val resolvedClips: List<ResolvedClip> get() = TimelineEngine.starts(clips, assetsById)
@@ -128,11 +131,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val loaded = EffectLibrary.load(application)
         val loadedTransitions = com.editpro.gpu.SimpleTransitionLibrary.load(application)
         val loadedPresets = com.editpro.presets.KeyframePresetLibrary.load(application)
+        val loadedFonts = com.editpro.fonts.EditorFontLibrary.loadCustom(application)
         _ui.value = _ui.value.copy(
             effects = loaded.effects,
             effectErrors = loaded.errors,
             simpleTransitions = loadedTransitions.transitions,
-            keyframePresets = loadedPresets.presets
+            keyframePresets = loadedPresets.presets,
+            customFonts = loadedFonts
         )
         viewModelScope.launch {
             var lastClips: List<ResolvedClip>? = null
@@ -313,6 +318,74 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         toast("Speed %.0f%%".format(clamped * 100.0))
     }
 
+    // ---------------------------------------------------------------- AI presets & custom fonts
+
+    fun importPresetFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val text = withContext(Dispatchers.IO) {
+                runCatching { app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } }.getOrNull()
+            }
+            if (text.isNullOrBlank()) { toast("Unreadable file"); return@launch }
+            when (val r = com.editpro.presets.KeyframePresetLibrary.importPreset(app, text)) {
+                is com.editpro.presets.KeyframePresetLibrary.Result.Ok -> {
+                    val refreshed = com.editpro.presets.KeyframePresetLibrary.load(app)
+                    _ui.value = _ui.value.copy(keyframePresets = refreshed.presets)
+                    toast("Imported ${r.preset.label}")
+                }
+                is com.editpro.presets.KeyframePresetLibrary.Result.Failed -> {
+                    toast(r.errors.firstOrNull() ?: "Invalid preset JSON")
+                }
+            }
+        }
+    }
+
+    fun deleteImportedPreset(presetId: String) {
+        val app = getApplication<Application>()
+        if (com.editpro.presets.KeyframePresetLibrary.deleteImported(app, presetId)) {
+            val refreshed = com.editpro.presets.KeyframePresetLibrary.load(app)
+            _ui.value = _ui.value.copy(keyframePresets = refreshed.presets)
+            toast("Deleted preset")
+        }
+    }
+
+    fun setClipFont(clipId: String, fontId: String) {
+        snap("Font")
+        _ui.value = _ui.value.copy(fontIdByClipId = _ui.value.fontIdByClipId + (clipId to fontId))
+    }
+
+    fun importFontFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val result = withContext(Dispatchers.IO) {
+                com.editpro.fonts.EditorFontLibrary.importFont(app, uri)
+            }
+            result.onSuccess { font ->
+                val list = com.editpro.fonts.EditorFontLibrary.loadCustom(app)
+                val sel = _ui.value.selectedClip
+                val nextMap = if (sel != null && sel.track == TimelineTrack.TEXT) {
+                    _ui.value.fontIdByClipId + (sel.id to font.id)
+                } else {
+                    _ui.value.fontIdByClipId
+                }
+                _ui.value = _ui.value.copy(customFonts = list, fontIdByClipId = nextMap)
+                toast("Added ${font.label}")
+            }.onFailure { err ->
+                toast(err.message ?: "Invalid font")
+            }
+        }
+    }
+
+    fun deleteCustomFont(fontId: String) {
+        val app = getApplication<Application>()
+        if (com.editpro.fonts.EditorFontLibrary.deleteCustom(app, fontId)) {
+            val list = com.editpro.fonts.EditorFontLibrary.loadCustom(app)
+            val cleaned = _ui.value.fontIdByClipId.filterValues { it != fontId }
+            _ui.value = _ui.value.copy(customFonts = list, fontIdByClipId = cleaned)
+            toast("Deleted font")
+        }
+    }
+
     // ---------------------------------------------------------------- history
 
     private fun refreshHistoryLabels() {
@@ -342,6 +415,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             effects = cur.effects,
             effectErrors = cur.effectErrors,
             simpleTransitions = cur.simpleTransitions,
+            keyframePresets = cur.keyframePresets,
+            customFonts = cur.customFonts,
             useGpuExport = cur.useGpuExport,
             clipboardClip = cur.clipboardClip,
             copiedAttributes = cur.copiedAttributes,
@@ -1305,7 +1380,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         settings = cur.exportSettings,
                         activeLook = cur.activeLook,
                         activeTransition = cur.activeTransition,
-                        activeSimpleTransition = cur.activeSimpleTransition
+                        activeSimpleTransition = cur.activeSimpleTransition,
+                        fontIdByClipId = cur.fontIdByClipId,
+                        customFonts = cur.customFonts
                     ) { pct, status ->
                         _ui.value = _ui.value.copy(exportProgress = pct, exportStatus = status)
                     }
@@ -1405,6 +1482,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 effects = prev.effects,
                 effectErrors = prev.effectErrors,
                 simpleTransitions = prev.simpleTransitions,
+                keyframePresets = prev.keyframePresets,
+                customFonts = prev.customFonts,
                 useGpuExport = prev.useGpuExport
             )
             recalc()
@@ -1422,6 +1501,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             effects = prev.effects,
             effectErrors = prev.effectErrors,
             simpleTransitions = prev.simpleTransitions,
+            keyframePresets = prev.keyframePresets,
+            customFonts = prev.customFonts,
             useGpuExport = prev.useGpuExport
         )
     }

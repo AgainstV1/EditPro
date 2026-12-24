@@ -116,13 +116,17 @@ class PremiereEditingTest {
     }
 
     @Test
-    fun `formatShortcutHint converts modifiers to macOS symbols`() {
-        assertEquals("⌘K", formatShortcutHint("Ctrl+K"))
-        assertEquals("⌘⇧Z", formatShortcutHint("Ctrl + Shift + Z"))
-        assertEquals("⌥1..4", formatShortcutHint("Alt+1..4"))
-        assertEquals("⇧⌫", formatShortcutHint("Shift+Delete"))
-        assertEquals("⌫", formatShortcutHint("Del"))
-        assertEquals("Ctrl+K", formatShortcutHint("Ctrl+K", macStyle = false))
+    fun `formatShortcutHint uses normal keyboard labels by default`() {
+        assertEquals("Ctrl+K", formatShortcutHint("Ctrl+K"))
+        assertEquals("Ctrl + Shift + Z", formatShortcutHint("Ctrl + Shift + Z"))
+        assertEquals("Alt+1..4", formatShortcutHint("Alt+1..4"))
+        assertEquals("Shift+Delete", formatShortcutHint("Shift+Delete"))
+        assertEquals("Del", formatShortcutHint("Del"))
+        assertEquals("⌘K", formatShortcutHint("Ctrl+K", macStyle = true))
+        assertEquals("⌘⇧Z", formatShortcutHint("Ctrl + Shift + Z", macStyle = true))
+        assertEquals("⌥1..4", formatShortcutHint("Alt+1..4", macStyle = true))
+        assertEquals("⇧⌫", formatShortcutHint("Shift+Delete", macStyle = true))
+        assertEquals("⌫", formatShortcutHint("Del", macStyle = true))
     }
 
     @Test

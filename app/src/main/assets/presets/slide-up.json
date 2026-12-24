@@ -1,0 +1,9 @@
+{
+  "format": "editpro-preset", "version": 1,
+  "id": "slide-up", "label": "Slide Up",
+  "anchor": "head", "spanSec": 0.5,
+  "keys": [
+    { "at": 0.0, "y": 32, "opacity": 0 },
+    { "at": 1.0, "y": 0, "opacity": 100 }
+  ]
+}
