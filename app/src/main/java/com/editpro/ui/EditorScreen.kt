@@ -32,6 +32,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -109,12 +110,14 @@ fun EditorScreen(
     var pxPerSec by remember { mutableFloatStateOf(46f) }
     var safeMargins by remember { mutableStateOf(false) }
     var showShortcuts by remember { mutableStateOf(false) }
+    var showSpeedDialog by remember { mutableStateOf(false) }
     var textFieldFocused by remember { mutableStateOf(false) }
+    var scopesData by remember { mutableStateOf(com.editpro.gpu.LumetriScopesMath.ScopeData.EMPTY) }
 
     // Dock tab states
-    var leftTopTab by remember { mutableIntStateOf(0) } // 0=Effect Controls, 1=Effects, 2=Project
+    var leftTopTab by remember { mutableIntStateOf(0) } // 0=Effect Controls, 1=Effects, 2=Markers, 3=History, 4=Project
     var rightTopTab by remember { mutableIntStateOf(0) } // 0=Lumetri, 1=Effects, 2=Audio, 3=Export
-    var compactBottomTab by remember { mutableIntStateOf(0) } // 0=Project, 1=Motion, 2=Lumetri, 3=Effects, 4=Audio, 5=Export
+    var compactBottomTab by remember { mutableIntStateOf(0) } // 0=Project, 1=Motion, 2=Lumetri, 3=Effects, 4=Markers, 5=History, 6=Audio, 7=Export
 
     // Draggable split ratios
     var topSplitFraction by remember { mutableFloatStateOf(0.54f) }
@@ -124,8 +127,8 @@ fun EditorScreen(
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
     }
-    LaunchedEffect(showShortcuts) {
-        if (!showShortcuts) runCatching { focusRequester.requestFocus() }
+    LaunchedEffect(showShortcuts, showSpeedDialog) {
+        if (!showShortcuts && !showSpeedDialog) runCatching { focusRequester.requestFocus() }
     }
     // Locked Choreographer VSync loop so playhead glides at native 90Hz/120Hz without delay() judder
     LaunchedEffect(state.isPlaying) {
@@ -166,8 +169,8 @@ fun EditorScreen(
             PremiereWorkspace.EDITING -> 0
             PremiereWorkspace.COLOR -> 2
             PremiereWorkspace.EFFECTS -> 3
-            PremiereWorkspace.AUDIO -> 4
-            PremiereWorkspace.EXPORT -> 5
+            PremiereWorkspace.AUDIO -> 6
+            PremiereWorkspace.EXPORT -> 7
         }
     }
 
@@ -199,6 +202,9 @@ fun EditorScreen(
             PremiereCommand.GoToOut -> vm.goToOut()
             PremiereCommand.ClearInOut -> vm.clearInOut()
             PremiereCommand.AddMarker -> { vm.addMarker(); haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
+            PremiereCommand.NextMarker -> vm.jumpMarker(1)
+            PremiereCommand.PrevMarker -> vm.jumpMarker(-1)
+            PremiereCommand.SpeedDuration -> if (state.selectedClip != null) showSpeedDialog = true
             PremiereCommand.ToggleSnap -> vm.toggleSnap()
             PremiereCommand.AddEdit -> { vm.splitAtPlayhead(); haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
             PremiereCommand.AddEditAllTracks -> { vm.razorAllAtPlayhead(); haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
@@ -289,14 +295,16 @@ fun EditorScreen(
                             PrPanelFrame(
                                 focused = focusedPanel == PremierePanel.SOURCE_CONTROLS,
                                 onFocus = { focusedPanel = PremierePanel.SOURCE_CONTROLS },
-                                tabs = listOf("Effect Controls", "Effects", "Project"),
-                                selectedTab = leftTopTab,
+                                tabs = listOf("Effect Controls", "Effects", "Markers", "History", "Project"),
+                                selectedTab = leftTopTab.coerceIn(0, 4),
                                 onSelectTab = { leftTopTab = it },
                                 modifier = Modifier.weight(leftDockFraction.coerceIn(0.16f, 0.36f)).fillMaxHeight()
                             ) {
-                                when (leftTopTab) {
+                                when (leftTopTab.coerceIn(0, 4)) {
                                     0 -> PrEffectControlsPanel(state, vm) { textFieldFocused = it }
                                     1 -> PrEffectsPanel(state, vm, { h, n -> vm.addSolidColor(h, n) }) { textFieldFocused = it }
+                                    2 -> PrMarkersPanel(state, vm) { textFieldFocused = it }
+                                    3 -> PrHistoryPanel(state, vm)
                                     else -> PrProjectBinPanel(
                                         state = state,
                                         onImport = onImport,
@@ -333,6 +341,7 @@ fun EditorScreen(
                                 vm = vm,
                                 safeMargins = safeMargins,
                                 onToggleSafeMargins = { safeMargins = !safeMargins },
+                                onScopesUpdated = { scopesData = it },
                                 focused = focusedPanel == PremierePanel.PROGRAM_MONITOR,
                                 onFocus = { focusedPanel = PremierePanel.PROGRAM_MONITOR },
                                 compact = false,
@@ -352,7 +361,7 @@ fun EditorScreen(
                                 modifier = Modifier.weight(rightDockFraction.coerceIn(0.18f, 0.38f)).fillMaxHeight()
                             ) {
                                 when (rightTopTab) {
-                                    0 -> PrLumetriPanel(state, vm, onTextFocusChanged = { textFieldFocused = it })
+                                    0 -> PrLumetriPanel(state, vm, scopesData = scopesData, onTextFocusChanged = { textFieldFocused = it })
                                     1 -> PrEffectsPanel(state, vm, { h, n -> vm.addSolidColor(h, n) }) { textFieldFocused = it }
                                     2 -> PrAudioPanel(state, vm)
                                     else -> PrExportPanel(state, vm)
@@ -430,6 +439,7 @@ fun EditorScreen(
                                 vm = vm,
                                 safeMargins = safeMargins,
                                 onToggleSafeMargins = { safeMargins = !safeMargins },
+                                onScopesUpdated = { scopesData = it },
                                 focused = focusedPanel == PremierePanel.PROGRAM_MONITOR,
                                 onFocus = { focusedPanel = PremierePanel.PROGRAM_MONITOR },
                                 compact = false,
@@ -439,12 +449,12 @@ fun EditorScreen(
                             PrPanelFrame(
                                 focused = focusedPanel == PremierePanel.INSPECTOR,
                                 onFocus = { focusedPanel = PremierePanel.INSPECTOR },
-                                tabs = listOf("Project", "Motion", "Lumetri", "FX", "Export"),
-                                selectedTab = compactBottomTab.coerceIn(0, 4),
+                                tabs = listOf("Project", "Motion", "Lumetri", "FX", "Markers", "History", "Export"),
+                                selectedTab = compactBottomTab.coerceIn(0, 6),
                                 onSelectTab = { compactBottomTab = it },
                                 modifier = Modifier.weight(0.38f).fillMaxHeight()
                             ) {
-                                when (compactBottomTab.coerceIn(0, 4)) {
+                                when (compactBottomTab.coerceIn(0, 6)) {
                                     0 -> PrProjectBinPanel(
                                         state = state,
                                         onImport = onImport,
@@ -459,8 +469,10 @@ fun EditorScreen(
                                         onTextFocusChanged = { textFieldFocused = it }
                                     )
                                     1 -> PrEffectControlsPanel(state, vm) { textFieldFocused = it }
-                                    2 -> PrLumetriPanel(state, vm, onTextFocusChanged = { textFieldFocused = it })
+                                    2 -> PrLumetriPanel(state, vm, scopesData = scopesData, onTextFocusChanged = { textFieldFocused = it })
                                     3 -> PrEffectsPanel(state, vm, { h, n -> vm.addSolidColor(h, n) }) { textFieldFocused = it }
+                                    4 -> PrMarkersPanel(state, vm) { textFieldFocused = it }
+                                    5 -> PrHistoryPanel(state, vm)
                                     else -> PrExportPanel(state, vm)
                                 }
                             }
@@ -491,6 +503,7 @@ fun EditorScreen(
                             vm = vm,
                             safeMargins = safeMargins,
                             onToggleSafeMargins = { safeMargins = !safeMargins },
+                            onScopesUpdated = { scopesData = it },
                             focused = focusedPanel == PremierePanel.PROGRAM_MONITOR,
                             onFocus = { focusedPanel = PremierePanel.PROGRAM_MONITOR },
                             compact = true,
@@ -521,12 +534,12 @@ fun EditorScreen(
                         PrPanelFrame(
                             focused = focusedPanel == PremierePanel.INSPECTOR,
                             onFocus = { focusedPanel = PremierePanel.INSPECTOR },
-                            tabs = listOf("Project", "Motion", "Lumetri", "Effects", "Audio", "Export"),
-                            selectedTab = compactBottomTab,
+                            tabs = listOf("Project", "Motion", "Lumetri", "Effects", "Markers", "History", "Audio", "Export"),
+                            selectedTab = compactBottomTab.coerceIn(0, 7),
                             onSelectTab = { compactBottomTab = it },
                             modifier = Modifier.weight(0.32f).fillMaxWidth()
                         ) {
-                            when (compactBottomTab) {
+                            when (compactBottomTab.coerceIn(0, 7)) {
                                 0 -> PrProjectBinPanel(
                                     state = state,
                                     onImport = onImport,
@@ -541,9 +554,11 @@ fun EditorScreen(
                                     onTextFocusChanged = { textFieldFocused = it }
                                 )
                                 1 -> PrEffectControlsPanel(state, vm) { textFieldFocused = it }
-                                2 -> PrLumetriPanel(state, vm, onTextFocusChanged = { textFieldFocused = it })
+                                2 -> PrLumetriPanel(state, vm, scopesData = scopesData, onTextFocusChanged = { textFieldFocused = it })
                                 3 -> PrEffectsPanel(state, vm, { h, n -> vm.addSolidColor(h, n) }) { textFieldFocused = it }
-                                4 -> PrAudioPanel(state, vm)
+                                4 -> PrMarkersPanel(state, vm) { textFieldFocused = it }
+                                5 -> PrHistoryPanel(state, vm)
+                                6 -> PrAudioPanel(state, vm)
                                 else -> PrExportPanel(state, vm)
                             }
                         }
@@ -613,6 +628,15 @@ fun EditorScreen(
 
         if (showShortcuts) {
             PrShortcutsDialog(onDismiss = { showShortcuts = false })
+        }
+        val speedClip = state.selectedClip
+        if (showSpeedDialog && speedClip != null) {
+            PrSpeedDurationDialog(
+                clip = speedClip,
+                state = state,
+                vm = vm,
+                onDismiss = { showSpeedDialog = false }
+            )
         }
     }
 }
@@ -764,6 +788,7 @@ private fun PrProgramMonitor(
     vm: EditorViewModel,
     safeMargins: Boolean,
     onToggleSafeMargins: () -> Unit,
+    onScopesUpdated: (com.editpro.gpu.LumetriScopesMath.ScopeData) -> Unit = {},
     focused: Boolean,
     onFocus: () -> Unit,
     compact: Boolean,
@@ -773,28 +798,6 @@ private fun PrProgramMonitor(
     val panelShape = RoundedCornerShape(PrTheme.RadiusPanel)
     val fps = state.exportSettings.fps
     var resMenuOpen by remember { mutableStateOf(false) }
-
-    val activeTexts = remember(state.playheadSec, state.clips, state.trackStates, state.textLaneByClipId) {
-        if (state.trackStates[TimelineTrack.TEXT]?.hidden == true) emptyList()
-        else state.resolvedClips
-            .filter { rc ->
-                rc.clip.track == TimelineTrack.TEXT &&
-                    state.playheadSec >= rc.start && state.playheadSec <= rc.end
-            }
-            .sortedBy { rc -> state.textLaneByClipId[rc.clip.id] ?: 0 }
-    }
-
-    val activeSelectedRc = remember(state.playheadSec, state.clips, state.selectedClipId, state.trackStates) {
-        val selId = state.selectedClipId ?: return@remember null
-        state.resolvedClips.firstOrNull { rc ->
-            rc.clip.id == selId &&
-                rc.clip.track != TimelineTrack.AUDIO &&
-                rc.clip.track != TimelineTrack.AUDIO2 &&
-                state.trackStates[rc.clip.track]?.hidden != true &&
-                state.trackStates[rc.clip.track]?.locked != true &&
-                state.playheadSec >= rc.start && state.playheadSec <= rc.end
-        }
-    }
 
     val canvasAspect = when (state.exportSettings.aspect) {
         "portrait" -> 9f / 16f
@@ -830,6 +833,8 @@ private fun PrProgramMonitor(
                 )
             }
             Spacer(Modifier.weight(1f))
+            PrToggleChip("Cmp", state.compareEnabled) { vm.toggleCompare() }
+            Spacer(Modifier.width(6.dp))
             PrGlyph(PrIcon.MENU, tint = PrTheme.TextMuted, size = 10.dp)
         }
 
@@ -860,38 +865,65 @@ private fun PrProgramMonitor(
                     activeSimpleTransition = state.activeSimpleTransition,
                     previewScale = state.previewScale,
                     playbackRate = state.playbackRate,
+                    playheadFlow = vm.playhead,
+                    compareEnabled = state.compareEnabled,
+                    compareSplitX = state.compareSplitX,
+                    scopesEnabled = state.scopesEnabled,
+                    onScopesUpdated = onScopesUpdated,
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Live animated text overlays for BOTH T1 & T2 matching export math
-                activeTexts.forEach { rc ->
-                    val anim = TimelineEngine.animatedProps(rc.clip, state.playheadSec - rc.start)
-                    val textColor = remember(rc.clip.textColor) {
-                        runCatching { Color(android.graphics.Color.parseColor(rc.clip.textColor)) }.getOrDefault(Color.White)
-                    }
-                    val baseScale = if (compact) 0.40f else 0.56f
-                    Text(
-                        text = rc.clip.text.ifEmpty { "Title" },
-                        color = textColor.copy(alpha = (anim.opacity / 100.0).toFloat().coerceIn(0f, 1f)),
-                        fontSize = (rc.clip.fontSize * (anim.scale / 100.0).toFloat() * baseScale).coerceAtLeast(6f).sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.graphicsLayer {
-                            translationX = (anim.x / 100.0).toFloat() * canvasWpx
-                            translationY = (anim.y / 100.0).toFloat() * canvasHpx
-                            rotationZ = anim.rotation.toFloat()
-                        }
-                    )
-                }
+                // Live animated text overlays + on-canvas transform (isolated to vm.playhead flow)
+                PrMonitorOverlays(
+                    state = state,
+                    vm = vm,
+                    canvasWpx = canvasWpx,
+                    canvasHpx = canvasHpx,
+                    compact = compact
+                )
 
-                // Direct on-canvas drag-to-move & corner-handle resize overlay
-                if (activeSelectedRc != null) {
-                    PrPreviewTransformOverlay(
-                        rc = activeSelectedRc,
-                        playheadSec = state.playheadSec,
-                        canvasWpx = canvasWpx,
-                        canvasHpx = canvasHpx,
-                        vm = vm
-                    )
+                // Draggable Before / After Color Comparison wipe line
+                if (state.compareEnabled) {
+                    val splitX = state.compareSplitX.coerceIn(0.05f, 0.95f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                detectHorizontalDragGestures { change, _ ->
+                                    change.consume()
+                                    vm.setCompareSplitX(change.position.x / size.width.coerceAtLeast(1))
+                                }
+                            }
+                    ) {
+                        Canvas(Modifier.fillMaxSize()) {
+                            val sx = size.width * splitX
+                            drawLine(Color.White, Offset(sx, 0f), Offset(sx, size.height), strokeWidth = 2f)
+                            drawCircle(Color.White, radius = 9f, center = Offset(sx, size.height / 2f))
+                            drawCircle(Color.Black, radius = 6f, center = Offset(sx, size.height / 2f))
+                        }
+                        Text(
+                            "Before",
+                            color = Color.White,
+                            fontSize = 8.sp,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color(0x99000000))
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                        Text(
+                            "After",
+                            color = PrTheme.BlueTimecode,
+                            fontSize = 8.sp,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color(0x99000000))
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
                 }
 
                 // Premiere Title / Action Safe Margins overlay
@@ -910,7 +942,7 @@ private fun PrProgramMonitor(
             }
         }
 
-        // Info Row: Blue timecode · green status dot · Fit · ... · Full/1/2/1/4 · Wrench · Duration
+        // Info Row: Blue timecode · green status dot · Fit · ... · Full/1/2/1/4 · Duration
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -920,7 +952,7 @@ private fun PrProgramMonitor(
                 .padding(horizontal = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(formatSmpte(state.playheadSec, fps), style = PrTheme.TimecodeMedium)
+            PrLiveTimecode(playheadFlow = vm.playhead, fps = fps, compact = true)
             Box(Modifier.size(6.dp).clip(CircleShape).background(if (state.isPlaying) PrTheme.RenderGreen else PrTheme.TextDim))
             if (!compact) {
                 Box(
@@ -968,54 +1000,14 @@ private fun PrProgramMonitor(
             Text(formatSmpte(state.durationSec, fps), style = PrTheme.TimecodeDuration)
         }
 
-        // Scrub bar with ticks and blue pentagon playhead
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(16.dp)
-                .background(PrTheme.BgPanelDeep)
-                .pointerInput(state.durationSec) {
-                    detectTapGestures { pos ->
-                        val frac = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        vm.seek(frac * state.durationSec)
-                    }
-                }
-                .pointerInput(state.durationSec) {
-                    detectHorizontalDragGestures { change, _ ->
-                        change.consume()
-                        val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        vm.seek(frac * state.durationSec)
-                    }
-                }
-        ) {
-            Canvas(Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                val ticks = 48
-                for (i in 0..ticks) {
-                    val x = (i / ticks.toFloat()) * w
-                    val tall = i % 8 == 0
-                    drawLine(PrTheme.BorderStrong, Offset(x, h - (if (tall) 9f else 5f)), Offset(x, h - 1f), 1f)
-                }
-                val dur = max(0.01, state.durationSec)
-                // In/Out bar
-                if (state.markInSec != null || state.markOutSec != null) {
-                    val x1 = ((state.markInSec ?: 0.0) / dur).toFloat().coerceIn(0f, 1f) * w
-                    val x2 = ((state.markOutSec ?: dur) / dur).toFloat().coerceIn(0f, 1f) * w
-                    drawRect(PrTheme.InOutShade, Offset(x1, 0f), Size(max(2f, x2 - x1), h))
-                }
-                val phX = (state.playheadSec / dur).toFloat().coerceIn(0f, 1f) * w
-                val p = Path().apply {
-                    moveTo(phX - 5f, 1f)
-                    lineTo(phX + 5f, 1f)
-                    lineTo(phX + 5f, 8f)
-                    lineTo(phX, 14f)
-                    lineTo(phX - 5f, 8f)
-                    close()
-                }
-                drawPath(p, PrTheme.BlueTimecode)
-            }
-        }
+        // Scrub bar with ticks and blue pentagon playhead (isolated to vm.playhead!)
+        PrMonitorScrubBar(
+            playheadFlow = vm.playhead,
+            durationSec = state.durationSec,
+            markInSec = state.markInSec,
+            markOutSec = state.markOutSec,
+            onSeek = { vm.seek(it) }
+        )
 
         // Centered Premiere Transport Bar
         Row(
@@ -1055,6 +1047,124 @@ private fun PrProgramMonitor(
                 Spacer(Modifier.width(12.dp))
                 PrIconTap(PrIcon.LOOP, tint = if (state.loopPlayback) PrTheme.BlueTimecode else PrTheme.TextSecondary, size = 12.dp, activeBg = state.loopPlayback) { vm.toggleLoopPlayback() }
             }
+        }
+    }
+}
+
+@Composable
+private fun PrMonitorOverlays(
+    state: EditorUiState,
+    vm: EditorViewModel,
+    canvasWpx: Float,
+    canvasHpx: Float,
+    compact: Boolean
+) {
+    val playheadSec by vm.playhead.collectAsState()
+    val activeTexts = remember(playheadSec, state.clips, state.trackStates, state.textLaneByClipId) {
+        if (state.trackStates[TimelineTrack.TEXT]?.hidden == true) emptyList()
+        else state.resolvedClips
+            .filter { rc ->
+                rc.clip.track == TimelineTrack.TEXT &&
+                    playheadSec >= rc.start && playheadSec <= rc.end
+            }
+            .sortedBy { rc -> state.textLaneByClipId[rc.clip.id] ?: 0 }
+    }
+
+    val activeSelectedRc = remember(playheadSec, state.clips, state.selectedClipId, state.trackStates) {
+        val selId = state.selectedClipId ?: return@remember null
+        state.resolvedClips.firstOrNull { rc ->
+            rc.clip.id == selId &&
+                rc.clip.track != TimelineTrack.AUDIO &&
+                rc.clip.track != TimelineTrack.AUDIO2 &&
+                state.trackStates[rc.clip.track]?.hidden != true &&
+                state.trackStates[rc.clip.track]?.locked != true &&
+                playheadSec >= rc.start && playheadSec <= rc.end
+        }
+    }
+
+    activeTexts.forEach { rc ->
+        val anim = TimelineEngine.animatedProps(rc.clip, playheadSec - rc.start)
+        val textColor = remember(rc.clip.textColor) {
+            runCatching { Color(android.graphics.Color.parseColor(rc.clip.textColor)) }.getOrDefault(Color.White)
+        }
+        val baseScale = if (compact) 0.40f else 0.56f
+        Text(
+            text = rc.clip.text.ifEmpty { "Title" },
+            color = textColor.copy(alpha = (anim.opacity / 100.0).toFloat().coerceIn(0f, 1f)),
+            fontSize = (rc.clip.fontSize * (anim.scale / 100.0).toFloat() * baseScale).coerceAtLeast(6f).sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.graphicsLayer {
+                translationX = (anim.x / 100.0).toFloat() * canvasWpx
+                translationY = (anim.y / 100.0).toFloat() * canvasHpx
+                rotationZ = anim.rotation.toFloat()
+            }
+        )
+    }
+
+    if (activeSelectedRc != null && !state.compareEnabled) {
+        PrPreviewTransformOverlay(
+            rc = activeSelectedRc,
+            playheadSec = playheadSec,
+            canvasWpx = canvasWpx,
+            canvasHpx = canvasHpx,
+            vm = vm
+        )
+    }
+}
+
+@Composable
+private fun PrMonitorScrubBar(
+    playheadFlow: kotlinx.coroutines.flow.StateFlow<Double>,
+    durationSec: Double,
+    markInSec: Double?,
+    markOutSec: Double?,
+    onSeek: (Double) -> Unit
+) {
+    val playheadSec by playheadFlow.collectAsState()
+    val pentagon = remember { Path() }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(16.dp)
+            .background(PrTheme.BgPanelDeep)
+            .pointerInput(durationSec) {
+                detectTapGestures { pos ->
+                    val frac = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    onSeek(frac * durationSec)
+                }
+            }
+            .pointerInput(durationSec) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    onSeek(frac * durationSec)
+                }
+            }
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val ticks = 48
+            for (i in 0..ticks) {
+                val x = (i / ticks.toFloat()) * w
+                val tall = i % 8 == 0
+                drawLine(PrTheme.BorderStrong, Offset(x, h - (if (tall) 9f else 5f)), Offset(x, h - 1f), 1f)
+            }
+            val dur = max(0.01, durationSec)
+            if (markInSec != null || markOutSec != null) {
+                val x1 = ((markInSec ?: 0.0) / dur).toFloat().coerceIn(0f, 1f) * w
+                val x2 = ((markOutSec ?: dur) / dur).toFloat().coerceIn(0f, 1f) * w
+                drawRect(PrTheme.InOutShade, Offset(x1, 0f), Size(max(2f, x2 - x1), h))
+            }
+            val phX = (playheadSec / dur).toFloat().coerceIn(0f, 1f) * w
+            pentagon.reset()
+            pentagon.moveTo(phX - 5f, 1f)
+            pentagon.lineTo(phX + 5f, 1f)
+            pentagon.lineTo(phX + 5f, 8f)
+            pentagon.lineTo(phX, 14f)
+            pentagon.lineTo(phX - 5f, 8f)
+            pentagon.close()
+            drawPath(pentagon, PrTheme.BlueTimecode)
         }
     }
 }

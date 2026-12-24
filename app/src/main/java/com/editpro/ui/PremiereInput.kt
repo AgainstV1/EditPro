@@ -84,6 +84,9 @@ sealed interface PremiereCommand {
     data object ToggleKeyframe : PremiereCommand
     data object PrevKeyframe : PremiereCommand
     data object NextKeyframe : PremiereCommand
+    data object NextMarker : PremiereCommand
+    data object PrevMarker : PremiereCommand
+    data object SpeedDuration : PremiereCommand
 }
 
 /**
@@ -115,7 +118,9 @@ fun mapPremiereShortcut(
             !shift && k == "y" -> PremiereCommand.Redo
             !shift && k == "k" -> PremiereCommand.AddEdit
             shift && k == "k" -> PremiereCommand.AddEditAllTracks
+            shift && k == "m" -> PremiereCommand.PrevMarker
             shift && k == "x" -> PremiereCommand.ClearInOut
+            !shift && k == "r" -> PremiereCommand.SpeedDuration
             !shift && k == "c" -> PremiereCommand.Copy
             !shift && k == "x" -> PremiereCommand.Cut
             !shift && k == "v" -> PremiereCommand.Paste
@@ -147,12 +152,13 @@ fun mapPremiereShortcut(
         return if (shift) PremiereCommand.RippleDelete else PremiereCommand.DeleteSelected
     }
 
-    // Shift-modified navigation, keyframe & zoom chords (US keyboards send Shift+- for '_' and Shift+= for '+')
+    // Shift-modified navigation, keyframe, marker & zoom chords
     if (shift && !ctrl && !alt) {
         return when {
             k == "arrowleft" || k == "left" -> PremiereCommand.StepFrames(-5)
             k == "arrowright" || k == "right" -> PremiereCommand.StepFrames(5)
             k == "k" -> PremiereCommand.ToggleKeyframe
+            k == "m" -> PremiereCommand.NextMarker
             k == "i" -> PremiereCommand.GoToIn
             k == "o" -> PremiereCommand.GoToOut
             k == "z" -> PremiereCommand.ZoomFit
@@ -256,6 +262,7 @@ object PremiereShortcutReference {
             listOf(
                 Entry("Ctrl + K", "Add Edit (Split at Playhead)"),
                 Entry("Ctrl + Shift + K", "Add Edit on All Tracks"),
+                Entry("Ctrl + R", "Speed / Duration Dialog"),
                 Entry("Q / W", "Ripple Trim Head / Tail to Playhead"),
                 Entry("Delete", "Delete Selected Clip"),
                 Entry("Shift + Delete", "Ripple Delete Selected Clip"),
@@ -271,6 +278,7 @@ object PremiereShortcutReference {
                 Entry("Shift + I / O", "Go to In / Out Point"),
                 Entry("Ctrl + Shift + X", "Clear In & Out"),
                 Entry("M", "Add Marker"),
+                Entry("Shift + M / Ctrl + Shift + M", "Next / Previous Marker"),
                 Entry("S", "Toggle Magnetic Snap"),
                 Entry("= / + / Ctrl + =", "Zoom In Timeline (incl. NumPad +)"),
                 Entry("- / _ / Ctrl + -", "Zoom Out Timeline (incl. NumPad -)"),

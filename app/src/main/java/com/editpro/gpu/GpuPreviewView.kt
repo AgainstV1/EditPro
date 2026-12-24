@@ -6,12 +6,14 @@ import android.graphics.Color
 import android.graphics.SurfaceTexture
 import android.media.MediaMetadataRetriever
 import android.opengl.EGLSurface
+import android.opengl.GLES20
 import android.os.Build
 import android.view.TextureView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.editpro.effects.EffectDefinition
@@ -22,6 +24,7 @@ import com.editpro.model.TimelineEngine
 import com.editpro.model.TimelineTrack
 import com.editpro.viewmodel.EditorUiState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.Executors
@@ -52,16 +55,30 @@ fun GpuPreviewView(
     activeSimpleTransition: SimpleTransition? = null,
     previewScale: Float = 1f,
     playbackRate: Double = 1.0,
+    playheadFlow: StateFlow<Double>? = null,
+    compareEnabled: Boolean = false,
+    compareSplitX: Float = 0.5f,
+    scopesEnabled: Boolean = false,
+    onScopesUpdated: (LumetriScopesMath.ScopeData) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val controller = remember { GpuPreviewController() }
+    val latestState = rememberUpdatedState(state)
+    val latestLook = rememberUpdatedState(activeLook)
+    val latestTr = rememberUpdatedState(activeTransition)
+    val latestSimple = rememberUpdatedState(activeSimpleTransition)
+    val latestScale = rememberUpdatedState(previewScale)
+    val latestRate = rememberUpdatedState(playbackRate)
+    val latestCompare = rememberUpdatedState(compareEnabled)
+    val latestSplit = rememberUpdatedState(compareSplitX)
+    val latestScopes = rememberUpdatedState(scopesEnabled)
+    val latestOnScopes = rememberUpdatedState(onScopesUpdated)
 
     DisposableEffect(Unit) {
         onDispose { controller.release() }
     }
 
     LaunchedEffect(
-        state.playheadSec,
         state.clips,
         state.assets,
         state.trackStates,
@@ -69,16 +86,45 @@ fun GpuPreviewView(
         activeTransition,
         activeSimpleTransition,
         previewScale,
-        state.isPlaying
+        state.isPlaying,
+        compareEnabled,
+        compareSplitX,
+        scopesEnabled,
+        state.playheadSec
     ) {
+        val tSec = playheadFlow?.value ?: state.playheadSec
         controller.submitRequest(
             state = state,
+            playheadSec = tSec,
             activeLook = activeLook,
             activeTransition = activeTransition,
             activeSimpleTransition = activeSimpleTransition,
             previewScale = previewScale,
-            playbackRate = playbackRate
+            playbackRate = playbackRate,
+            compareEnabled = compareEnabled,
+            compareSplitX = compareSplitX,
+            scopesEnabled = scopesEnabled,
+            onScopesUpdated = latestOnScopes.value
         )
+    }
+
+    // Collect high-frequency playhead directly without recomposing parent screens
+    LaunchedEffect(playheadFlow) {
+        playheadFlow?.collect { tSec ->
+            controller.submitRequest(
+                state = latestState.value,
+                playheadSec = tSec,
+                activeLook = latestLook.value,
+                activeTransition = latestTr.value,
+                activeSimpleTransition = latestSimple.value,
+                previewScale = latestScale.value,
+                playbackRate = latestRate.value,
+                compareEnabled = latestCompare.value,
+                compareSplitX = latestSplit.value,
+                scopesEnabled = latestScopes.value,
+                onScopesUpdated = latestOnScopes.value
+            )
+        }
     }
 
     AndroidView(
@@ -96,11 +142,16 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
 
     private data class PrepareRequest(
         val state: EditorUiState,
+        val playheadSec: Double,
         val activeLook: EffectDefinition?,
         val activeTransition: EffectDefinition?,
         val activeSimpleTransition: SimpleTransition?,
         val previewScale: Float,
-        val playbackRate: Double
+        val playbackRate: Double,
+        val compareEnabled: Boolean,
+        val compareSplitX: Float,
+        val scopesEnabled: Boolean,
+        val onScopesUpdated: (LumetriScopesMath.ScopeData) -> Unit
     )
 
     private val glExecutor = Executors.newSingleThreadExecutor { r ->
@@ -183,22 +234,40 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
         ) : PreparedFrame
     }
 
+    @Volatile
+    private var compareEnabledFlag: Boolean = false
+    @Volatile
+    private var compareSplitXFlag: Float = 0.5f
+    private var lastScopesMs: Long = 0L
+
     fun submitRequest(
         state: EditorUiState,
+        playheadSec: Double,
         activeLook: EffectDefinition?,
         activeTransition: EffectDefinition?,
         activeSimpleTransition: SimpleTransition?,
         previewScale: Float,
-        playbackRate: Double
+        playbackRate: Double,
+        compareEnabled: Boolean,
+        compareSplitX: Float,
+        scopesEnabled: Boolean,
+        onScopesUpdated: (LumetriScopesMath.ScopeData) -> Unit
     ) {
+        compareEnabledFlag = compareEnabled
+        compareSplitXFlag = compareSplitX
         pendingRequest.set(
             PrepareRequest(
                 state = state,
+                playheadSec = playheadSec,
                 activeLook = activeLook,
                 activeTransition = activeTransition,
                 activeSimpleTransition = activeSimpleTransition,
                 previewScale = previewScale,
-                playbackRate = playbackRate
+                playbackRate = playbackRate,
+                compareEnabled = compareEnabled,
+                compareSplitX = compareSplitX,
+                scopesEnabled = scopesEnabled,
+                onScopesUpdated = onScopesUpdated
             )
         )
         scheduleDecode()
@@ -213,6 +282,7 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                     val frame = runCatching {
                         prepareFrame(
                             req.state,
+                            req.playheadSec,
                             req.activeLook,
                             req.activeTransition,
                             req.activeSimpleTransition,
@@ -220,9 +290,16 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                         )
                     }.getOrDefault(PreparedFrame.Empty)
                     renderFrame(frame)
+                    if (req.scopesEnabled) {
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - lastScopesMs >= 120L) {
+                            lastScopesMs = nowMs
+                            sampleScopes(frame, req.onScopesUpdated)
+                        }
+                    }
                     if (req.state.isPlaying && req.playbackRate != 0.0) {
                         val step = (if (req.playbackRate > 0) 0.066 else -0.066) * abs(req.playbackRate).coerceIn(1.0, 2.0)
-                        schedulePrefetch(req.state, req.state.playheadSec + step, req.previewScale)
+                        schedulePrefetch(req.state, req.playheadSec + step, req.previewScale)
                     }
                 }
             } finally {
@@ -231,6 +308,28 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                     scheduleDecode()
                 }
             }
+        }
+    }
+
+    private fun sampleScopes(frame: PreparedFrame, onScopesUpdated: (LumetriScopesMath.ScopeData) -> Unit) {
+        val bmp = when (frame) {
+            is PreparedFrame.MultiLayer -> frame.layers.lastOrNull { it.bitmap != null }?.bitmap
+            is PreparedFrame.Transition -> frame.incoming ?: frame.outgoing
+            is PreparedFrame.SimpleTransitionFrame -> frame.incoming ?: frame.outgoing
+            is PreparedFrame.Empty -> null
+        } ?: return
+        if (bmp.isRecycled) return
+        runCatching {
+            val safe = if (bmp.config == Bitmap.Config.ARGB_8888) bmp else bmp.copy(Bitmap.Config.ARGB_8888, false) ?: return
+            val tw = 96
+            val th = 54
+            val scaled = Bitmap.createScaledBitmap(safe, tw, th, false)
+            val pixels = IntArray(tw * th)
+            scaled.getPixels(pixels, 0, tw, 0, 0, tw, th)
+            val data = LumetriScopesMath.analyzeArgb(pixels, tw, th)
+            if (scaled !== safe) scaled.recycle()
+            if (safe !== bmp) safe.recycle()
+            onScopesUpdated(data)
         }
     }
 
@@ -269,13 +368,13 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
 
     fun prepareFrame(
         state: EditorUiState,
+        tSec: Double,
         activeLook: EffectDefinition?,
         activeTransition: EffectDefinition?,
         activeSimpleTransition: SimpleTransition?,
         previewScale: Float
     ): PreparedFrame {
         val started = state.resolvedClips
-        val tSec = state.playheadSec
         val assetsById = state.assetsById
         val maxW = targetDecodeWidth(previewScale)
         val exact = !state.isPlaying
@@ -456,77 +555,101 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
         val r = renderer ?: return
         runCatching {
             core.makeCurrent(surf)
+            GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
             r.clear(surfaceW, surfaceH)
-            when (frame) {
-                is PreparedFrame.Empty -> Unit
-                is PreparedFrame.MultiLayer -> {
-                    for (layer in frame.layers) {
-                        r.drawClip(
+            val doCompare = compareEnabledFlag && surfaceW > 4
+            val splitPx = (surfaceW * compareSplitXFlag.coerceIn(0.05f, 0.95f)).roundToInt()
+
+            fun drawScene(ungraded: Boolean) {
+                when (frame) {
+                    is PreparedFrame.Empty -> Unit
+                    is PreparedFrame.MultiLayer -> {
+                        for (layer in frame.layers) {
+                            val g = if (ungraded) GpuMath.GradeUniforms(opacity = layer.grade.opacity) else layer.grade
+                            r.drawClip(
+                                viewportW = surfaceW,
+                                viewportH = surfaceH,
+                                bitmap = layer.bitmap?.takeUnless { it.isRecycled },
+                                flatColorRgba = layer.flatRgba,
+                                tx = layer.tx,
+                                ty = layer.ty,
+                                rotZDeg = layer.rotZDeg,
+                                scaleX = layer.scaleX,
+                                scaleY = layer.scaleY,
+                                grade = g,
+                                animation = layer.animation,
+                                animProgress = layer.animProgress
+                            )
+                        }
+                    }
+                    is PreparedFrame.Transition -> {
+                        val g = if (ungraded) GpuMath.GradeUniforms(opacity = frame.grade.opacity) else frame.grade
+                        r.drawTransition(
                             viewportW = surfaceW,
                             viewportH = surfaceH,
-                            bitmap = layer.bitmap?.takeUnless { it.isRecycled },
-                            flatColorRgba = layer.flatRgba,
-                            tx = layer.tx,
-                            ty = layer.ty,
-                            rotZDeg = layer.rotZDeg,
-                            scaleX = layer.scaleX,
-                            scaleY = layer.scaleY,
-                            grade = layer.grade,
-                            animation = layer.animation,
-                            animProgress = layer.animProgress
+                            transition = frame.effect,
+                            rawProgress = frame.progress,
+                            outgoing = frame.outgoing?.takeUnless { it.isRecycled },
+                            incoming = frame.incoming?.takeUnless { it.isRecycled },
+                            grade = g
                         )
+                        for (layer in frame.overlayLayers) {
+                            val og = if (ungraded) GpuMath.GradeUniforms(opacity = layer.grade.opacity) else layer.grade
+                            r.drawClip(
+                                viewportW = surfaceW,
+                                viewportH = surfaceH,
+                                bitmap = layer.bitmap?.takeUnless { it.isRecycled },
+                                flatColorRgba = layer.flatRgba,
+                                tx = layer.tx,
+                                ty = layer.ty,
+                                rotZDeg = layer.rotZDeg,
+                                scaleX = layer.scaleX,
+                                scaleY = layer.scaleY,
+                                grade = og
+                            )
+                        }
                     }
-                }
-                is PreparedFrame.Transition -> {
-                    r.drawTransition(
-                        viewportW = surfaceW,
-                        viewportH = surfaceH,
-                        transition = frame.effect,
-                        rawProgress = frame.progress,
-                        outgoing = frame.outgoing?.takeUnless { it.isRecycled },
-                        incoming = frame.incoming?.takeUnless { it.isRecycled },
-                        grade = frame.grade
-                    )
-                    for (layer in frame.overlayLayers) {
-                        r.drawClip(
+                    is PreparedFrame.SimpleTransitionFrame -> {
+                        val g = if (ungraded) GpuMath.GradeUniforms(opacity = frame.grade.opacity) else frame.grade
+                        r.drawSimpleTransition(
                             viewportW = surfaceW,
                             viewportH = surfaceH,
-                            bitmap = layer.bitmap?.takeUnless { it.isRecycled },
-                            flatColorRgba = layer.flatRgba,
-                            tx = layer.tx,
-                            ty = layer.ty,
-                            rotZDeg = layer.rotZDeg,
-                            scaleX = layer.scaleX,
-                            scaleY = layer.scaleY,
-                            grade = layer.grade
+                            transition = frame.transition,
+                            rawProgress = frame.progress,
+                            outgoing = frame.outgoing?.takeUnless { it.isRecycled },
+                            incoming = frame.incoming?.takeUnless { it.isRecycled },
+                            grade = g
                         )
+                        for (layer in frame.overlayLayers) {
+                            val og = if (ungraded) GpuMath.GradeUniforms(opacity = layer.grade.opacity) else layer.grade
+                            r.drawClip(
+                                viewportW = surfaceW,
+                                viewportH = surfaceH,
+                                bitmap = layer.bitmap?.takeUnless { it.isRecycled },
+                                flatColorRgba = layer.flatRgba,
+                                tx = layer.tx,
+                                ty = layer.ty,
+                                rotZDeg = layer.rotZDeg,
+                                scaleX = layer.scaleX,
+                                scaleY = layer.scaleY,
+                                grade = og
+                            )
+                        }
                     }
                 }
-                is PreparedFrame.SimpleTransitionFrame -> {
-                    r.drawSimpleTransition(
-                        viewportW = surfaceW,
-                        viewportH = surfaceH,
-                        transition = frame.transition,
-                        rawProgress = frame.progress,
-                        outgoing = frame.outgoing?.takeUnless { it.isRecycled },
-                        incoming = frame.incoming?.takeUnless { it.isRecycled },
-                        grade = frame.grade
-                    )
-                    for (layer in frame.overlayLayers) {
-                        r.drawClip(
-                            viewportW = surfaceW,
-                            viewportH = surfaceH,
-                            bitmap = layer.bitmap?.takeUnless { it.isRecycled },
-                            flatColorRgba = layer.flatRgba,
-                            tx = layer.tx,
-                            ty = layer.ty,
-                            rotZDeg = layer.rotZDeg,
-                            scaleX = layer.scaleX,
-                            scaleY = layer.scaleY,
-                            grade = layer.grade
-                        )
-                    }
-                }
+            }
+
+            if (doCompare) {
+                GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
+                // Left side: Before (ungraded)
+                GLES20.glScissor(0, 0, splitPx, surfaceH)
+                drawScene(ungraded = true)
+                // Right side: After (graded)
+                GLES20.glScissor(splitPx, 0, surfaceW - splitPx, surfaceH)
+                drawScene(ungraded = false)
+                GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
+            } else {
+                drawScene(ungraded = false)
             }
             core.swapBuffers(surf)
         }
