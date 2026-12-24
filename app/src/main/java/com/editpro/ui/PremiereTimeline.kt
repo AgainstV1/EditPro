@@ -1603,104 +1603,96 @@ private fun PrTimelineClipBlock(
                 }
             }
 
-            // Refined macOS + Premiere frosted dark right-click / long-press context menu
+            // Squircle frosted dark right-click / long-press context menu
             val localT = (state.playheadSec - clip.startAt).coerceAtLeast(0.0)
             val atKf = PremiereEditOps.nearestKeyframeIndex(clip.keyframes, localT) >= 0
             val hasClipboardClip = state.clipboardClip != null
             val hasCopiedAttrs = state.copiedAttributes != null
             val isLocked = trackState.locked
-            val menuShape = RoundedCornerShape(PrTheme.RadiusMenu)
 
-            DropdownMenu(
+            PrSquircleMenu(
                 expanded = menuOpen,
                 onDismissRequest = { menuOpen = false },
-                modifier = Modifier
-                    .width(236.dp)
-                    .clip(menuShape)
-                    .background(PrTheme.BgMenuFrosted)
-                    .border(PrTheme.Hairline, PrTheme.MenuBorder, menuShape)
+                width = 236.dp
             ) {
-                // Essentials
-                PrContextMenuItem("Add Edit (Split)", "Ctrl+K", enabled = !isLocked) {
+                PrSquircleMenuItem("Split", "Ctrl+K", enabled = !isLocked) {
                     menuOpen = false; vm.splitAtPlayhead()
                 }
-                PrContextMenuItem("Add Marker at Playhead", "M") {
+                PrSquircleMenuItem("Add Marker", "M") {
                     menuOpen = false; vm.addMarker()
                 }
-                PrContextMenuItem("Ripple Trim Head", "Q", enabled = !isLocked) {
+                PrSquircleMenuItem("Trim Head", "Q", enabled = !isLocked) {
                     menuOpen = false; vm.trimHeadToPlayhead()
                 }
-                PrContextMenuItem("Ripple Trim Tail", "W", enabled = !isLocked) {
+                PrSquircleMenuItem("Trim Tail", "W", enabled = !isLocked) {
                     menuOpen = false; vm.trimTailToPlayhead()
                 }
-                PrContextMenuDivider()
-                PrContextMenuItem("Duplicate", "Ctrl+D", enabled = !isLocked) {
+                PrSquircleMenuDivider()
+                PrSquircleMenuItem("Duplicate", "Ctrl+D", enabled = !isLocked) {
                     menuOpen = false; vm.duplicateSelected()
                 }
-                PrContextMenuItem("Copy", "Ctrl+C") {
+                PrSquircleMenuItem("Copy", "Ctrl+C") {
                     menuOpen = false; vm.copySelected()
                 }
-                PrContextMenuItem("Paste at Playhead", "Ctrl+V", enabled = hasClipboardClip && !isLocked) {
+                PrSquircleMenuItem("Paste", "Ctrl+V", enabled = hasClipboardClip && !isLocked) {
                     menuOpen = false; vm.pasteAtPlayhead()
                 }
-                PrContextMenuDivider()
-
-                // Power features (non-single-key actions)
-                PrContextMenuItem(
-                    label = if (atKf) "Remove Keyframe at Playhead" else "Add Keyframe at Playhead",
-                    hint = "P",
+                PrSquircleMenuDivider()
+                PrSquircleMenuItem(
+                    label = if (atKf) "Remove Keyframe" else "Add Keyframe",
+                    hint = "Alt+K",
                     enabled = !isLocked
                 ) {
                     menuOpen = false; vm.toggleKeyframeAtPlayhead()
                 }
-                PrContextMenuItem("Copy Attributes", "") {
+                PrSquircleMenuItem("Copy Attributes") {
                     menuOpen = false; vm.copyAttributes()
                 }
-                PrContextMenuItem("Paste Attributes", "", enabled = hasCopiedAttrs && !isLocked) {
+                PrSquircleMenuItem("Paste Attributes", enabled = hasCopiedAttrs && !isLocked) {
                     menuOpen = false; vm.pasteAttributes()
                 }
                 if (clip.track.isVisual) {
                     if (clip.track != TimelineTrack.VIDEO2) {
-                        PrContextMenuItem("Send to V2 Overlay", "", enabled = !isLocked && state.trackStates[TimelineTrack.VIDEO2]?.locked != true) {
+                        PrSquircleMenuItem("Move to V2", enabled = !isLocked && state.trackStates[TimelineTrack.VIDEO2]?.locked != true) {
                             menuOpen = false; vm.sendSelectedToTrack(TimelineTrack.VIDEO2)
                         }
                     }
                     if (clip.track != TimelineTrack.OVERLAY) {
-                        PrContextMenuItem("Send to V3 Overlay", "", enabled = !isLocked && state.trackStates[TimelineTrack.OVERLAY]?.locked != true) {
+                        PrSquircleMenuItem("Move to V3", enabled = !isLocked && state.trackStates[TimelineTrack.OVERLAY]?.locked != true) {
                             menuOpen = false; vm.sendSelectedToTrack(TimelineTrack.OVERLAY)
                         }
                     }
                     if (clip.track != TimelineTrack.VIDEO) {
-                        PrContextMenuItem("Move to V1", "", enabled = !isLocked && state.trackStates[TimelineTrack.VIDEO]?.locked != true) {
+                        PrSquircleMenuItem("Move to V1", enabled = !isLocked && state.trackStates[TimelineTrack.VIDEO]?.locked != true) {
                             menuOpen = false; vm.sendSelectedToTrack(TimelineTrack.VIDEO)
                         }
                     }
                 } else if (clip.track.isAudio) {
                     val altAudio = if (clip.track == TimelineTrack.AUDIO) TimelineTrack.AUDIO2 else TimelineTrack.AUDIO
-                    PrContextMenuItem("Move to ${altAudio.shortCode()}", "", enabled = !isLocked && state.trackStates[altAudio]?.locked != true) {
+                    PrSquircleMenuItem("Move to ${altAudio.shortCode()}", enabled = !isLocked && state.trackStates[altAudio]?.locked != true) {
                         menuOpen = false; vm.sendSelectedToTrack(altAudio)
                     }
                 }
                 if (throughEditPair != null) {
-                    PrContextMenuItem("Join Through Edit", "⋈", enabled = !isLocked) {
+                    PrSquircleMenuItem("Join Through Edit", "⋈", enabled = !isLocked) {
                         menuOpen = false; vm.joinThroughEdit(throughEditPair.first.clip.id, throughEditPair.second.clip.id)
                     }
                 }
-                PrContextMenuDivider()
-                PrContextMenuItem("Reset Motion", "", enabled = !isLocked) {
+                PrSquircleMenuDivider()
+                PrSquircleMenuItem("Reset Motion", enabled = !isLocked) {
                     menuOpen = false; vm.resetClipTransform()
                 }
-                PrContextMenuItem("Reset Color", "", enabled = !isLocked) {
+                PrSquircleMenuItem("Reset Color", enabled = !isLocked) {
                     menuOpen = false; vm.resetClipColor()
                 }
-                PrContextMenuItem(if (isLocked) "Unlock Track (${clip.track.shortCode()})" else "Lock Track (${clip.track.shortCode()})", "") {
+                PrSquircleMenuItem(if (isLocked) "Unlock ${clip.track.shortCode()}" else "Lock ${clip.track.shortCode()}") {
                     menuOpen = false; vm.toggleTrackLock(clip.track)
                 }
-                PrContextMenuDivider()
-                PrContextMenuItem("Ripple Delete", "Shift+Del", tint = PrTheme.Warning, enabled = !isLocked) {
+                PrSquircleMenuDivider()
+                PrSquircleMenuItem("Ripple Delete", "Shift+Del", tint = PrTheme.Warning, enabled = !isLocked) {
                     menuOpen = false; vm.rippleDeleteSelected()
                 }
-                PrContextMenuItem("Delete", "Del", tint = PrTheme.Danger, enabled = !isLocked) {
+                PrSquircleMenuItem("Delete", "Del", tint = PrTheme.Danger, enabled = !isLocked) {
                     menuOpen = false; vm.deleteSelected()
                 }
             }
@@ -1737,34 +1729,7 @@ private fun PrContextMenuItem(
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
-    DropdownMenuItem(
-        enabled = enabled,
-        onClick = onClick,
-        text = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    label,
-                    color = if (enabled) tint else PrTheme.TextDim,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (hint.isNotEmpty()) {
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        formatShortcutHint(hint),
-                        color = if (enabled) PrTheme.TextMuted else PrTheme.TextDim,
-                        fontSize = 9.5.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
-                }
-            }
-        }
-    )
+    PrSquircleMenuItem(label = label, hint = hint, tint = tint, enabled = enabled, onClick = onClick)
 }
 
 @Composable

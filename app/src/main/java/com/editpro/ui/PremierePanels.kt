@@ -44,8 +44,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -1105,6 +1105,78 @@ fun PrEffectControlsPanel(
                 ) {
                     PrSlimSlider(clip.fontSize.toFloat(), 14f..120f) { v -> vm.updateSelected { it.copy(fontSize = v.roundToInt()) } }
                 }
+
+                val fontPicker = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument()
+                ) { uri -> if (uri != null) vm.importFontFromUri(uri) }
+                val activeFontId = state.fontIdByClipId[clip.id] ?: "default"
+                val allFonts = remember(state.customFonts) {
+                    com.editpro.fonts.EditorFontLibrary.builtIn + state.customFonts
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                ) {
+                    Text("Font", color = PrTheme.TextMuted, fontSize = 9.5.sp, modifier = Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(PrTheme.BgControl)
+                            .border(0.75.dp, PrTheme.BorderStrong, RoundedCornerShape(3.dp))
+                            .clickable {
+                                fontPicker.launch(
+                                    arrayOf("font/*", "application/x-font-ttf", "application/font-sfnt", "*/*")
+                                )
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text("+ Font", color = PrTheme.TextPrimary, fontSize = 9.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 2.dp)
+                ) {
+                    allFonts.forEach { font ->
+                        val selected = activeFontId == font.id
+                        val family = remember(font.id, state.customFonts) {
+                            com.editpro.fonts.EditorFontLibrary.composeFontFamily(font.id, state.customFonts)
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(if (selected) PrTheme.BlueSoft else PrTheme.BgControl)
+                                .border(
+                                    0.75.dp,
+                                    if (selected) PrTheme.BlueBright else PrTheme.BorderSubtle,
+                                    RoundedCornerShape(3.dp)
+                                )
+                                .clickable { vm.setClipFont(clip.id, font.id) }
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = font.label,
+                                color = if (selected) Color.White else PrTheme.TextPrimary,
+                                fontSize = 9.5.sp,
+                                fontFamily = family,
+                                maxLines = 1
+                            )
+                            if (font.isCustom) {
+                                Text(
+                                    text = "×",
+                                    color = PrTheme.TextMuted,
+                                    fontSize = 10.sp,
+                                    modifier = Modifier
+                                        .clickable { vm.deleteCustomFont(font.id) }
+                                        .padding(start = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1153,28 +1225,51 @@ fun PrEffectsPanel(
         }
 
         Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val presetPicker = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { uri -> if (uri != null) vm.importPresetFromUri(uri) }
             val presetMatches = state.keyframePresets.filter {
                 search.isBlank() || it.label.contains(search, ignoreCase = true)
             }
             PrAccordionSection(title = "Transitions", defaultOpen = true) {
-                PrEffectListItem(
-                    name = "None",
-                    meta = "Clear",
-                    active = state.selectedClip?.keyframes?.isEmpty() ?: true,
-                    onClick = { vm.clearAllKeyframes() }
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        PrEffectListItem(
+                            name = "None",
+                            meta = "Clear",
+                            active = state.selectedClip?.keyframes?.isEmpty() ?: true,
+                            onClick = { vm.clearAllKeyframes() }
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(PrTheme.BgControl)
+                            .border(0.75.dp, PrTheme.BorderStrong, RoundedCornerShape(3.dp))
+                            .clickable { presetPicker.launch(arrayOf("application/json", "*/*")) }
+                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                    ) {
+                        Text("+ Import", color = PrTheme.TextPrimary, fontSize = 9.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
                 presetMatches.chunked(2).forEach { pair ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         pair.forEach { preset ->
-                            Box(
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(3.dp))
                                     .background(PrTheme.BgControl)
-                                    .border(0.75.dp, PrTheme.BorderSubtle, RoundedCornerShape(3.dp))
+                                    .border(0.75.dp, if (preset.isImported) PrTheme.BlueBright.copy(alpha = 0.6f) else PrTheme.BorderSubtle, RoundedCornerShape(3.dp))
                                     .clickable { vm.applyKeyframePreset(preset) }
                                     .padding(horizontal = 6.dp, vertical = 5.dp)
                             ) {
@@ -1183,8 +1278,19 @@ fun PrEffectsPanel(
                                     color = PrTheme.TextPrimary,
                                     fontSize = 9.5.sp,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
+                                if (preset.isImported) {
+                                    Text(
+                                        "×",
+                                        color = PrTheme.TextMuted,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier
+                                            .clickable { vm.deleteImportedPreset(preset.id) }
+                                            .padding(start = 2.dp)
+                                    )
+                                }
                             }
                         }
                         if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -1358,23 +1464,21 @@ fun PrLumetriPanel(
                     )
                     PrGlyph(PrIcon.CHEVRON_DOWN, tint = PrTheme.TextSecondary, size = 9.dp)
                 }
-                DropdownMenu(
+                PrSquircleMenu(
                     expanded = lookMenuOpen,
                     onDismissRequest = { lookMenuOpen = false },
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(PrTheme.RadiusMenu))
-                        .background(PrTheme.BgMenuFrosted)
-                        .border(PrTheme.Hairline, PrTheme.MenuBorder, RoundedCornerShape(PrTheme.RadiusMenu))
+                    width = 190.dp,
+                    cornerRadius = 14.dp
                 ) {
-                    DropdownMenuItem(
-                        text = { Text("None", color = PrTheme.TextPrimary, fontSize = 11.sp) },
-                        onClick = { vm.setLook(null); lookMenuOpen = false }
-                    )
+                    PrSquircleMenuItem("None") {
+                        vm.setLook(null)
+                        lookMenuOpen = false
+                    }
                     looks.forEach { look ->
-                        DropdownMenuItem(
-                            text = { Text(look.name, color = PrTheme.TextPrimary, fontSize = 11.sp) },
-                            onClick = { vm.setLook(look.id); lookMenuOpen = false }
-                        )
+                        PrSquircleMenuItem(look.name) {
+                            vm.setLook(look.id)
+                            lookMenuOpen = false
+                        }
                     }
                 }
             }

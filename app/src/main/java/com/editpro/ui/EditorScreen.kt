@@ -981,19 +981,17 @@ private fun PrProgramMonitor(
                     Text(state.previewResLabel, color = PrTheme.TextSecondary, fontSize = 9.sp)
                     PrGlyph(PrIcon.CHEVRON_DOWN, tint = PrTheme.TextMuted, size = 7.dp)
                 }
-                DropdownMenu(
+                PrSquircleMenu(
                     expanded = resMenuOpen,
                     onDismissRequest = { resMenuOpen = false },
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(PrTheme.RadiusMenu))
-                        .background(PrTheme.BgMenuFrosted)
-                        .border(PrTheme.Hairline, PrTheme.MenuBorder, RoundedCornerShape(PrTheme.RadiusMenu))
+                    width = 132.dp,
+                    cornerRadius = 12.dp
                 ) {
                     listOf("Full", "1/2", "1/4").forEach { label ->
-                        DropdownMenuItem(
-                            text = { Text("$label decode", color = PrTheme.TextPrimary, fontSize = 11.sp) },
-                            onClick = { vm.setPreviewResolution(label); resMenuOpen = false }
-                        )
+                        PrSquircleMenuItem(label) {
+                            vm.setPreviewResolution(label)
+                            resMenuOpen = false
+                        }
                     }
                 }
             }
@@ -1088,11 +1086,15 @@ private fun PrMonitorOverlays(
             runCatching { Color(android.graphics.Color.parseColor(rc.clip.textColor)) }.getOrDefault(Color.White)
         }
         val baseScale = if (compact) 0.40f else 0.56f
+        val fontFamily = remember(state.fontIdByClipId[rc.clip.id], state.customFonts) {
+            com.editpro.fonts.EditorFontLibrary.composeFontFamily(state.fontIdByClipId[rc.clip.id], state.customFonts)
+        }
         Text(
             text = rc.clip.text.ifEmpty { "Title" },
             color = textColor.copy(alpha = (anim.opacity / 100.0).toFloat().coerceIn(0f, 1f)),
             fontSize = (rc.clip.fontSize * (anim.scale / 100.0).toFloat() * baseScale).coerceAtLeast(6f).sp,
             fontWeight = FontWeight.Bold,
+            fontFamily = fontFamily,
             modifier = Modifier.graphicsLayer {
                 translationX = (anim.x / 100.0).toFloat() * canvasWpx
                 translationY = (anim.y / 100.0).toFloat() * canvasHpx

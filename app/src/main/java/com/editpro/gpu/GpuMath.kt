@@ -212,4 +212,30 @@ object GpuMath {
             tx, ty, 0f, 1f
         )
     }
+
+    /**
+     * Aligns and scales `(rawW, rawH)` to hardware encoder alignment (typically 16x16 macroblocks)
+     * and maximum supported bounds while preserving the requested aspect ratio.
+     */
+    fun alignVideoSize(
+        rawW: Int,
+        rawH: Int,
+        widthAlign: Int = 16,
+        heightAlign: Int = 16,
+        maxW: Int = 4096,
+        maxH: Int = 4096,
+        minW: Int = 64,
+        minH: Int = 64
+    ): Pair<Int, Int> {
+        val wa = max(2, widthAlign)
+        val ha = max(2, heightAlign)
+        var w = max(minW, rawW).toDouble()
+        var h = max(minH, rawH).toDouble()
+        val scale = minOf(1.0, maxW.toDouble() / w, maxH.toDouble() / h)
+        w *= scale
+        h *= scale
+        val outW = max(minW, ((w / wa).toInt() * wa)).let { if (it > maxW) (maxW / wa) * wa else it }.coerceAtLeast(wa)
+        val outH = max(minH, ((h / ha).toInt() * ha)).let { if (it > maxH) (maxH / ha) * ha else it }.coerceAtLeast(ha)
+        return outW to outH
+    }
 }

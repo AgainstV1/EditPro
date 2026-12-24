@@ -99,4 +99,35 @@ class GpuPipelineTest {
             assertEquals(p[i], prod[i], 1e-6f)
         }
     }
+
+    @Test
+    fun alignVideoSizeAlignsOddAspectRatiosToMacroblocks() {
+        val cases = listOf(
+            // 480p, 720p, 1080p, 2K across 16:9, 9:16, 1:1, 4:3
+            854 to 480, 480 to 854, 480 to 480, 854 to 640,
+            1280 to 720, 720 to 1280, 720 to 720, 1280 to 960,
+            1920 to 1080, 1080 to 1920, 1080 to 1080, 1920 to 1440,
+            2560 to 1440, 1440 to 2560, 1440 to 1440, 2560 to 1920
+        )
+        for ((rawW, rawH) in cases) {
+            val (w, h) = GpuMath.alignVideoSize(rawW, rawH)
+            assertEquals("${rawW}x$rawH width aligned", 0, w % 16)
+            assertEquals("${rawW}x$rawH height aligned", 0, h % 16)
+            assertTrue("${rawW}x$rawH min width", w >= 64)
+            assertTrue("${rawW}x$rawH min height", h >= 64)
+            val rawAspect = rawW.toFloat() / rawH.toFloat()
+            val outAspect = w.toFloat() / h.toFloat()
+            assertTrue("${rawW}x$rawH aspect drift $rawAspect vs $outAspect", kotlin.math.abs(rawAspect - outAspect) < 0.04f)
+        }
+    }
+
+    @Test
+    fun alignVideoSizeRespectsCustomMaxAndAlignment() {
+        val (w, h) = GpuMath.alignVideoSize(1440, 2560, widthAlign = 16, heightAlign = 16, maxW = 1920, maxH = 1920)
+        assertTrue(w <= 1920 && h <= 1920)
+        assertEquals(0, w % 16)
+        assertEquals(0, h % 16)
+        assertEquals(1072, w)
+        assertEquals(1920, h)
+    }
 }

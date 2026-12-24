@@ -1,0 +1,9 @@
+{
+  "format": "editpro-preset", "version": 1,
+  "id": "flash-white", "label": "Flash White",
+  "anchor": "head", "spanSec": 0.35,
+  "keys": [
+    { "at": 0.0, "brightness": 240, "contrast": 80 },
+    { "at": 1.0, "brightness": 100, "contrast": 100 }
+  ]
+}

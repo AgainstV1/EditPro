@@ -1,0 +1,9 @@
+{
+  "format": "editpro-preset", "version": 1,
+  "id": "ken-burns-out", "label": "Ken Burns Out",
+  "anchor": "full",
+  "keys": [
+    { "at": 0.0, "scale": 122, "x": 3, "y": -2 },
+    { "at": 1.0, "scale": 100, "x": 0, "y": 0 }
+  ]
+}
