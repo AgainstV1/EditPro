@@ -1,8 +1,10 @@
 package com.editpro.effects
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class EffectParserTest {
 
@@ -122,5 +124,45 @@ class EffectParserTest {
     fun rejectsCameraBehindTheEye() {
         val json = transitionJson().replace("\"distance\": 3.0, \"yawDeg\": 0", "\"distance\": 0.0, \"yawDeg\": 0")
         assertTrue(errors(json).any { it.contains("distance must be greater than 0") })
+    }
+
+    @Test
+    fun allBundledEffectJsonsParseCleanlyWithUniqueIds() {
+        val dir = listOf(
+            File("src/main/assets/effects"),
+            File("app/src/main/assets/effects")
+        ).firstOrNull { it.isDirectory }
+            ?: error("Could not locate assets/effects directory")
+
+        val files = dir.listFiles { f -> f.isFile && f.extension == "json" }?.sortedBy { it.name }.orEmpty()
+        assertTrue("Expected at least 21 bundled effects, found ${files.size}", files.size >= 21)
+
+        val ids = mutableSetOf<String>()
+        var lookCount = 0
+        for (file in files) {
+            val res = EffectParser.parse(file.readText())
+            assertTrue(
+                "${file.name} failed to parse: ${(res as? EffectParseResult.Failed)?.errors}",
+                res is EffectParseResult.Ok
+            )
+            val effect = (res as EffectParseResult.Ok).effect
+            assertTrue("Duplicate effect id ${effect.id} in ${file.name}", ids.add(effect.id))
+            if (effect.kind == EffectKind.LOOK) {
+                lookCount++
+                assertNotNull("Look ${effect.id} must have a grade", effect.grade)
+            }
+        }
+
+        assertTrue("Expected at least 18 bundled looks, found $lookCount", lookCount >= 18)
+        for (required in listOf(
+            "neutral", "warm-film", "cube-spin", "page-turn", "shards",
+            "archival-sepia", "noir-bw", "high-contrast-bw", "vintage-16mm",
+            "faded-film", "kodak-warm", "cold-thriller", "teal-and-orange",
+            "muted-documentary", "bleach-bypass", "golden-hour", "night-blue",
+            "newsroom-clean", "warm-sunset", "arctic-steel", "retro-vhs-warm",
+            "emerald-mystery", "desert-ochre"
+        )) {
+            assertTrue("Missing required effect $required", required in ids)
+        }
     }
 }

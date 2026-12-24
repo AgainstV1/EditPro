@@ -1,0 +1,33 @@
+{
+  "format": "editpro-preset",
+  "version": 1,
+  "id": "noir-dip",
+  "label": "Noir Dip",
+  "anchor": "full",
+  "keys": [
+    {
+      "at": 0.0,
+      "saturation": 100,
+      "contrast": 100,
+      "vignette": 0
+    },
+    {
+      "at": 0.22,
+      "saturation": 0,
+      "contrast": 136,
+      "vignette": 40
+    },
+    {
+      "at": 0.78,
+      "saturation": 0,
+      "contrast": 136,
+      "vignette": 40
+    },
+    {
+      "at": 1.0,
+      "saturation": 100,
+      "contrast": 100,
+      "vignette": 0
+    }
+  ]
+}

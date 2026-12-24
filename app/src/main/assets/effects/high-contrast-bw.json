@@ -1,0 +1,14 @@
+{
+  "format": "editpro-effect",
+  "version": 1,
+  "id": "high-contrast-bw",
+  "name": "High Contrast B&W",
+  "kind": "look",
+  "grade": {
+    "brightness": 98,
+    "contrast": 158,
+    "saturation": 0,
+    "temperature": 0,
+    "vignette": 20
+  }
+}

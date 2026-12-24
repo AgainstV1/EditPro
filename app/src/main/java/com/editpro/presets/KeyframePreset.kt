@@ -118,7 +118,7 @@ object KeyframePresetLibrary {
         }
 
         val span = root.optDouble("spanSec", 0.0)
-        if (span.isNaN() || span < 0.0) errors += "spanSec must be a positive number"
+        if (!span.isFinite() || span < 0.0) errors += "spanSec must be a positive number"
 
         val keys = mutableListOf<PresetKey>()
         val arr = root.optJSONArray("keys")
@@ -129,10 +129,10 @@ object KeyframePresetLibrary {
                 val o = arr.optJSONObject(i)
                 if (o == null) { errors += "keys[$i] must be an object"; continue }
                 val at = o.optDouble("at", Double.NaN)
-                if (at.isNaN() || at < 0.0 || at > 1.0) { errors += "keys[$i].at must be between 0 and 1"; continue }
+                if (!at.isFinite() || at < 0.0 || at > 1.0) { errors += "keys[$i].at must be between 0 and 1"; continue }
                 fun opt(k: String): Double? =
                     if (!o.has(k)) null else o.optDouble(k, Double.NaN).also {
-                        if (it.isNaN()) errors += "keys[$i].$k must be a number"
+                        if (!it.isFinite()) errors += "keys[$i].$k must be a number"
                     }
                 keys += PresetKey(
                     at = at,

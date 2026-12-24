@@ -30,6 +30,11 @@ class ShaderProgram(private val externalOes: Boolean = false) {
     val uLift: Int
     val uGamma: Int
     val uGain: Int
+    val uGrain: Int
+    val uHue: Int
+    val uSharpen: Int
+    val uTime: Int
+    val uTexelSize: Int
     val uUseLighting: Int
     val uFlatColor: Int
     val uUseFlatColor: Int
@@ -77,6 +82,11 @@ class ShaderProgram(private val externalOes: Boolean = false) {
         uLift = GLES20.glGetUniformLocation(prog, "uLift")
         uGamma = GLES20.glGetUniformLocation(prog, "uGamma")
         uGain = GLES20.glGetUniformLocation(prog, "uGain")
+        uGrain = GLES20.glGetUniformLocation(prog, "uGrain")
+        uHue = GLES20.glGetUniformLocation(prog, "uHue")
+        uSharpen = GLES20.glGetUniformLocation(prog, "uSharpen")
+        uTime = GLES20.glGetUniformLocation(prog, "uTime")
+        uTexelSize = GLES20.glGetUniformLocation(prog, "uTexelSize")
         uUseLighting = GLES20.glGetUniformLocation(prog, "uUseLighting")
         uFlatColor = GLES20.glGetUniformLocation(prog, "uFlatColor")
         uUseFlatColor = GLES20.glGetUniformLocation(prog, "uUseFlatColor")
@@ -99,6 +109,14 @@ class ShaderProgram(private val externalOes: Boolean = false) {
         GLES20.glUniform3f(uLift, grade.liftR, grade.liftG, grade.liftB)
         GLES20.glUniform3f(uGamma, grade.gammaR, grade.gammaG, grade.gammaB)
         GLES20.glUniform3f(uGain, grade.gainR, grade.gainG, grade.gainB)
+        GLES20.glUniform1f(uGrain, grade.grain)
+        GLES20.glUniform1f(uHue, grade.hue)
+        GLES20.glUniform1f(uSharpen, grade.sharpen)
+        GLES20.glUniform1f(uTime, grade.timeSec)
+    }
+
+    fun setTexelSize(dx: Float, dy: Float) {
+        GLES20.glUniform2f(uTexelSize, dx, dy)
     }
 
     fun release() {
@@ -137,6 +155,11 @@ class ShaderProgram(private val externalOes: Boolean = false) {
             uniform vec3 uLift;
             uniform vec3 uGamma;
             uniform vec3 uGain;
+            uniform float uGrain;
+            uniform float uHue;
+            uniform float uSharpen;
+            uniform float uTime;
+            uniform vec2 uTexelSize;
             uniform float uUseLighting;
             uniform vec4 uFlatColor;
             uniform float uUseFlatColor;
@@ -146,11 +169,22 @@ class ShaderProgram(private val externalOes: Boolean = false) {
                     : texture2D(uTexture, vTexCoord);
                 vec3 col = base.rgb;
 
-                // Brightness & contrast around mid-grey
+                // Subtle 4-neighbor unsharp-mask sharpen (skipped when 0)
+                if (uUseFlatColor < 0.5 && uSharpen > 0.001) {
+                    vec2 ts = max(uTexelSize, vec2(0.0002));
+                    vec3 n = texture2D(uTexture, clamp(vTexCoord + vec2(0.0, -ts.y), 0.0, 1.0)).rgb;
+                    vec3 s = texture2D(uTexture, clamp(vTexCoord + vec2(0.0, ts.y), 0.0, 1.0)).rgb;
+                    vec3 e = texture2D(uTexture, clamp(vTexCoord + vec2(ts.x, 0.0), 0.0, 1.0)).rgb;
+                    vec3 w = texture2D(uTexture, clamp(vTexCoord + vec2(-ts.x, 0.0), 0.0, 1.0)).rgb;
+                    vec3 blur = (n + s + e + w) * 0.25;
+                    col += (col - blur) * (uSharpen * 1.4);
+                }
+
+                // Luminance-first basic correction: contrast around mid-grey & exposure/brightness
                 col = (col - 0.5) * uContrast + 0.5;
                 col *= uBrightness;
 
-                // 3-Way Lift / Gamma / Gain color wheels (Premiere Lumetri style)
+                // 3-Way Lift / Gamma / Gain color wheels (Premiere Lumetri style with lifted-black toe)
                 float lumaRaw = clamp(dot(col, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
                 float wLift = (1.0 - lumaRaw) * (1.0 - lumaRaw);
                 float wGain = lumaRaw * lumaRaw;
@@ -158,6 +192,15 @@ class ShaderProgram(private val externalOes: Boolean = false) {
                 col += uLift * wLift * 0.45;
                 col += uGamma * wGamma * 0.45;
                 col *= (vec3(1.0) + uGain * wGain * 0.65);
+                col = max(col, vec3(0.0));
+
+                // Hue shift via Rodrigues rotation around luminance axis (1,1,1)/sqrt(3)
+                if (abs(uHue) > 0.001) {
+                    float cosH = cos(uHue);
+                    float sinH = sin(uHue);
+                    vec3 k = vec3(0.57735);
+                    col = col * cosH + cross(k, col) * sinH + k * dot(k, col) * (1.0 - cosH);
+                }
 
                 // Saturation (Rec.709)
                 float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -186,11 +229,23 @@ class ShaderProgram(private val externalOes: Boolean = false) {
                     col *= mix(0.72, 1.06, ndl);
                 }
 
-                // Vignette
+                // Radial vignette
                 if (uVignette > 0.001) {
                     float dist = distance(vTexCoord, vec2(0.5, 0.5));
                     float vig = smoothstep(0.32, 0.85, dist) * uVignette * 0.82;
                     col *= (1.0 - vig);
+                }
+
+                // Procedural film grain (mediump-safe hash, midtone-weighted)
+                if (uGrain > 0.001) {
+                    float seed = mod(uTime, 17.3) * 1.37;
+                    vec2 gCoord = floor(gl_FragCoord.xy * 0.75) + vec2(seed * 13.7, seed * 7.3);
+                    vec3 p3 = fract(vec3(gCoord.xyx) * 0.1031);
+                    p3 += dot(p3, p3.yzx + 33.33);
+                    float n = fract((p3.x + p3.y) * p3.z);
+                    float lumaG = clamp(dot(col, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+                    float grainMask = 1.0 - abs(lumaG * 2.0 - 1.0) * 0.55;
+                    col += (n - 0.5) * uGrain * 0.22 * grainMask;
                 }
 
                 gl_FragColor = vec4(clamp(col, 0.0, 1.0), base.a * uOpacity);

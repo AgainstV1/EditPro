@@ -1,0 +1,14 @@
+{
+  "format": "editpro-effect",
+  "version": 1,
+  "id": "night-blue",
+  "name": "Night Blue",
+  "kind": "look",
+  "grade": {
+    "brightness": 78,
+    "contrast": 118,
+    "saturation": 72,
+    "temperature": -52,
+    "vignette": 36
+  }
+}

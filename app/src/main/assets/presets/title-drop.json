@@ -1,0 +1,20 @@
+{
+  "format": "editpro-preset",
+  "version": 1,
+  "id": "title-drop",
+  "label": "Title Drop",
+  "anchor": "head",
+  "spanSec": 0.7,
+  "keys": [
+    {
+      "at": 0.0,
+      "y": -16,
+      "opacity": 0
+    },
+    {
+      "at": 1.0,
+      "y": 0,
+      "opacity": 100
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "format": "editpro-preset",
+  "version": 1,
+  "id": "slow-reveal",
+  "label": "Slow Reveal",
+  "anchor": "head",
+  "spanSec": 1.2,
+  "keys": [
+    {
+      "at": 0.0,
+      "scale": 114,
+      "opacity": 0,
+      "brightness": 65
+    },
+    {
+      "at": 1.0,
+      "scale": 100,
+      "opacity": 100,
+      "brightness": 100
+    }
+  ]
+}

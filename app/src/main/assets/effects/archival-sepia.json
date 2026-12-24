@@ -1,0 +1,14 @@
+{
+  "format": "editpro-effect",
+  "version": 1,
+  "id": "archival-sepia",
+  "name": "Archival Sepia",
+  "kind": "look",
+  "grade": {
+    "brightness": 96,
+    "contrast": 108,
+    "saturation": 22,
+    "temperature": 48,
+    "vignette": 32
+  }
+}

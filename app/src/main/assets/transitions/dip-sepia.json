@@ -1,0 +1,13 @@
+{
+  "format": "editpro-transition",
+  "version": 1,
+  "id": "dip-sepia",
+  "label": "Dip to Sepia",
+  "durationSec": 0.7,
+  "kind": "dip",
+  "params": {
+    "r": 0.44,
+    "g": 0.32,
+    "b": 0.18
+  }
+}

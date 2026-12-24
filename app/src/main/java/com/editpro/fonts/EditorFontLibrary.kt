@@ -58,23 +58,52 @@ object EditorFontLibrary {
         } ?: emptyList()
     }
 
+    private const val MAX_FONT_BYTES = 16L * 1024L * 1024L
+
     /** Copies a user-picked `.ttf`/`.otf` URI into `filesDir/fonts/` and returns the created [EditorFont]. */
     fun importFont(context: Context, uri: Uri): Result<EditorFont> = runCatching {
+        val scheme = uri.scheme?.lowercase()
+        require(scheme == "content" || scheme == "file") { "Unsupported font URI" }
         val rawName = queryDisplayName(context, uri) ?: "custom_${System.currentTimeMillis()}.ttf"
         val lower = rawName.lowercase()
         val ext = when {
             lower.endsWith(".otf") -> ".otf"
             else -> ".ttf"
         }
-        val stem = rawName.substringBeforeLast('.')
+        val baseStem = rawName.substringBeforeLast('.')
             .replace(Regex("[^A-Za-z0-9_-]+"), "_")
             .trim('_')
-            .take(36)
+            .take(32)
             .ifEmpty { "font_${System.currentTimeMillis()}" }
-        val target = File(fontsDir(context), "$stem$ext")
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            target.outputStream().use { output -> input.copyTo(output) }
-        } ?: error("Cannot read font file")
+        val dir = fontsDir(context)
+        var stem = baseStem
+        var target = File(dir, "$stem$ext")
+        var suffix = 2
+        while (target.exists() && suffix < 1000) {
+            stem = "${baseStem}_$suffix"
+            target = File(dir, "$stem$ext")
+            suffix++
+        }
+        var total = 0L
+        val buf = ByteArray(16 * 1024)
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                target.outputStream().use { output ->
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > MAX_FONT_BYTES) {
+                            throw IllegalStateException("Font exceeds 16 MB limit")
+                        }
+                        output.write(buf, 0, read)
+                    }
+                }
+            } ?: error("Cannot read font file")
+        } catch (t: Throwable) {
+            target.delete()
+            throw t
+        }
 
         // Verify Android can actually parse the typeface before keeping it
         val tf = runCatching { Typeface.createFromFile(target) }.getOrNull()
@@ -94,8 +123,14 @@ object EditorFontLibrary {
     fun deleteCustom(context: Context, fontId: String): Boolean {
         if (!fontId.startsWith("custom:")) return false
         val name = fontId.removePrefix("custom:")
+        if (name.isBlank() || name.contains('/') || name.contains('\\') || name.contains("..")) return false
+        val dir = fontsDir(context)
+        val file = File(dir, name)
+        val canonicalParent = runCatching { dir.canonicalPath }.getOrNull() ?: return false
+        val canonicalFile = runCatching { file.canonicalPath }.getOrNull() ?: return false
+        if (!canonicalFile.startsWith("$canonicalParent${File.separator}")) return false
         synchronized(typefaceCache) { typefaceCache.remove(fontId) }
-        return File(fontsDir(context), name).delete()
+        return file.delete()
     }
 
     fun androidTypeface(fontId: String?, customFonts: List<EditorFont>, bold: Boolean = true): Typeface {
@@ -103,13 +138,13 @@ object EditorFontLibrary {
         val style = if (bold) Typeface.BOLD else Typeface.NORMAL
         if (id.startsWith("custom:")) {
             val cached = synchronized(typefaceCache) { typefaceCache[id] }
-            if (cached != null) return if (bold) Typeface.create(cached, style) else cached
+            if (cached != null) return if (bold && !cached.isBold) Typeface.create(cached, style) else cached
             val path = customFonts.firstOrNull { it.id == id }?.filePath
             if (path != null && File(path).exists()) {
                 val loaded = runCatching { Typeface.createFromFile(path) }.getOrNull()
                 if (loaded != null) {
                     synchronized(typefaceCache) { typefaceCache[id] = loaded }
-                    return if (bold) Typeface.create(loaded, style) else loaded
+                    return if (bold && !loaded.isBold) Typeface.create(loaded, style) else loaded
                 }
             }
         }

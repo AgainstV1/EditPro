@@ -1,0 +1,14 @@
+{
+  "format": "editpro-effect",
+  "version": 1,
+  "id": "teal-and-orange",
+  "name": "Teal & Orange",
+  "kind": "look",
+  "grade": {
+    "brightness": 100,
+    "contrast": 120,
+    "saturation": 118,
+    "temperature": 14,
+    "vignette": 22
+  }
+}

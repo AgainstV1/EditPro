@@ -1,0 +1,14 @@
+{
+  "format": "editpro-effect",
+  "version": 1,
+  "id": "kodak-warm",
+  "name": "Kodak Warm",
+  "kind": "look",
+  "grade": {
+    "brightness": 104,
+    "contrast": 114,
+    "saturation": 108,
+    "temperature": 20,
+    "vignette": 16
+  }
+}

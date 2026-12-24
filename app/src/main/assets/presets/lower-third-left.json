@@ -1,0 +1,20 @@
+{
+  "format": "editpro-preset",
+  "version": 1,
+  "id": "lower-third-left",
+  "label": "Lower-3rd L",
+  "anchor": "head",
+  "spanSec": 0.55,
+  "keys": [
+    {
+      "at": 0.0,
+      "x": -24,
+      "opacity": 0
+    },
+    {
+      "at": 1.0,
+      "x": 0,
+      "opacity": 100
+    }
+  ]
+}

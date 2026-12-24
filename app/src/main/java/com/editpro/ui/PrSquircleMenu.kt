@@ -75,12 +75,14 @@ fun PrSquircleMenu(
     content: @Composable ColumnScope.() -> Unit
 ) {
     if (!expanded) return
-    val radiusPx = with(LocalDensity.current) { cornerRadius.toPx() }
+    val density = LocalDensity.current
+    val radiusPx = with(density) { cornerRadius.toPx() }
+    val offsetYPx = with(density) { 4.dp.roundToPx() }
     val shape = squircleShape(radiusPx)
 
     Popup(
         alignment = Alignment.TopStart,
-        offset = IntOffset(0, 6),
+        offset = IntOffset(0, offsetYPx),
         onDismissRequest = onDismissRequest,
         properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true)
     ) {

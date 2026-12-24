@@ -1,0 +1,12 @@
+{
+  "format": "editpro-transition",
+  "version": 1,
+  "id": "whip-right",
+  "label": "Whip Right",
+  "durationSec": 0.22,
+  "kind": "slide",
+  "params": {
+    "dx": 1,
+    "dy": 0
+  }
+}

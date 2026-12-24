@@ -1,0 +1,58 @@
+{
+  "format": "editpro-preset",
+  "version": 1,
+  "id": "glitch-jitter",
+  "label": "Glitch Jitter",
+  "anchor": "head",
+  "spanSec": 0.36,
+  "keys": [
+    {
+      "at": 0.0,
+      "x": 0,
+      "y": 0,
+      "scale": 104,
+      "contrast": 145,
+      "saturation": 40
+    },
+    {
+      "at": 0.18,
+      "x": -4.2,
+      "y": 1.8,
+      "scale": 109,
+      "contrast": 170,
+      "saturation": 160
+    },
+    {
+      "at": 0.36,
+      "x": 3.8,
+      "y": -1.4,
+      "scale": 102,
+      "contrast": 120,
+      "saturation": 30
+    },
+    {
+      "at": 0.54,
+      "x": -2.5,
+      "y": 0.8,
+      "scale": 106,
+      "contrast": 160,
+      "saturation": 140
+    },
+    {
+      "at": 0.78,
+      "x": 1.2,
+      "y": -0.4,
+      "scale": 101,
+      "contrast": 112,
+      "saturation": 90
+    },
+    {
+      "at": 1.0,
+      "x": 0,
+      "y": 0,
+      "scale": 100,
+      "contrast": 100,
+      "saturation": 100
+    }
+  ]
+}

@@ -1,5 +1,7 @@
 package com.editpro.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,6 +52,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -67,13 +70,16 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.editpro.gpu.GpuPreviewView
+import com.editpro.graphics.TitleTemplates
 import com.editpro.model.TimelineEngine
 import com.editpro.model.TimelineTrack
 import com.editpro.viewmodel.EditorUiState
@@ -108,11 +114,18 @@ fun EditorScreen(
     var activeTool by remember { mutableStateOf(PremiereTool.SELECTION) }
     var focusedPanel by remember { mutableStateOf(PremierePanel.PROGRAM_MONITOR) }
     var pxPerSec by remember { mutableFloatStateOf(46f) }
-    var safeMargins by remember { mutableStateOf(false) }
     var showShortcuts by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var textFieldFocused by remember { mutableStateOf(false) }
     var scopesData by remember { mutableStateOf(com.editpro.gpu.LumetriScopesMath.ScopeData.EMPTY) }
+    var timelineViewportPx by remember { mutableFloatStateOf(900f) }
+
+    val srtImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) vm.importSrtFromUri(uri) }
+    val srtExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/x-subrip")
+    ) { uri -> if (uri != null) vm.exportSrtToUri(uri) }
 
     // Dock tab states
     var leftTopTab by remember { mutableIntStateOf(0) } // 0=Effect Controls, 1=Effects, 2=Markers, 3=History, 4=Project
@@ -124,11 +137,24 @@ fun EditorScreen(
     var leftDockFraction by remember { mutableFloatStateOf(0.24f) }
     var rightDockFraction by remember { mutableFloatStateOf(0.26f) }
 
+    val markerNotesByLong = remember(state.markerMetaByTimeKey) {
+        state.markerMetaByTimeKey.mapNotNull { (k, v) ->
+            k.toLongOrNull()?.let { it to v.note }
+        }.toMap()
+    }
+    val chapterKeys = remember(state.markerMetaByTimeKey) {
+        state.markerMetaByTimeKey.mapNotNull { (k, v) ->
+            if (v.isChapter) k.toLongOrNull() else null
+        }.toSet()
+    }
+
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
     }
-    LaunchedEffect(showShortcuts, showSpeedDialog) {
-        if (!showShortcuts && !showSpeedDialog) runCatching { focusRequester.requestFocus() }
+    LaunchedEffect(showShortcuts, showSpeedDialog, state.showDocExportSheet) {
+        if (!showShortcuts && !showSpeedDialog && !state.showDocExportSheet) {
+            runCatching { focusRequester.requestFocus() }
+        }
     }
     // Locked Choreographer VSync loop so playhead glides at native 90Hz/120Hz without delay() judder
     LaunchedEffect(state.isPlaying) {
@@ -174,7 +200,32 @@ fun EditorScreen(
         }
     }
 
-    fun zoomToFit(viewportPxHint: Float = 900f) {
+    fun selectWorkspacePreset(name: String) {
+        vm.applyWorkspacePreset(name)
+        when (name.lowercase()) {
+            "color" -> switchWorkspace(PremiereWorkspace.COLOR)
+            "audio" -> switchWorkspace(PremiereWorkspace.AUDIO)
+            "graphics" -> {
+                switchWorkspace(PremiereWorkspace.EDITING)
+                leftTopTab = 0
+                compactBottomTab = 1
+            }
+            "doc" -> {
+                switchWorkspace(PremiereWorkspace.EDITING)
+                leftTopTab = 2
+                compactBottomTab = 4
+            }
+            "shorts", "edit" -> switchWorkspace(PremiereWorkspace.EDITING)
+        }
+    }
+
+    fun toggleSafeMargins() {
+        val cur = state.monitorGuideConfig
+        val nextSafe = if (cur.safeMargins == SafeMarginMode.OFF) SafeMarginMode.EBU_93_90 else SafeMarginMode.OFF
+        vm.setMonitorGuides(cur.copy(safeMargins = nextSafe))
+    }
+
+    fun zoomToFit(viewportPxHint: Float = timelineViewportPx) {
         val dur = max(4.0, state.durationSec + 2.0)
         pxPerSec = (viewportPxHint / dur.toFloat()).coerceIn(10f, 180f)
     }
@@ -227,6 +278,17 @@ fun EditorScreen(
             PremiereCommand.ToggleKeyframe -> { vm.toggleKeyframeAtPlayhead(); haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
             PremiereCommand.PrevKeyframe -> vm.jumpKeyframe(-1)
             PremiereCommand.NextKeyframe -> vm.jumpKeyframe(1)
+            PremiereCommand.ToggleGuides -> {
+                val cur = state.monitorGuideConfig
+                vm.setMonitorGuides(cur.copy(ruleOfThirds = !cur.ruleOfThirds))
+            }
+            PremiereCommand.ToggleAdjustment -> vm.toggleAdjustmentOnSelected()
+            PremiereCommand.ExportChapters -> vm.openDocExportSheet(true)
+            PremiereCommand.JCut -> { vm.applyJCut(); haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
+            PremiereCommand.LCut -> { vm.applyLCut(); haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
+            PremiereCommand.CopyKeyframes -> vm.copySelectedKeyframes()
+            PremiereCommand.PasteKeyframes -> vm.pasteKeyframesAtPlayhead()
+            PremiereCommand.ToggleLinkSelection -> vm.toggleLinkSelection()
         }
     }
 
@@ -265,10 +327,28 @@ fun EditorScreen(
                 onWorkspace = ::switchWorkspace,
                 onUndo = { vm.undo() },
                 onRedo = { vm.redo() },
+                onChapters = { vm.openDocExportSheet(true) },
                 onSave = { vm.saveProject() },
                 onShortcuts = { showShortcuts = true },
                 onExport = { switchWorkspace(PremiereWorkspace.EXPORT) }
             )
+
+            // Compact workspace preset strip
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .background(PrTheme.BgPanelHeader)
+                    .padding(horizontal = 6.dp)
+            ) {
+                PrWorkspacePresetStrip(
+                    activePreset = state.activeWorkspacePreset,
+                    onSelectPreset = ::selectWorkspacePreset,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Box(Modifier.fillMaxWidth().height(PrTheme.Hairline).background(PrTheme.BorderHairline))
 
             // 2. Responsive Workspace Body (Expanded Fold/Tablet vs Medium vs Compact Phone)
             BoxWithConstraints(
@@ -303,7 +383,15 @@ fun EditorScreen(
                                 when (leftTopTab.coerceIn(0, 4)) {
                                     0 -> PrEffectControlsPanel(state, vm) { textFieldFocused = it }
                                     1 -> PrEffectsPanel(state, vm, { h, n -> vm.addSolidColor(h, n) }) { textFieldFocused = it }
-                                    2 -> PrMarkersPanel(state, vm) { textFieldFocused = it }
+                                    2 -> PrMarkersPanel(
+                                        state = state,
+                                        vm = vm,
+                                        markerNotesByTimeKey = markerNotesByLong,
+                                        chapterMarkerTimeKeys = chapterKeys,
+                                        onMarkerNoteChange = { idx, note -> vm.setMarkerNoteAtIndex(idx, note) },
+                                        onToggleChapterMarker = { idx -> vm.toggleChapterMarkerAtIndex(idx) },
+                                        onExportChapters = { vm.openDocExportSheet(true) }
+                                    ) { textFieldFocused = it }
                                     3 -> PrHistoryPanel(state, vm)
                                     else -> PrProjectBinPanel(
                                         state = state,
@@ -339,8 +427,7 @@ fun EditorScreen(
                             PrProgramMonitor(
                                 state = state,
                                 vm = vm,
-                                safeMargins = safeMargins,
-                                onToggleSafeMargins = { safeMargins = !safeMargins },
+                                onToggleSafeMargins = ::toggleSafeMargins,
                                 onScopesUpdated = { scopesData = it },
                                 focused = focusedPanel == PremierePanel.PROGRAM_MONITOR,
                                 onFocus = { focusedPanel = PremierePanel.PROGRAM_MONITOR },
@@ -412,6 +499,7 @@ fun EditorScreen(
                                 pxPerSec = pxPerSec,
                                 onZoomChange = { pxPerSec = it },
                                 onZoomFit = { zoomToFit() },
+                                onViewportWidthMeasured = { timelineViewportPx = it },
                                 focused = focusedPanel == PremierePanel.TIMELINE,
                                 onFocus = { focusedPanel = PremierePanel.TIMELINE },
                                 compact = false,
@@ -437,8 +525,7 @@ fun EditorScreen(
                             PrProgramMonitor(
                                 state = state,
                                 vm = vm,
-                                safeMargins = safeMargins,
-                                onToggleSafeMargins = { safeMargins = !safeMargins },
+                                onToggleSafeMargins = ::toggleSafeMargins,
                                 onScopesUpdated = { scopesData = it },
                                 focused = focusedPanel == PremierePanel.PROGRAM_MONITOR,
                                 onFocus = { focusedPanel = PremierePanel.PROGRAM_MONITOR },
@@ -471,7 +558,15 @@ fun EditorScreen(
                                     1 -> PrEffectControlsPanel(state, vm) { textFieldFocused = it }
                                     2 -> PrLumetriPanel(state, vm, scopesData = scopesData, onTextFocusChanged = { textFieldFocused = it })
                                     3 -> PrEffectsPanel(state, vm, { h, n -> vm.addSolidColor(h, n) }) { textFieldFocused = it }
-                                    4 -> PrMarkersPanel(state, vm) { textFieldFocused = it }
+                                    4 -> PrMarkersPanel(
+                                        state = state,
+                                        vm = vm,
+                                        markerNotesByTimeKey = markerNotesByLong,
+                                        chapterMarkerTimeKeys = chapterKeys,
+                                        onMarkerNoteChange = { idx, note -> vm.setMarkerNoteAtIndex(idx, note) },
+                                        onToggleChapterMarker = { idx -> vm.toggleChapterMarkerAtIndex(idx) },
+                                        onExportChapters = { vm.openDocExportSheet(true) }
+                                    ) { textFieldFocused = it }
                                     5 -> PrHistoryPanel(state, vm)
                                     else -> PrExportPanel(state, vm)
                                 }
@@ -486,7 +581,8 @@ fun EditorScreen(
                             activeTool = activeTool,
                             pxPerSec = pxPerSec,
                             onZoomChange = { pxPerSec = it },
-                            onZoomFit = { zoomToFit(640f) },
+                            onZoomFit = { zoomToFit() },
+                            onViewportWidthMeasured = { timelineViewportPx = it },
                             focused = focusedPanel == PremierePanel.TIMELINE,
                             onFocus = { focusedPanel = PremierePanel.TIMELINE },
                             compact = false,
@@ -501,8 +597,7 @@ fun EditorScreen(
                         PrProgramMonitor(
                             state = state,
                             vm = vm,
-                            safeMargins = safeMargins,
-                            onToggleSafeMargins = { safeMargins = !safeMargins },
+                            onToggleSafeMargins = ::toggleSafeMargins,
                             onScopesUpdated = { scopesData = it },
                             focused = focusedPanel == PremierePanel.PROGRAM_MONITOR,
                             onFocus = { focusedPanel = PremierePanel.PROGRAM_MONITOR },
@@ -523,7 +618,8 @@ fun EditorScreen(
                             activeTool = activeTool,
                             pxPerSec = pxPerSec,
                             onZoomChange = { pxPerSec = it },
-                            onZoomFit = { zoomToFit(320f) },
+                            onZoomFit = { zoomToFit() },
+                            onViewportWidthMeasured = { timelineViewportPx = it },
                             focused = focusedPanel == PremierePanel.TIMELINE,
                             onFocus = { focusedPanel = PremierePanel.TIMELINE },
                             compact = true,
@@ -556,7 +652,15 @@ fun EditorScreen(
                                 1 -> PrEffectControlsPanel(state, vm) { textFieldFocused = it }
                                 2 -> PrLumetriPanel(state, vm, scopesData = scopesData, onTextFocusChanged = { textFieldFocused = it })
                                 3 -> PrEffectsPanel(state, vm, { h, n -> vm.addSolidColor(h, n) }) { textFieldFocused = it }
-                                4 -> PrMarkersPanel(state, vm) { textFieldFocused = it }
+                                4 -> PrMarkersPanel(
+                                    state = state,
+                                    vm = vm,
+                                    markerNotesByTimeKey = markerNotesByLong,
+                                    chapterMarkerTimeKeys = chapterKeys,
+                                    onMarkerNoteChange = { idx, note -> vm.setMarkerNoteAtIndex(idx, note) },
+                                    onToggleChapterMarker = { idx -> vm.toggleChapterMarkerAtIndex(idx) },
+                                    onExportChapters = { vm.openDocExportSheet(true) }
+                                ) { textFieldFocused = it }
                                 5 -> PrHistoryPanel(state, vm)
                                 6 -> PrAudioPanel(state, vm)
                                 else -> PrExportPanel(state, vm)
@@ -627,7 +731,29 @@ fun EditorScreen(
         }
 
         if (showShortcuts) {
-            PrShortcutsDialog(onDismiss = { showShortcuts = false })
+            PrSearchableShortcutsDialog(onDismiss = { showShortcuts = false })
+        }
+        if (state.showDocExportSheet) {
+            val chapterResult = remember(state.markers, state.durationSec, state.markerMetaByTimeKey, state.onlyChapterMarkers) {
+                vm.buildChapterExport()
+            }
+            val lintIssues = remember(state.clips, state.assets) {
+                vm.buildSubtitleLintMessages()
+            }
+            PrDocumentaryExportSheet(
+                chaptersText = chapterResult.text,
+                chapterWarnings = chapterResult.warnings,
+                chapterValid = chapterResult.validForYouTube,
+                subtitleIssues = lintIssues,
+                onlyChapterMarkers = state.onlyChapterMarkers,
+                srtShiftSec = state.srtShiftSec,
+                onCopyChapters = { /* clipboard handled inside sheet */ },
+                onToggleOnlyChapters = { vm.toggleOnlyChapterMarkers() },
+                onImportSrt = { srtImportLauncher.launch(arrayOf("application/x-subrip", "text/plain", "*/*")) },
+                onExportSrt = { srtExportLauncher.launch("${state.projectName.ifBlank { "captions" }}.srt") },
+                onShiftSrt = { vm.shiftSrtOffset(it) },
+                onDismiss = { vm.openDocExportSheet(false) }
+            )
         }
         val speedClip = state.selectedClip
         if (showSpeedDialog && speedClip != null) {
@@ -659,6 +785,7 @@ private fun PrHeaderBar(
     onWorkspace: (PremiereWorkspace) -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
+    onChapters: () -> Unit,
     onSave: () -> Unit,
     onShortcuts: () -> Unit,
     onExport: () -> Unit
@@ -766,6 +893,7 @@ private fun PrHeaderBar(
             ) {
                 Text(if (isGpu) "GPU" else "CPU", color = if (isGpu) PrTheme.BlueTimecode else PrTheme.TextMuted, fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
             }
+            PrIconTap(PrIcon.CHAPTERS, tint = PrTheme.TextSecondary, size = 12.dp, onClick = onChapters)
             PrIconTap(PrIcon.KEYBOARD, tint = PrTheme.TextSecondary, size = 12.dp, onClick = onShortcuts)
             PrCompactButton("Save", onClick = onSave)
             PrCompactButton(
@@ -786,7 +914,6 @@ private fun PrHeaderBar(
 private fun PrProgramMonitor(
     state: EditorUiState,
     vm: EditorViewModel,
-    safeMargins: Boolean,
     onToggleSafeMargins: () -> Unit,
     onScopesUpdated: (com.editpro.gpu.LumetriScopesMath.ScopeData) -> Unit = {},
     focused: Boolean,
@@ -822,7 +949,12 @@ private fun PrProgramMonitor(
                 .background(PrTheme.BgPanelHeader)
                 .padding(horizontal = 8.dp)
         ) {
-            Text("Program: Sequence 01", style = PrTheme.PanelTabActive, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                "Program: ${state.projectName}",
+                style = PrTheme.PanelTabActive,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             Spacer(Modifier.width(6.dp))
             if (state.isPlaying && state.playbackRate != 1.0) {
                 Text(
@@ -835,7 +967,10 @@ private fun PrProgramMonitor(
             Spacer(Modifier.weight(1f))
             PrToggleChip("Cmp", state.compareEnabled) { vm.toggleCompare() }
             Spacer(Modifier.width(6.dp))
-            PrGlyph(PrIcon.MENU, tint = PrTheme.TextMuted, size = 10.dp)
+            PrMonitorGuidesMenu(
+                config = state.monitorGuideConfig,
+                onChange = { vm.setMonitorGuides(it) }
+            )
         }
 
         // Pure black monitor surround with framed GLES 2.0 canvas
@@ -926,19 +1061,11 @@ private fun PrProgramMonitor(
                     }
                 }
 
-                // Premiere Title / Action Safe Margins overlay
-                if (safeMargins) {
-                    Canvas(Modifier.fillMaxSize()) {
-                        val actionPadX = size.width * 0.05f
-                        val actionPadY = size.height * 0.05f
-                        val titlePadX = size.width * 0.10f
-                        val titlePadY = size.height * 0.10f
-                        drawRect(Color(0x99FFFFFF), Offset(actionPadX, actionPadY), Size(size.width - actionPadX * 2, size.height - actionPadY * 2), style = Stroke(1f))
-                        drawRect(Color(0x66FFFFFF), Offset(titlePadX, titlePadY), Size(size.width - titlePadX * 2, size.height - titlePadY * 2), style = Stroke(1f))
-                        drawLine(Color(0x55FFFFFF), Offset(size.width / 2f, size.height * 0.45f), Offset(size.width / 2f, size.height * 0.55f), 1f)
-                        drawLine(Color(0x55FFFFFF), Offset(size.width * 0.47f, size.height / 2f), Offset(size.width * 0.53f, size.height / 2f), 1f)
-                    }
-                }
+                // Program Monitor guides overlay (rule-of-thirds, safe margins, crosshair, crop guides)
+                PrMonitorGuidesOverlay(
+                    config = state.monitorGuideConfig,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
         }
 
@@ -1008,6 +1135,7 @@ private fun PrProgramMonitor(
         )
 
         // Centered Premiere Transport Bar
+        val safeActive = state.monitorGuideConfig.safeMargins != SafeMarginMode.OFF
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
@@ -1018,7 +1146,7 @@ private fun PrProgramMonitor(
                 .padding(horizontal = 8.dp)
         ) {
             if (!compact) {
-                PrIconTap(PrIcon.SAFE_MARGINS, tint = if (safeMargins) PrTheme.BlueTimecode else PrTheme.TextSecondary, size = 13.dp, activeBg = safeMargins, onClick = onToggleSafeMargins)
+                PrIconTap(PrIcon.SAFE_MARGINS, tint = if (safeActive) PrTheme.BlueTimecode else PrTheme.TextSecondary, size = 13.dp, activeBg = safeActive, onClick = onToggleSafeMargins)
                 Spacer(Modifier.width(6.dp))
                 PrIconTap(PrIcon.MARKER, tint = PrTheme.TextSecondary, size = 12.dp) { vm.addMarker() }
                 Spacer(Modifier.width(4.dp))
@@ -1068,6 +1196,14 @@ private fun PrMonitorOverlays(
             .sortedBy { rc -> state.textLaneByClipId[rc.clip.id] ?: 0 }
     }
 
+    val activeAdj = remember(playheadSec, state.clips, state.adjustmentClipIds, state.trackStates) {
+        state.resolvedClips.any { rc ->
+            rc.clip.id in state.adjustmentClipIds &&
+                state.trackStates[rc.clip.track]?.hidden != true &&
+                playheadSec >= rc.start && playheadSec <= rc.end
+        }
+    }
+
     val activeSelectedRc = remember(playheadSec, state.clips, state.selectedClipId, state.trackStates) {
         val selId = state.selectedClipId ?: return@remember null
         state.resolvedClips.firstOrNull { rc ->
@@ -1080,27 +1216,145 @@ private fun PrMonitorOverlays(
         }
     }
 
+    if (activeAdj) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(6.dp)
+        ) {
+            Text(
+                "ADJ",
+                color = Color.White,
+                fontSize = 8.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(PrTheme.PurpleAdj.copy(alpha = 0.85f))
+                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
+            )
+        }
+    }
+
     activeTexts.forEach { rc ->
-        val anim = TimelineEngine.animatedProps(rc.clip, playheadSec - rc.start)
+        val localT = (playheadSec - rc.start).coerceAtLeast(0.0)
+        val dur = max(0.1, rc.duration)
+        val progress = (localT / dur).coerceIn(0.0, 1.0)
+        val anim = TimelineEngine.animatedProps(rc.clip, localT)
+        val styleMeta = state.textStyleByClipId[rc.clip.id]
         val textColor = remember(rc.clip.textColor) {
             runCatching { Color(android.graphics.Color.parseColor(rc.clip.textColor)) }.getOrDefault(Color.White)
+        }
+        val strokeColor = remember(rc.clip.strokeColor) {
+            runCatching { Color(android.graphics.Color.parseColor(rc.clip.strokeColor)) }.getOrDefault(Color.Black)
         }
         val baseScale = if (compact) 0.40f else 0.56f
         val fontFamily = remember(state.fontIdByClipId[rc.clip.id], state.customFonts) {
             com.editpro.fonts.EditorFontLibrary.composeFontFamily(state.fontIdByClipId[rc.clip.id], state.customFonts)
         }
-        Text(
-            text = rc.clip.text.ifEmpty { "Title" },
-            color = textColor.copy(alpha = (anim.opacity / 100.0).toFloat().coerceIn(0f, 1f)),
-            fontSize = (rc.clip.fontSize * (anim.scale / 100.0).toFloat() * baseScale).coerceAtLeast(6f).sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = fontFamily,
-            modifier = Modifier.graphicsLayer {
-                translationX = (anim.x / 100.0).toFloat() * canvasWpx
-                translationY = (anim.y / 100.0).toFloat() * canvasHpx
-                rotationZ = anim.rotation.toFloat()
+
+        val rawText = rc.clip.text.ifEmpty { "Title" }
+        var animAlpha = 1f
+        var animYOffsetPx = 0f
+        var animScaleMul = 1f
+        val shownText = when (styleMeta?.animIn?.lowercase()) {
+            "typewriter" -> TitleTemplates.typewriterSlice(rawText, progress)
+            "fade-up", "fade_up" -> {
+                val (a, yFrac) = TitleTemplates.captionFadeUpOffset(progress, dur)
+                animAlpha = a
+                animYOffsetPx = yFrac * canvasHpx
+                rawText
             }
-        )
+            "pop" -> {
+                val (a, s) = TitleTemplates.captionPopTransform(progress, dur)
+                animAlpha = a
+                animScaleMul = s
+                rawText
+            }
+            else -> rawText
+        }
+
+        val align = when (rc.clip.textAlign.lowercase()) {
+            "left" -> TextAlign.Start
+            "right" -> TextAlign.End
+            else -> TextAlign.Center
+        }
+        val boxAlignment = when (rc.clip.verticalPosition.lowercase()) {
+            "top" -> when (rc.clip.textAlign.lowercase()) {
+                "left" -> Alignment.TopStart
+                "right" -> Alignment.TopEnd
+                else -> Alignment.TopCenter
+            }
+            "bottom" -> when (rc.clip.textAlign.lowercase()) {
+                "left" -> Alignment.BottomStart
+                "right" -> Alignment.BottomEnd
+                else -> Alignment.BottomCenter
+            }
+            else -> when (rc.clip.textAlign.lowercase()) {
+                "left" -> Alignment.CenterStart
+                "right" -> Alignment.CenterEnd
+                else -> Alignment.Center
+            }
+        }
+        val fontWeight = when {
+            rc.clip.fontWeight >= 900 -> FontWeight.Black
+            rc.clip.fontWeight >= 700 -> FontWeight.Bold
+            rc.clip.fontWeight >= 500 -> FontWeight.Medium
+            else -> FontWeight.Normal
+        }
+        val finalAlpha = ((anim.opacity / 100.0).toFloat() * animAlpha).coerceIn(0f, 1f)
+        val hasBg = !styleMeta?.bgHex.isNullOrBlank() && (styleMeta?.bgAlpha ?: 0f) > 0.01f
+        val bgColor = remember(styleMeta?.bgHex, styleMeta?.bgAlpha) {
+            styleMeta?.bgHex?.let { hex ->
+                runCatching {
+                    Color(android.graphics.Color.parseColor(hex)).copy(alpha = styleMeta.bgAlpha.coerceIn(0f, 1f))
+                }.getOrNull()
+            }
+        }
+        val shadowStyle = if (styleMeta?.shadow != false || rc.clip.strokeWidth > 0f) {
+            Shadow(
+                color = if (rc.clip.strokeWidth > 0f) strokeColor.copy(alpha = 0.9f) else Color.Black.copy(alpha = 0.72f),
+                offset = Offset(1.5f, 2f),
+                blurRadius = if (rc.clip.strokeWidth > 0f) (rc.clip.strokeWidth * 1.1f).coerceAtLeast(2f) else 6f
+            )
+        } else null
+
+        Box(modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 12.dp)) {
+            Box(
+                modifier = Modifier
+                    .align(boxAlignment)
+                    .graphicsLayer {
+                        translationX = (anim.x / 100.0).toFloat() * canvasWpx
+                        translationY = (anim.y / 100.0).toFloat() * canvasHpx + animYOffsetPx
+                        rotationZ = anim.rotation.toFloat()
+                        scaleX = animScaleMul
+                        scaleY = animScaleMul
+                        alpha = finalAlpha
+                    }
+                    .then(
+                        if (hasBg && bgColor != null) {
+                            Modifier
+                                .clip(RoundedCornerShape((styleMeta?.bgRadiusDp ?: 6f).dp))
+                                .background(bgColor)
+                                .padding(
+                                    horizontal = (styleMeta?.bgPadH ?: 10f).dp * 0.7f,
+                                    vertical = (styleMeta?.bgPadV ?: 5f).dp * 0.7f
+                                )
+                        } else Modifier
+                    )
+            ) {
+                Text(
+                    text = shownText,
+                    color = textColor,
+                    fontSize = (rc.clip.fontSize * (anim.scale / 100.0).toFloat() * baseScale).coerceAtLeast(6f).sp,
+                    fontWeight = fontWeight,
+                    fontFamily = fontFamily,
+                    textAlign = align,
+                    style = TextStyle(shadow = shadowStyle)
+                )
+            }
+        }
     }
 
     if (activeSelectedRc != null && !state.compareEnabled) {

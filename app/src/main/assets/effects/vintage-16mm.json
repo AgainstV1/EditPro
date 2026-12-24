@@ -1,0 +1,14 @@
+{
+  "format": "editpro-effect",
+  "version": 1,
+  "id": "vintage-16mm",
+  "name": "Vintage 16mm",
+  "kind": "look",
+  "grade": {
+    "brightness": 100,
+    "contrast": 92,
+    "saturation": 74,
+    "temperature": 22,
+    "vignette": 38
+  }
+}

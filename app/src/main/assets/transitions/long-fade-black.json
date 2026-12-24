@@ -1,0 +1,13 @@
+{
+  "format": "editpro-transition",
+  "version": 1,
+  "id": "long-fade-black",
+  "label": "Long Dip Black",
+  "durationSec": 1.2,
+  "kind": "dip",
+  "params": {
+    "r": 0,
+    "g": 0,
+    "b": 0
+  }
+}

@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -17,6 +18,8 @@ import android.opengl.GLES20
 import android.os.Build
 import android.view.Surface
 import com.editpro.effects.EffectDefinition
+import com.editpro.graphics.TextBgStyle
+import com.editpro.graphics.TitleTemplates
 import com.editpro.media.ExportResult
 import com.editpro.media.TimelineAudioEncoder
 import com.editpro.model.AssetKind
@@ -44,6 +47,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * GPU-accelerated MP4 exporter sharing the exact same [EditProGlRenderer] pipeline as live preview.
@@ -67,6 +71,8 @@ object GpuVideoExporter {
         activeSimpleTransition: SimpleTransition? = null,
         fontIdByClipId: Map<String, String> = emptyMap(),
         customFonts: List<com.editpro.fonts.EditorFont> = emptyList(),
+        textStyleByClipId: Map<String, TextBgStyle> = emptyMap(),
+        adjustmentClipIds: Set<String> = emptySet(),
         onProgress: (Int, String) -> Unit
     ): ExportResult {
         val executor = Executors.newSingleThreadExecutor { r ->
@@ -87,6 +93,8 @@ object GpuVideoExporter {
                     activeSimpleTransition = activeSimpleTransition,
                     fontIdByClipId = fontIdByClipId,
                     customFonts = customFonts,
+                    textStyleByClipId = textStyleByClipId,
+                    adjustmentClipIds = adjustmentClipIds,
                     onProgress = onProgress
                 )
             }
@@ -108,6 +116,8 @@ object GpuVideoExporter {
         activeSimpleTransition: SimpleTransition?,
         fontIdByClipId: Map<String, String>,
         customFonts: List<com.editpro.fonts.EditorFont>,
+        textStyleByClipId: Map<String, TextBgStyle>,
+        adjustmentClipIds: Set<String>,
         onProgress: (Int, String) -> Unit
     ): ExportResult {
         val started = TimelineEngine.starts(clips, assetsById)
@@ -198,6 +208,7 @@ object GpuVideoExporter {
             }
 
             val probeEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            encoder = probeEncoder
             val vCaps = runCatching {
                 probeEncoder.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities
             }.getOrNull()
@@ -206,18 +217,19 @@ object GpuVideoExporter {
             val maxSupportedW = vCaps?.supportedWidths?.upper ?: 4096
             val maxSupportedH = vCaps?.supportedHeights?.upper ?: 4096
 
-            val candidates = listOf(1.0, 0.85, 0.70, 0.55).map { scale ->
-                GpuMath.alignVideoSize(
-                    rawW = (rawWidth * scale).roundToInt(),
-                    rawH = (rawHeight * scale).roundToInt(),
-                    widthAlign = max(16, wAlign),
-                    heightAlign = max(16, hAlign),
-                    maxW = maxSupportedW,
-                    maxH = maxSupportedH
-                )
+            val candidates = buildList {
+                for (scale in listOf(1.0, 0.85, 0.70, 0.55)) {
+                    val sw = (rawWidth * scale).roundToInt()
+                    val sh = (rawHeight * scale).roundToInt()
+                    // Prefer the encoder's native alignment first (preserves crisp 1920x1080),
+                    // then fall back to 16px macroblock alignment if needed.
+                    add(GpuMath.alignVideoSize(sw, sh, wAlign, hAlign, maxSupportedW, maxSupportedH))
+                    add(GpuMath.alignVideoSize(sw, sh, max(16, wAlign), max(16, hAlign), maxSupportedW, maxSupportedH))
+                }
             }.distinct()
 
             var configured = false
+            var attemptCount = 0
             var lastConfigError: Exception? = null
             for ((candW, candH) in candidates) {
                 if (vCaps != null && !runCatching { vCaps.isSizeSupported(candW, candH) }.getOrDefault(true)) {
@@ -237,7 +249,7 @@ object GpuVideoExporter {
                     }
                 }
                 try {
-                    probeEncoder.reset()
+                    if (attemptCount++ > 0) runCatching { probeEncoder.reset() }
                     probeEncoder.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                     width = candW
                     height = candH
@@ -249,23 +261,26 @@ object GpuVideoExporter {
                 }
             }
             if (!configured) {
-                // Final safe fallback: 16-aligned 1280x720 keeping orientation
+                // Final safe fallback: 16-aligned 1280x720 keeping orientation & recomputed bitrate
                 val fallback = if (rawWidth >= rawHeight) 1280 to 720 else 720 to 1280
+                val fallbackBitrate = ((fallback.first * fallback.second * fps * 0.14) * 0.88.pow((settings.crf - 18) / 2.0))
+                    .roundToInt()
+                    .coerceIn(1_200_000, 24_000_000)
                 val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, fallback.first, fallback.second).apply {
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                    setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                    setInteger(MediaFormat.KEY_BIT_RATE, fallbackBitrate)
                     setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                 }
-                probeEncoder.reset()
+                if (attemptCount > 0) runCatching { probeEncoder.reset() }
                 probeEncoder.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 width = fallback.first
                 height = fallback.second
+                bitrate = fallbackBitrate
                 if (lastConfigError != null) onProgress(3, "${width}×${height} @ ${fps}fps")
             }
-            encoder = probeEncoder
-            encoderSurface = encoder.createInputSurface()
-            encoder.start()
+            encoderSurface = probeEncoder.createInputSurface()
+            probeEncoder.start()
 
             eglCore = EglCore(recordable = true)
             eglSurface = eglCore.createWindowSurface(encoderSurface)
@@ -335,20 +350,33 @@ object GpuVideoExporter {
             }
 
             val primaryVisuals = started
-                .filter { it.clip.track == TimelineTrack.VIDEO && trackStates[it.clip.track]?.hidden != true }
+                .filter {
+                    it.clip.track == TimelineTrack.VIDEO &&
+                        trackStates[it.clip.track]?.hidden != true &&
+                        it.clip.id !in adjustmentClipIds
+                }
                 .sortedBy { it.start }
 
             var lastPtsNanos = -1L
             var renderedVisualDraws = 0
 
-            fun drawOverlaysAt(tSec: Double) {
-                val overlayLayers = TimelineEngine.activeVisualLayers(started, tSec, trackStates)
-                    .filter { it.clip.track != TimelineTrack.VIDEO }
+            fun drawOverlaysAt(tSec: Double, allActive: List<ResolvedClip>) {
+                val overlayLayers = allActive
+                    .filter { it.clip.track != TimelineTrack.VIDEO && it.clip.id !in adjustmentClipIds }
                 for (rc in overlayLayers) {
                     val asset = rc.clip.assetId?.let { assetsById[it] } ?: continue
                     val localT = tSec - rc.start
                     val anim = TimelineEngine.animatedProps(rc.clip, localT)
-                    val overlayGrade = GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity)
+                    val adj = GpuMath.resolveActiveAdjustment(
+                        activeLayers = allActive,
+                        adjustmentClipIds = adjustmentClipIds,
+                        tSec = tSec,
+                        minTrackOrdinal = rc.clip.track.ordinal
+                    )
+                    val overlayGrade = GpuMath.applyAdjustmentIfPresent(
+                        GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity, timeSec = tSec),
+                        adj
+                    )
                     val bmp = if (asset.kind == AssetKind.COLOR) null else {
                         fetchFrameWithFallback(rc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip)
                     }
@@ -383,6 +411,14 @@ object GpuVideoExporter {
 
                 renderer.clear(width, height)
 
+                val allActive = TimelineEngine.activeVisualLayers(started, tSec, trackStates)
+                val primaryAdj = GpuMath.resolveActiveAdjustment(
+                    activeLayers = allActive,
+                    adjustmentClipIds = adjustmentClipIds,
+                    tSec = tSec,
+                    minTrackOrdinal = TimelineTrack.VIDEO.ordinal
+                )
+
                 val transitionDur = activeTransition?.durationSec ?: activeSimpleTransition?.durationSec ?: 0.0
                 val transitionPair = if (transitionDur > 0.0) {
                     findTransitionAt(primaryVisuals, tSec, transitionDur)
@@ -393,7 +429,10 @@ object GpuVideoExporter {
                     val outBmp = fetchFrameWithFallback(outgoingRc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip)
                     val inBmp = fetchFrameWithFallback(incomingRc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip)
                     val outAnim = TimelineEngine.animatedProps(outgoingRc.clip, tSec - outgoingRc.start)
-                    val grade = GpuMath.resolveGrade(outAnim.filters, activeLook, outAnim.opacity)
+                    val grade = GpuMath.applyAdjustmentIfPresent(
+                        GpuMath.resolveGrade(outAnim.filters, activeLook, outAnim.opacity, timeSec = tSec),
+                        primaryAdj
+                    )
                     renderer.drawTransition(
                         viewportW = width,
                         viewportH = height,
@@ -404,13 +443,16 @@ object GpuVideoExporter {
                         grade = grade
                     )
                     if (outBmp != null || inBmp != null) renderedVisualDraws++
-                    drawOverlaysAt(tSec)
+                    drawOverlaysAt(tSec, allActive)
                 } else if (transitionPair != null && activeSimpleTransition != null) {
                     val (outgoingRc, incomingRc, progress) = transitionPair
                     val outBmp = fetchFrameWithFallback(outgoingRc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip)
                     val inBmp = fetchFrameWithFallback(incomingRc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip)
                     val outAnim = TimelineEngine.animatedProps(outgoingRc.clip, tSec - outgoingRc.start)
-                    val grade = GpuMath.resolveGrade(outAnim.filters, activeLook, outAnim.opacity)
+                    val grade = GpuMath.applyAdjustmentIfPresent(
+                        GpuMath.resolveGrade(outAnim.filters, activeLook, outAnim.opacity, timeSec = tSec),
+                        primaryAdj
+                    )
                     renderer.drawSimpleTransition(
                         viewportW = width,
                         viewportH = height,
@@ -421,9 +463,9 @@ object GpuVideoExporter {
                         grade = grade
                     )
                     if (outBmp != null || inBmp != null) renderedVisualDraws++
-                    drawOverlaysAt(tSec)
+                    drawOverlaysAt(tSec, allActive)
                 } else {
-                    val layers = TimelineEngine.activeVisualLayers(started, tSec, trackStates)
+                    val layers = allActive.filter { it.clip.id !in adjustmentClipIds }
                     val simpleFade = activeSimpleTransition?.takeIf { layers.size == 1 && it.fadesEdges }
                     if (simpleFade != null) {
                         val solo = layers.first()
@@ -432,7 +474,16 @@ object GpuVideoExporter {
                         val rem = solo.end - tSec
                         val bmp = fetchFrameWithFallback(solo, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip)
                         val anim = TimelineEngine.animatedProps(solo.clip, localT.coerceAtLeast(0.0))
-                        val grade = GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity)
+                        val soloAdj = GpuMath.resolveActiveAdjustment(
+                            activeLayers = allActive,
+                            adjustmentClipIds = adjustmentClipIds,
+                            tSec = tSec,
+                            minTrackOrdinal = solo.clip.track.ordinal
+                        )
+                        val grade = GpuMath.applyAdjustmentIfPresent(
+                            GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity, timeSec = tSec),
+                            soloAdj
+                        )
                         if (fadeLen > 0.05 && localT in 0.0..fadeLen) {
                             val p = (0.5f + 0.5f * (localT / fadeLen).toFloat()).coerceIn(0f, 1f)
                             renderer.drawSimpleTransition(width, height, simpleFade, p, null, bmp, grade)
@@ -460,7 +511,16 @@ object GpuVideoExporter {
                         val asset = rc.clip.assetId?.let { assetsById[it] } ?: continue
                         val localT = tSec - rc.start
                         val anim = TimelineEngine.animatedProps(rc.clip, localT)
-                        val grade = GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity)
+                        val layerAdj = GpuMath.resolveActiveAdjustment(
+                            activeLayers = allActive,
+                            adjustmentClipIds = adjustmentClipIds,
+                            tSec = tSec,
+                            minTrackOrdinal = rc.clip.track.ordinal
+                        )
+                        val grade = GpuMath.applyAdjustmentIfPresent(
+                            GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity, timeSec = tSec),
+                            layerAdj
+                        )
                         val bmp = if (asset.kind == AssetKind.COLOR) null else {
                             fetchFrameWithFallback(rc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip)
                         }
@@ -487,7 +547,15 @@ object GpuVideoExporter {
                 // Draw ALL active TEXT clips simultaneously
                 val texts = visibleTexts.filter { tSec in it.start..it.end }
                 if (texts.isNotEmpty()) {
-                    val textBmp = renderTextOverlay(texts, tSec, width, height, fontIdByClipId, customFonts)
+                    val textBmp = renderTextOverlay(
+                        texts = texts,
+                        tSec = tSec,
+                        width = width,
+                        height = height,
+                        fontIdByClipId = fontIdByClipId,
+                        customFonts = customFonts,
+                        textStyleByClipId = textStyleByClipId
+                    )
                     renderer.drawClip(
                         viewportW = width,
                         viewportH = height,
@@ -626,30 +694,168 @@ object GpuVideoExporter {
         width: Int,
         height: Int,
         fontIdByClipId: Map<String, String>,
-        customFonts: List<com.editpro.fonts.EditorFont>
+        customFonts: List<com.editpro.fonts.EditorFont>,
+        textStyleByClipId: Map<String, TextBgStyle> = emptyMap()
     ): Bitmap {
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        val scaleFactor = min(width / 1280f, height / 720f)
+        val scaleFactor = min(sqrt((width * height).toFloat() / (1280f * 720f)), width / 800f).coerceAtLeast(0.25f)
         for (rc in texts) {
-            val anim = TimelineEngine.animatedProps(rc.clip, tSec - rc.start)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = runCatching { Color.parseColor(rc.clip.textColor) }.getOrDefault(Color.WHITE)
-                alpha = ((anim.opacity / 100.0) * 255).roundToInt().coerceIn(0, 255)
-                textSize = max(12f, rc.clip.fontSize * (anim.scale / 100.0).toFloat() * scaleFactor)
-                typeface = com.editpro.fonts.EditorFontLibrary.androidTypeface(
-                    fontId = fontIdByClipId[rc.clip.id],
-                    customFonts = customFonts,
-                    bold = true
-                )
-                textAlign = Paint.Align.CENTER
-                if (rc.clip.shadow) setShadowLayer(8f, 0f, 3f, Color.argb(190, 0, 0, 0))
+            val localT = (tSec - rc.start).coerceAtLeast(0.0)
+            val durationSec = rc.duration.coerceAtLeast(0.1)
+            val clipProgress = (localT / durationSec).coerceIn(0.0, 1.0)
+            val anim = TimelineEngine.animatedProps(rc.clip, localT)
+            val bgStyle = textStyleByClipId[rc.clip.id]
+            val rawText = rc.clip.text.ifEmpty { "Text" }
+
+            val animIn = bgStyle?.animIn?.lowercase(Locale.US)
+            var animAlpha = 1f
+            var animYOffsetPx = 0f
+            var animScale = 1f
+            val displayText = when (animIn) {
+                "typewriter" -> {
+                    val revealSec = min(1.2, max(0.35, durationSec * 0.65))
+                    val revealProgress = (localT / revealSec).coerceIn(0.0, 1.0)
+                    TitleTemplates.typewriterSlice(rawText, revealProgress)
+                }
+                "fade-up" -> {
+                    val (a, yFrac) = TitleTemplates.captionFadeUpOffset(clipProgress, durationSec)
+                    animAlpha = a
+                    animYOffsetPx = yFrac * height
+                    rawText
+                }
+                "pop" -> {
+                    val (a, s) = TitleTemplates.captionPopTransform(clipProgress, durationSec)
+                    animAlpha = a
+                    animScale = s
+                    rawText
+                }
+                else -> rawText
             }
-            val cx = width / 2f + (anim.x / 100.0).toFloat() * width
-            val cy = height / 2f + (anim.y / 100.0).toFloat() * height + paint.textSize * 0.35f
+            if (displayText.isEmpty()) continue
+
+            val finalAlphaFloat = ((anim.opacity / 100.0).toFloat() * animAlpha).coerceIn(0f, 1f)
+            if (finalAlphaFloat <= 0.004f) continue
+            val finalAlphaInt = (finalAlphaFloat * 255f).roundToInt().coerceIn(0, 255)
+
+            val align = when (rc.clip.textAlign.lowercase(Locale.US)) {
+                "left" -> Paint.Align.LEFT
+                "right" -> Paint.Align.RIGHT
+                else -> Paint.Align.CENTER
+            }
+            val effectiveFontId = fontIdByClipId[rc.clip.id] ?: when {
+                rc.clip.fontWeight >= 850 -> "sans-black"
+                rc.clip.fontWeight in 500..599 -> "sans-medium"
+                rc.clip.fontWeight < 400 -> "sans-light"
+                else -> "default"
+            }
+            val isBold = rc.clip.fontWeight >= 600
+            val typeface = com.editpro.fonts.EditorFontLibrary.androidTypeface(
+                fontId = effectiveFontId,
+                customFonts = customFonts,
+                bold = isBold
+            )
+            val textScale = (anim.scale / 100.0).toFloat().coerceAtLeast(0.1f) * animScale
+            val textSizePx = max(12f, rc.clip.fontSize * textScale * scaleFactor)
+            val useShadow = bgStyle?.shadow ?: rc.clip.shadow
+
+            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = runCatching { Color.parseColor(rc.clip.textColor) }.getOrDefault(Color.WHITE)
+                alpha = finalAlphaInt
+                textSize = textSizePx
+                this.typeface = typeface
+                textAlign = align
+                if (rc.clip.fontWeight >= 900 && effectiveFontId != "sans-black") {
+                    isFakeBoldText = true
+                }
+                if (useShadow) {
+                    setShadowLayer(8f * scaleFactor, 0f, 3f * scaleFactor, Color.argb((190f * finalAlphaFloat).roundToInt().coerceIn(0, 255), 0, 0, 0))
+                }
+            }
+
+            val strokePaint = if (rc.clip.strokeWidth > 0f) {
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = rc.clip.strokeWidth * 2f * scaleFactor * textScale.coerceAtLeast(0.5f)
+                    strokeJoin = Paint.Join.ROUND
+                    strokeCap = Paint.Cap.ROUND
+                    color = runCatching { Color.parseColor(rc.clip.strokeColor) }.getOrDefault(Color.BLACK)
+                    alpha = finalAlphaInt
+                    textSize = textSizePx
+                    this.typeface = typeface
+                    textAlign = align
+                    if (rc.clip.fontWeight >= 900 && effectiveFontId != "sans-black") {
+                        isFakeBoldText = true
+                    }
+                }
+            } else null
+
+            val lines = displayText.split('\n')
+            val fm = fillPaint.fontMetrics
+            val singleLineHeight = fm.descent - fm.ascent
+            val lineStep = textSizePx * 1.24f
+            val blockHeight = singleLineHeight + (lines.size - 1) * lineStep
+            val maxLineWidth = lines.maxOfOrNull { fillPaint.measureText(it) } ?: 0f
+
+            val anchorX = when (align) {
+                Paint.Align.LEFT -> width * 0.08f + (anim.x / 100.0).toFloat() * width
+                Paint.Align.RIGHT -> width * 0.92f + (anim.x / 100.0).toFloat() * width
+                else -> width / 2f + (anim.x / 100.0).toFloat() * width
+            }
+            val anchorCenterY = when (rc.clip.verticalPosition.lowercase(Locale.US)) {
+                "top" -> height * 0.14f + (anim.y / 100.0).toFloat() * height
+                "bottom" -> height * 0.84f + (anim.y / 100.0).toFloat() * height
+                else -> height / 2f + (anim.y / 100.0).toFloat() * height
+            } + animYOffsetPx
+
+            val blockTopY = anchorCenterY - blockHeight / 2f
+            val firstBaselineY = blockTopY - fm.ascent
+
+            val pivotX = when (align) {
+                Paint.Align.LEFT -> anchorX + maxLineWidth / 2f
+                Paint.Align.RIGHT -> anchorX - maxLineWidth / 2f
+                else -> anchorX
+            }
+
             canvas.save()
-            canvas.rotate(anim.rotation.toFloat(), cx, cy)
-            canvas.drawText(rc.clip.text.ifEmpty { "Text" }, cx, cy, paint)
+            canvas.rotate(anim.rotation.toFloat(), pivotX, anchorCenterY)
+
+            // Draw optional rounded background pill/box behind stroke & fill
+            val bgHex = bgStyle?.bgHex
+            if (!bgHex.isNullOrBlank() && bgStyle.bgAlpha > 0.004f) {
+                val bgColor = runCatching { Color.parseColor(bgHex) }.getOrDefault(Color.BLACK)
+                val bgAlphaInt = (bgStyle.bgAlpha.coerceIn(0f, 1f) * finalAlphaFloat * 255f).roundToInt().coerceIn(0, 255)
+                val padH = bgStyle.bgPadH.coerceAtLeast(0f) * scaleFactor
+                val padV = bgStyle.bgPadV.coerceAtLeast(0f) * scaleFactor
+                val radius = bgStyle.bgRadiusDp.coerceAtLeast(0f) * scaleFactor
+                val left = when (align) {
+                    Paint.Align.LEFT -> anchorX - padH
+                    Paint.Align.RIGHT -> anchorX - maxLineWidth - padH
+                    else -> anchorX - maxLineWidth / 2f - padH
+                }
+                val right = when (align) {
+                    Paint.Align.LEFT -> anchorX + maxLineWidth + padH
+                    Paint.Align.RIGHT -> anchorX + padH
+                    else -> anchorX + maxLineWidth / 2f + padH
+                }
+                val rect = RectF(left, blockTopY - padV, right, blockTopY + blockHeight + padV)
+                val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.FILL
+                    color = bgColor
+                    alpha = bgAlphaInt
+                }
+                canvas.drawRoundRect(rect, radius, radius, bgPaint)
+            }
+
+            for (i in lines.indices) {
+                val line = lines[i]
+                val baselineY = firstBaselineY + i * lineStep
+                if (strokePaint != null) {
+                    canvas.drawText(line, anchorX, baselineY, strokePaint)
+                }
+                canvas.drawText(line, anchorX, baselineY, fillPaint)
+            }
+
             canvas.restore()
         }
         return bmp

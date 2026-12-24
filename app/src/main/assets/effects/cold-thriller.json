@@ -1,0 +1,14 @@
+{
+  "format": "editpro-effect",
+  "version": 1,
+  "id": "cold-thriller",
+  "name": "Cold Thriller",
+  "kind": "look",
+  "grade": {
+    "brightness": 94,
+    "contrast": 122,
+    "saturation": 76,
+    "temperature": -32,
+    "vignette": 30
+  }
+}

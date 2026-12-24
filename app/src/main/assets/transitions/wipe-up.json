@@ -1,0 +1,12 @@
+{
+  "format": "editpro-transition",
+  "version": 1,
+  "id": "wipe-up",
+  "label": "Soft Wipe Up",
+  "durationSec": 0.45,
+  "kind": "wipe",
+  "params": {
+    "dx": 0,
+    "dy": -1
+  }
+}

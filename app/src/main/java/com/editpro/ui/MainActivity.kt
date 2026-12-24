@@ -74,6 +74,7 @@ class MainActivity : ComponentActivity() {
             } else {
                 HomeScreen(
                     projects = remember(projectVersion) { vm.listProjects() },
+                    toast = state.toast,
                     onOpen = { name ->
                         vm.loadProject(name)
                         inEditor = true
@@ -93,12 +94,27 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         captureBridgeIntent(intent)
     }
 
     private fun captureBridgeIntent(intent: Intent?) {
-        if (intent?.action == "com.editpro.action.IMPORT_ASSET") {
-            intent.data?.let { pendingBridgeUri = it }
+        if (intent?.action != "com.editpro.action.IMPORT_ASSET") return
+        val candidate: Uri? = intent.data
+            ?: extractExtraStreamUri(intent)
+            ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+        val scheme = candidate?.scheme?.lowercase()
+        if (candidate != null && (scheme == "content" || scheme == "file")) {
+            pendingBridgeUri = candidate
+        }
+    }
+
+    private fun extractExtraStreamUri(intent: Intent): Uri? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
         }
     }
 

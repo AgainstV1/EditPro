@@ -1,0 +1,13 @@
+{
+  "format": "editpro-transition",
+  "version": 1,
+  "id": "flash-white",
+  "label": "Flash White",
+  "durationSec": 0.25,
+  "kind": "dip",
+  "params": {
+    "r": 1,
+    "g": 1,
+    "b": 1
+  }
+}

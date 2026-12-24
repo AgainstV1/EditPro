@@ -8,6 +8,7 @@ import com.editpro.model.MediaAsset
 import com.editpro.model.ResolvedClip
 import com.editpro.model.TimelineClip
 import com.editpro.model.TimelineEngine
+import com.editpro.model.TimelineMarker
 import com.editpro.model.TimelineTrack
 import com.editpro.model.TrackState
 import com.editpro.ui.PremiereCommand
@@ -502,5 +503,296 @@ class PremiereEditingTest {
         assertEquals(PremiereCommand.SpeedDuration, mapPremiereShortcut("r", ctrl = true))
         assertNull(mapPremiereShortcut("m", shift = true, textFieldFocused = true))
         assertNull(mapPremiereShortcut("r", ctrl = true, textFieldFocused = true))
+    }
+
+    @Test
+    fun `DOCUMENTARY_EASINGS defines all 14 valid presets and applies cleanly to clips`() {
+        val easings = PremiereEditOps.DOCUMENTARY_EASINGS
+        assertEquals(14, easings.size)
+        assertEquals(14, easings.map { it.id }.toSet().size)
+        assertEquals(
+            listOf(
+                "Linear", "Ease", "Ease In", "Ease Out", "Ease In-Out", "Hold",
+                "Cubic Out", "Cubic I/O", "Quart Out", "Expo Out", "Expo I/O",
+                "Circ Out", "Back Out", "Elastic I/O"
+            ),
+            easings.map { it.label }
+        )
+
+        val base = TimelineClip(
+            id = "c1",
+            keyframes = listOf(
+                Keyframe(time = 0.0, scale = 100.0),
+                Keyframe(time = 1.0, scale = 200.0)
+            )
+        )
+        for (preset in easings) {
+            val updated = PremiereEditOps.applyEasingToClip(base, preset)
+            assertEquals(preset.ease, updated.ease)
+            assertEquals(preset.label, updated.curveName)
+            if (preset.bezier != null) {
+                assertEquals(4, updated.bezier.size)
+                assertTrue(updated.bezier[0] in 0.0..1.0)
+                assertTrue(updated.bezier[1] in -0.8..1.8)
+                assertTrue(updated.bezier[2] in 0.0..1.0)
+                assertTrue(updated.bezier[3] in -0.8..1.8)
+            } else {
+                assertTrue(updated.bezier.isEmpty())
+            }
+        }
+
+        // Hold steps cleanly without interpolating
+        val holdPreset = easings.first { it.id == "hold" }
+        val heldClip = PremiereEditOps.applyEasingToClip(base, holdPreset)
+        assertEquals(100.0, TimelineEngine.animatedProps(heldClip, 0.75).scale, 1e-6)
+
+        // Back Out overshoots past 200% near the end
+        val backOutPreset = easings.first { it.id == "back-out" }
+        val backOutClip = PremiereEditOps.applyEasingToClip(base, backOutPreset)
+        assertTrue(TimelineEngine.animatedProps(backOutClip, 0.5).scale > 200.0)
+    }
+
+    @Test
+    fun `applyBezierHandles clamps x to unit range allows y overshoot and handles non-finite inputs`() {
+        val base = TimelineClip(id = "c1", ease = "linear", curveName = "Linear")
+        val overshoot = PremiereEditOps.applyBezierHandles(base, -0.5, -0.6, 1.4, 1.6)
+        assertEquals("ease", overshoot.ease)
+        assertEquals("Custom Bezier", overshoot.curveName)
+        assertEquals(listOf(0.0, -0.6, 1.0, 1.6), overshoot.bezier)
+
+        val clampedY = PremiereEditOps.applyBezierHandles(base, 0.25, -5.0, 0.75, 5.0)
+        assertEquals(listOf(0.25, -0.8, 0.75, 1.8), clampedY.bezier)
+
+        val matched = PremiereEditOps.applyBezierHandles(base, 0.34, 1.56, 0.64, 1.0)
+        assertEquals("Back Out", matched.curveName)
+
+        val safe = PremiereEditOps.applyBezierHandles(base, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NaN)
+        assertEquals(listOf(0.42, 0.0, 0.58, 1.0), safe.bezier)
+    }
+
+    @Test
+    fun `copyKeyframes normalizes unsorted keyframes and pasteKeyframesAt shifts replaces and clamps`() {
+        val source = TimelineClip(
+            id = "src",
+            trimIn = 0.0,
+            trimOut = 6.0,
+            keyframes = listOf(
+                Keyframe(time = 3.5, scale = 150.0),
+                Keyframe(time = 1.5, scale = 100.0),
+                Keyframe(time = 2.0, scale = 125.0)
+            )
+        )
+        val copied = PremiereEditOps.copyKeyframes(source)
+        assertEquals(listOf(0.0, 0.5, 2.0), copied.map { it.time })
+        assertEquals(listOf(100.0, 125.0, 150.0), copied.map { it.scale })
+        assertTrue(PremiereEditOps.copyKeyframes(TimelineClip(id = "empty")).isEmpty())
+
+        // Paste into target with existing keyframes; overlapping keyframe at 1.0s is replaced
+        val target = TimelineClip(
+            id = "dst",
+            trimIn = 0.0,
+            trimOut = 4.0,
+            keyframes = listOf(
+                Keyframe(time = 0.2, scale = 90.0),
+                Keyframe(time = 1.0, scale = 111.0),
+                Keyframe(time = 3.8, scale = 180.0)
+            )
+        )
+        val pasted = PremiereEditOps.pasteKeyframesAt(target, copied, 1.0, emptyMap())
+        assertEquals(listOf(0.2, 1.0, 1.5, 3.0, 3.8), pasted.keyframes.map { it.time })
+        assertEquals(100.0, pasted.keyframes[1].scale, 1e-6)
+        assertEquals(125.0, pasted.keyframes[2].scale, 1e-6)
+        assertEquals(150.0, pasted.keyframes[3].scale, 1e-6)
+
+        // Clamp when pasted near the end of clip duration
+        val clamped = PremiereEditOps.pasteKeyframesAt(TimelineClip(id = "short", trimIn = 0.0, trimOut = 2.0), copied, 1.5, emptyMap())
+        assertTrue(clamped.keyframes.all { it.time in 0.0..2.0 })
+        assertEquals(listOf(1.5, 2.0, 2.0), clamped.keyframes.map { it.time })
+
+        // Empty clipboard leaves clip unchanged
+        assertEquals(target, PremiereEditOps.pasteKeyframesAt(target, emptyList(), 1.0, emptyMap()))
+    }
+
+    @Test
+    fun `deleteKeyframeAt and shiftKeyframes handle bounds clamping and sorting`() {
+        val clip = TimelineClip(
+            id = "c1",
+            trimIn = 0.0,
+            trimOut = 5.0,
+            keyframes = listOf(
+                Keyframe(time = 1.0, scale = 100.0),
+                Keyframe(time = 2.5, scale = 120.0),
+                Keyframe(time = 4.0, scale = 140.0)
+            )
+        )
+        val deleted = PremiereEditOps.deleteKeyframeAt(clip, 1)
+        assertEquals(2, deleted.keyframes.size)
+        assertEquals(listOf(1.0, 4.0), deleted.keyframes.map { it.time })
+        assertEquals(clip, PremiereEditOps.deleteKeyframeAt(clip, -1))
+        assertEquals(clip, PremiereEditOps.deleteKeyframeAt(clip, 99))
+
+        val shiftedForward = PremiereEditOps.shiftKeyframes(clip, 2.0, emptyMap())
+        assertEquals(listOf(3.0, 4.5, 5.0), shiftedForward.keyframes.map { it.time })
+
+        val shiftedBackward = PremiereEditOps.shiftKeyframes(clip, -3.0, emptyMap())
+        assertEquals(listOf(0.0, 0.0, 1.0), shiftedBackward.keyframes.map { it.time })
+
+        assertEquals(clip, PremiereEditOps.shiftKeyframes(clip, Double.NaN, emptyMap()))
+    }
+
+    @Test
+    fun `batchApplyPresetToClips updates only target ids and sorts generated keyframes`() {
+        val c1 = TimelineClip(id = "c1", track = TimelineTrack.VIDEO, trimIn = 0.0, trimOut = 4.0)
+        val c2 = TimelineClip(id = "c2", track = TimelineTrack.VIDEO, trimIn = 0.0, trimOut = 6.0)
+        val c3 = TimelineClip(id = "c3", track = TimelineTrack.VIDEO2, trimIn = 0.0, trimOut = 5.0)
+
+        val result = PremiereEditOps.batchApplyPresetToClips(
+            clips = listOf(c1, c2, c3),
+            targetIds = setOf("c1", "c2")
+        ) { clip ->
+            listOf(
+                Keyframe(time = clip.trimOut, scale = 120.0),
+                Keyframe(time = 0.0, scale = 100.0)
+            )
+        }
+        assertEquals(listOf(0.0, 4.0), result[0].keyframes.map { it.time })
+        assertEquals(listOf(0.0, 6.0), result[1].keyframes.map { it.time })
+        assertTrue(result[2].keyframes.isEmpty())
+    }
+
+    @Test
+    fun `findSnapTargetSecExtended snaps to cross-track clips markers keyframes and playhead`() {
+        val v1 = TimelineClip(id = "v1", track = TimelineTrack.VIDEO, startAt = 0.0, trimIn = 0.0, trimOut = 4.0)
+        val v2 = TimelineClip(
+            id = "v2",
+            track = TimelineTrack.VIDEO2,
+            startAt = 2.0,
+            trimIn = 0.0,
+            trimOut = 5.0,
+            keyframes = listOf(Keyframe(time = 1.25, scale = 120.0)) // global 3.25s
+        )
+        val markers = listOf(TimelineMarker(time = 5.5, label = "Chapter 2"))
+        val clips = listOf(v1, v2)
+
+        // Cross-track clip edge snap & excludeClipId
+        assertEquals(
+            4.0,
+            PremiereEditOps.findSnapTargetSecExtended(4.08, clips, markers, 10.0, emptyMap(), 0.15)
+        )
+        assertNull(
+            PremiereEditOps.findSnapTargetSecExtended(4.08, clips, markers, 10.0, emptyMap(), 0.15, excludeClipId = "v1")
+        )
+        // Marker snap toggle
+        assertEquals(
+            5.5,
+            PremiereEditOps.findSnapTargetSecExtended(5.42, clips, markers, 10.0, emptyMap(), 0.15, snapMarkers = true)
+        )
+        assertNull(
+            PremiereEditOps.findSnapTargetSecExtended(5.42, clips, markers, 10.0, emptyMap(), 0.15, snapMarkers = false)
+        )
+        // Keyframe snap toggle
+        assertEquals(
+            3.25,
+            PremiereEditOps.findSnapTargetSecExtended(3.31, clips, markers, 10.0, emptyMap(), 0.15, snapKeyframes = true)
+        )
+        assertNull(
+            PremiereEditOps.findSnapTargetSecExtended(3.31, clips, markers, 10.0, emptyMap(), 0.15, snapKeyframes = false)
+        )
+        // Playhead snap toggle & closest winner
+        assertEquals(
+            8.0,
+            PremiereEditOps.findSnapTargetSecExtended(8.05, clips, markers, 8.0, emptyMap(), 0.15, snapPlayhead = true)
+        )
+        assertNull(
+            PremiereEditOps.findSnapTargetSecExtended(8.05, clips, markers, 8.0, emptyMap(), 0.15, snapPlayhead = false)
+        )
+        // Invalid threshold / rawSec
+        assertNull(
+            PremiereEditOps.findSnapTargetSecExtended(Double.NaN, clips, markers, 8.0, emptyMap(), 0.15)
+        )
+        assertNull(
+            PremiereEditOps.findSnapTargetSecExtended(4.0, clips, markers, 8.0, emptyMap(), 0.0)
+        )
+    }
+
+    @Test
+    fun `applyJCut pre-laps next audio safely and clamps to source and prev clip bounds`() {
+        val asset = MediaAsset(id = "a2", name = "shot2.mp4", kind = AssetKind.VIDEO, durationSec = 10.0)
+        val assets = mapOf("a2" to asset)
+        val prevV = TimelineClip(id = "pv", assetId = "a1", track = TimelineTrack.VIDEO, startAt = 0.0, trimIn = 0.0, trimOut = 5.0)
+        val nextV = TimelineClip(id = "nv", assetId = "a2", track = TimelineTrack.VIDEO, startAt = 5.0, trimIn = 2.0, trimOut = 7.0)
+        val nextA = TimelineClip(id = "na", assetId = "a2", track = TimelineTrack.AUDIO, startAt = 5.0, trimIn = 2.0, trimOut = 7.0)
+
+        val (outPrev, outNextV, outNextA) = PremiereEditOps.applyJCut(prevV, nextV, nextA, 0.75, assets)
+        assertEquals(prevV, outPrev)
+        assertEquals(nextV, outNextV)
+        assertEquals(4.25, outNextA!!.startAt, 1e-6)
+        assertEquals(1.25, outNextA.trimIn, 1e-6)
+        assertEquals(7.0, outNextA.trimOut, 1e-6)
+
+        // Clamp to trimIn = 0.0 when source head is insufficient
+        val shortHead = nextA.copy(trimIn = 0.3)
+        val (_, _, clampedA) = PremiereEditOps.applyJCut(prevV, nextV, shortHead, 0.75, assets)
+        assertEquals(4.7, clampedA!!.startAt, 1e-6)
+        assertEquals(0.0, clampedA.trimIn, 1e-6)
+
+        // Same-track previous audio gets trimmed back cleanly without overlap
+        val prevSameTrack = TimelineClip(id = "pa", assetId = "a1", track = TimelineTrack.AUDIO, startAt = 0.0, trimIn = 0.0, trimOut = 5.0)
+        val (trimmedPrev, _, shiftedNextA) = PremiereEditOps.applyJCut(prevSameTrack, nextV, nextA, 0.75, assets)
+        assertEquals(4.25, trimmedPrev.trimOut, 1e-6)
+        assertEquals(4.25, shiftedNextA!!.startAt, 1e-6)
+
+        // Null nextAudio returns safely
+        val (_, _, nullOut) = PremiereEditOps.applyJCut(prevV, nextV, null, 0.75, assets)
+        assertNull(nullOut)
+    }
+
+    @Test
+    fun `applyLCut trails prev audio safely and clamps to asset duration and next clip bounds`() {
+        val asset = MediaAsset(id = "a1", name = "shot1.mp4", kind = AssetKind.VIDEO, durationSec = 6.0)
+        val assets = mapOf("a1" to asset)
+        val prevV = TimelineClip(id = "pv", assetId = "a1", track = TimelineTrack.VIDEO, startAt = 0.0, trimIn = 0.0, trimOut = 5.0)
+        val prevA = TimelineClip(id = "pa", assetId = "a1", track = TimelineTrack.AUDIO, startAt = 0.0, trimIn = 0.0, trimOut = 5.0)
+        val nextV = TimelineClip(id = "nv", assetId = "a2", track = TimelineTrack.VIDEO, startAt = 5.0, trimIn = 0.0, trimOut = 4.0)
+
+        val (outPrevV, outPrevA, outNext) = PremiereEditOps.applyLCut(prevV, prevA, nextV, 0.75, assets)
+        assertEquals(prevV, outPrevV)
+        assertEquals(nextV, outNext)
+        assertEquals(5.75, outPrevA!!.trimOut, 1e-6)
+
+        // Clamp to asset duration (6.0s)
+        val (_, clampedA, _) = PremiereEditOps.applyLCut(prevV, prevA, nextV, 2.5, assets)
+        assertEquals(6.0, clampedA!!.trimOut, 1e-6)
+
+        // Clamp to next clip end - min duration
+        val tinyNext = nextV.copy(trimOut = 0.4)
+        val (_, clampedByNext, _) = PremiereEditOps.applyLCut(prevV, prevA, tinyNext, 0.75, assets)
+        assertEquals(5.3, clampedByNext!!.trimOut, 1e-6)
+
+        // Same-track next audio shifts head forward to avoid overlap
+        val nextSameTrack = TimelineClip(id = "na", assetId = "a2", track = TimelineTrack.AUDIO, startAt = 5.0, trimIn = 0.0, trimOut = 4.0)
+        val (_, extendedPrevA, trimmedNextA) = PremiereEditOps.applyLCut(prevV, prevA, nextSameTrack, 0.75, assets)
+        assertEquals(5.75, extendedPrevA!!.trimOut, 1e-6)
+        assertEquals(5.75, trimmedNextA.startAt, 1e-6)
+        assertEquals(0.75, trimmedNextA.trimIn, 1e-6)
+
+        // Null prevAudio returns safely
+        val (_, nullOut, _) = PremiereEditOps.applyLCut(prevV, null, nextV, 0.75, assets)
+        assertNull(nullOut)
+    }
+
+    @Test
+    fun `linkedClipIds pairs overlapping visual and audio clips sharing assetId within 0_15s`() {
+        val v1 = TimelineClip(id = "v1", assetId = "a1", track = TimelineTrack.VIDEO, startAt = 2.0, trimIn = 0.0, trimOut = 5.0)
+        val a1Aligned = TimelineClip(id = "a1", assetId = "a1", track = TimelineTrack.AUDIO, startAt = 2.1, trimIn = 0.0, trimOut = 5.0)
+        val a1TooFar = TimelineClip(id = "a1_far", assetId = "a1", track = TimelineTrack.AUDIO, startAt = 2.25, trimIn = 0.0, trimOut = 5.0)
+        val v2SameKind = TimelineClip(id = "v2", assetId = "a1", track = TimelineTrack.VIDEO2, startAt = 2.0, trimIn = 0.0, trimOut = 5.0)
+        val otherAsset = TimelineClip(id = "a2", assetId = "other", track = TimelineTrack.AUDIO, startAt = 2.0, trimIn = 0.0, trimOut = 5.0)
+        val noAsset = TimelineClip(id = "txt", assetId = null, track = TimelineTrack.TEXT, startAt = 2.0, trimIn = 0.0, trimOut = 5.0)
+        val all = listOf(v1, a1Aligned, a1TooFar, v2SameKind, otherAsset, noAsset)
+
+        assertEquals(setOf("v1", "a1"), PremiereEditOps.linkedClipIds(v1, all, emptyMap()))
+        assertEquals(setOf("a1", "v1"), PremiereEditOps.linkedClipIds(a1Aligned, all, emptyMap()))
+        assertEquals(setOf("txt"), PremiereEditOps.linkedClipIds(noAsset, all, emptyMap()))
     }
 }

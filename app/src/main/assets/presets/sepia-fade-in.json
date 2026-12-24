@@ -1,0 +1,22 @@
+{
+  "format": "editpro-preset",
+  "version": 1,
+  "id": "sepia-fade-in",
+  "label": "Sepia Fade In",
+  "anchor": "head",
+  "spanSec": 1.2,
+  "keys": [
+    {
+      "at": 0.0,
+      "saturation": 22,
+      "temperature": 38,
+      "brightness": 75
+    },
+    {
+      "at": 1.0,
+      "saturation": 100,
+      "temperature": 0,
+      "brightness": 100
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "format": "editpro-preset",
+  "version": 1,
+  "id": "crash-zoom-out",
+  "label": "Crash Zoom Out",
+  "anchor": "tail",
+  "spanSec": 0.28,
+  "keys": [
+    {
+      "at": 0.0,
+      "scale": 140
+    },
+    {
+      "at": 1.0,
+      "scale": 100
+    }
+  ]
+}

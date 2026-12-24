@@ -1,0 +1,12 @@
+{
+  "format": "editpro-transition",
+  "version": 1,
+  "id": "push-down",
+  "label": "Push Down",
+  "durationSec": 0.5,
+  "kind": "push",
+  "params": {
+    "dx": 0,
+    "dy": 1
+  }
+}

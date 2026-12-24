@@ -1,0 +1,14 @@
+{
+  "format": "editpro-effect",
+  "version": 1,
+  "id": "noir-bw",
+  "name": "Noir B&W",
+  "kind": "look",
+  "grade": {
+    "brightness": 92,
+    "contrast": 138,
+    "saturation": 0,
+    "temperature": 0,
+    "vignette": 42
+  }
+}

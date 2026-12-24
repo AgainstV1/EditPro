@@ -1,0 +1,14 @@
+{
+  "format": "editpro-effect",
+  "version": 1,
+  "id": "muted-documentary",
+  "name": "Muted Documentary",
+  "kind": "look",
+  "grade": {
+    "brightness": 98,
+    "contrast": 108,
+    "saturation": 66,
+    "temperature": -6,
+    "vignette": 18
+  }
+}
