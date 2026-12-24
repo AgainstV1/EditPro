@@ -203,3 +203,39 @@ Be straight with the user about these rather than producing a file that fails:
 - **Timing beyond one duration and one easing.** No keyframed camera paths — `start` and `end` only.
 
 If a request needs one of these, say so and offer the closest thing the format can express.
+
+---
+
+## FX transitions (`"format": "editpro-transition"`, `"kind": "fx"`)
+
+For anything beyond the fixed kinds. You combine the parts below; no shader code goes in JSON.
+
+```json
+{"format":"editpro-transition","version":1,"id":"my-tear","label":"My Tear","durationSec":0.9,"kind":"fx",
+ "fx":{"shape":"tear","angle":12,"jagged":0.07,"edge":{"width":0.018,"color":"#FFF8EC","shadow":0.45}}}
+```
+
+`durationSec` is 0.1 to 5. Unknown field names are rejected. Every field in `fx` is optional.
+
+| Field | Meaning (range, default) |
+| --- | --- |
+| `shape` | how the next clip appears: `fade` (default), `linear`, `circle`, `diamond`, `clock`, `blinds`, `grid`, `noise`, `droplets`, `tear` |
+| `angle` | degrees, for `linear`, `blinds`, `clock`, `tear` (tear 0 = vertical rip) |
+| `softness` | edge blur of the reveal (0.002 to 0.5, 0.02) |
+| `jagged` | rough edge (0 to 0.5, 0) |
+| `scale` | noise size; higher = finer (1 to 60, 6) |
+| `count` | blinds, grid cells or droplet density (1 to 40, 8) |
+| `seed` | changes the random pattern (0 to 100) |
+| `split` | how far torn halves travel (1.1 to 3, 1.3) |
+| `invert` | `true` reverses the reveal order (not `droplets`/`tear`) |
+| `edge` | `width` (0 to 0.2), `color` `#RRGGBB`, `shadow` (0 to 1, tear only) |
+| `distort` | `type`: `ripple`, `wave`, `swirl`, `pixelate`, `glitch`, `bulge`; `amount` 0 to 1 (also droplet lens strength) |
+| `out` | where the old clip ends up: `x`, `y` (-2 to 2 screens), `scale` (0.05 to 8), `rotate` (degrees) |
+| `in` | where the new clip starts from; same fields |
+| `blur`, `whip`, `rgb`, `flash` | 0 to 1, strongest mid-transition |
+| `curve` | timing `[x1,y1,x2,y2]`; `[0.05,0.85,0.2,1]` = hits hard then slows |
+
+## Preset key curves
+
+A preset key may carry `"curve":[x1,y1,x2,y2]`, the timing from that key to the next.
+Without it the clip's normal ease applies.

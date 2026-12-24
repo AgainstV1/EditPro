@@ -26,12 +26,14 @@ class EditProGlRenderer {
 
     private var program2d: ShaderProgram? = null
     private var programOes: ShaderProgram? = null
+    private var fxShader: FxShader? = null
     private var texPrimary: Int = 0
     private var texSecondary: Int = 0
     private var lastPrimaryKey: Long = 0L
     private var lastSecondaryKey: Long = 0L
 
     fun init() {
+        fxShader = null // new GL context: rebuild on first use
         program2d = ShaderProgram(externalOes = false)
         // Optional so hardware encoder EGL contexts without OES external support still export cleanly.
         programOes = runCatching { ShaderProgram(externalOes = true) }.getOrNull()
@@ -176,6 +178,7 @@ class EditProGlRenderer {
     ) {
         val p = GpuMath.ease(rawProgress.toDouble(), "easeInOut").coerceIn(0f, 1f)
         when (transition.kind) {
+            TransitionKind.FX -> drawFx(viewportW, viewportH, transition.fx, rawProgress, outgoing, incoming, grade)
             TransitionKind.DISSOLVE -> {
                 if (outgoing != null) drawClip(viewportW, viewportH, outgoing, grade = grade.copy(opacity = 1f), useSecondaryTexture = false)
                 if (incoming != null) drawClip(viewportW, viewportH, incoming, grade = grade.copy(opacity = p), useSecondaryTexture = true)
@@ -240,6 +243,36 @@ class EditProGlRenderer {
                 if (incoming != null) drawClip(viewportW, viewportH, incoming, rotZDeg = rot - 360f * turns, scaleX = 0.75f + p * 0.25f, scaleY = 0.75f + p * 0.25f, grade = grade.copy(opacity = p), useSecondaryTexture = true)
             }
         }
+    }
+
+    /** Shared preview/export path for `"kind": "fx"` recipes. */
+    private fun drawFx(
+        viewportW: Int,
+        viewportH: Int,
+        spec: FxSpec?,
+        rawProgress: Float,
+        outgoing: Bitmap?,
+        incoming: Bitmap?,
+        g: GpuMath.GradeUniforms
+    ) {
+        val first = outgoing ?: incoming ?: return
+        val second = incoming ?: first
+        if (spec == null || first.isRecycled || second.isRecycled) return
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        val from = bindBitmapIfChanged(useSecondary = false, first)
+        val to = bindBitmapIfChanged(useSecondary = true, second)
+        val shader = fxShader ?: FxShader().also { fxShader = it }
+        fun v(vararg x: Float) = x
+        shader.draw(
+            spec, rawProgress, viewportW.toFloat() / max(1, viewportH), from, to,
+            mapOf(
+                "uBrightness" to v(g.brightness), "uContrast" to v(g.contrast), "uSaturation" to v(g.saturation),
+                "uTemperature" to v(g.temperature), "uTint" to v(g.tint), "uVignette" to v(g.vignette),
+                "uOpacity" to v(1f), "uSepia" to v(g.sepia), "uInvert" to v(g.invert),
+                "uLift" to v(g.liftR, g.liftG, g.liftB), "uGamma" to v(g.gammaR, g.gammaG, g.gammaB),
+                "uGain" to v(g.gainR, g.gainG, g.gainB)
+            )
+        )
     }
 
     /**
@@ -361,6 +394,8 @@ class EditProGlRenderer {
         lastPrimaryKey = 0L
         lastSecondaryKey = 0L
         vertexBuffer = null
+        fxShader?.release()
+        fxShader = null
         program2d?.release()
         program2d = null
         programOes?.release()

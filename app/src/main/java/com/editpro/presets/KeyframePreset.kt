@@ -18,7 +18,8 @@ data class PresetKey(
     val contrast: Double? = null,
     val saturation: Double? = null,
     val temperature: Double? = null,
-    val vignette: Double? = null
+    val vignette: Double? = null,
+    val curve: List<Double>? = null
 )
 
 /**
@@ -134,7 +135,14 @@ object KeyframePresetLibrary {
                     if (!o.has(k)) null else o.optDouble(k, Double.NaN).also {
                         if (!it.isFinite()) errors += "keys[$i].$k must be a number"
                     }
+                val curve = o.optJSONArray("curve")?.let { a ->
+                    (0 until a.length()).map { a.optDouble(it, Double.NaN) }
+                }
+                if (o.has("curve") && (curve == null || curve.size != 4 || curve.any { !it.isFinite() })) {
+                    errors += "keys[$i].curve must be four numbers"
+                }
                 keys += PresetKey(
+                    curve = curve,
                     at = at,
                     scale = opt("scale"),
                     opacity = opt("opacity"),

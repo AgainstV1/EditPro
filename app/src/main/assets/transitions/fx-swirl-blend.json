@@ -1,0 +1,2 @@
+{"format":"editpro-transition","version":1,"id":"swirl-blend","label":"Swirl Blend","durationSec":1.0,"kind":"fx",
+ "fx":{"shape":"fade","distort":{"type":"swirl","amount":0.8}}}

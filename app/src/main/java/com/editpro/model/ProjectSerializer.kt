@@ -174,6 +174,7 @@ object ProjectSerializer {
                     put("x", k.x)
                     put("y", k.y)
                     put("filters", filtersToJson(k.filters))
+                    k.curve?.let { put("curve", JSONArray(it)) }
                 })
             }
         })
@@ -210,7 +211,8 @@ object ProjectSerializer {
                     rotation = k.optDouble("rotation", 0.0),
                     x = k.optDouble("x", 0.0),
                     y = k.optDouble("y", 0.0),
-                    filters = jsonToFilters(k.optJSONObject("filters"))
+                    filters = jsonToFilters(k.optJSONObject("filters")),
+                    curve = k.optJSONArray("curve")?.takeIf { it.length() == 4 }?.let { a -> (0 until 4).map { a.optDouble(it, 0.0) } }
                 )
             }
         }

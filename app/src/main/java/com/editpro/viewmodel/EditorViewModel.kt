@@ -281,6 +281,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val kfs = preset.keys.map { k ->
             com.editpro.model.Keyframe(
                 time = (startAt + k.at * span).coerceIn(0.0, dur),
+                curve = k.curve,
                 scale = k.scale ?: clip.scale,
                 opacity = k.opacity ?: clip.opacity,
                 rotation = k.rotation ?: clip.rotation,

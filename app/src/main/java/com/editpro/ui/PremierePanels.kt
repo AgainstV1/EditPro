@@ -1303,7 +1303,7 @@ fun PrEffectsPanel(
         Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val presetPicker = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocument()
-            ) { uri -> if (uri != null) vm.importPresetFromUri(uri) }
+            ) { uri -> if (uri != null) vm.importAssetFromUri(uri) }
             val presetMatches = state.keyframePresets.filter {
                 search.isBlank() || it.label.contains(search, ignoreCase = true)
             }

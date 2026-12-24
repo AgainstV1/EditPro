@@ -1,0 +1,2 @@
+{"format":"editpro-transition","version":1,"id":"paper-tear","label":"Paper Tear","durationSec":0.9,"kind":"fx",
+ "fx":{"shape":"tear","angle":12,"jagged":0.07,"scale":6,"edge":{"width":0.018,"color":"#FFF8EC","shadow":0.45},"curve":[0.5,0,0.75,0.6]}}

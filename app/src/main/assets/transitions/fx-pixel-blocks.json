@@ -1,0 +1,2 @@
+{"format":"editpro-transition","version":1,"id":"pixel-blocks","label":"Pixel Blocks","durationSec":0.8,"kind":"fx",
+ "fx":{"shape":"fade","distort":{"type":"pixelate","amount":1}}}

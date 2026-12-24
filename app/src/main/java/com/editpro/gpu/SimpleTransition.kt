@@ -4,7 +4,7 @@ import android.content.Context
 import org.json.JSONObject
 
 /** The motion models the renderer knows how to draw. Adding a transition = a new JSON, not a new enum entry. */
-enum class TransitionKind { DISSOLVE, DIP, SLIDE, PUSH, ZOOM, WIPE, SHAKE, SPIN }
+enum class TransitionKind { DISSOLVE, DIP, SLIDE, PUSH, ZOOM, WIPE, SHAKE, SPIN, FX }
 
 /**
  * A 2D transition loaded from the JSON files in the transitions asset folder.
@@ -17,7 +17,8 @@ data class SimpleTransition(
     val label: String,
     val durationSec: Double = 0.6,
     val kind: TransitionKind = TransitionKind.DISSOLVE,
-    val params: Map<String, Double> = emptyMap()
+    val params: Map<String, Double> = emptyMap(),
+    val fx: FxSpec? = null
 ) {
     fun num(key: String, fallback: Double): Double = params[key] ?: fallback
 
@@ -115,7 +116,9 @@ object SimpleTransitionLibrary {
             }
         }
 
+        val fx = if (kind == TransitionKind.FX) FxSpec.parse(root.optJSONObject("fx"), errors) else null
+
         if (errors.isNotEmpty()) return Result.Failed(errors)
-        return Result.Ok(SimpleTransition(id, label, duration, kind!!, params))
+        return Result.Ok(SimpleTransition(id, label, duration, kind!!, params, fx))
     }
 }

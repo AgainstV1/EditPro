@@ -134,7 +134,9 @@ data class Keyframe(
     val rotation: Double = 0.0,
     val x: Double = 0.0,
     val y: Double = 0.0,
-    val filters: ClipFilters = ClipFilters()
+    val filters: ClipFilters = ClipFilters(),
+    /** Optional cubic-bezier for the segment leaving this key; overrides the clip ease. */
+    val curve: List<Double>? = null
 )
 
 data class VolumePoint(
@@ -447,7 +449,10 @@ object TimelineEngine {
         if (right == null) return toProps(left)
 
         var u = ((localTimeSec - left.time) / max(0.001, right.time - left.time)).coerceIn(0.0, 1.0)
-        if (clip.bezier.size == 4 && clip.ease == "ease") {
+        val own = left.curve
+        if (own != null && own.size == 4) {
+            u = evalCubicBezier(u, own[0], own[1], own[2], own[3])
+        } else if (clip.bezier.size == 4 && clip.ease == "ease") {
             u = evalCubicBezier(u, clip.bezier[0], clip.bezier[1], clip.bezier[2], clip.bezier[3])
         } else {
             u = when (clip.ease) {
