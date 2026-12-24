@@ -1,0 +1,6 @@
+{
+  "format": "editpro-preset", "version": 1,
+  "id": "dim-in", "label": "Brighten In",
+  "anchor": "head", "spanSec": 0.8,
+  "keys": [ { "at": 0.0, "brightness": 15 }, { "at": 1.0, "brightness": 100 } ]
+}

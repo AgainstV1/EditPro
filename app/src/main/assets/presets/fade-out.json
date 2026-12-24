@@ -1,0 +1,6 @@
+{
+  "format": "editpro-preset", "version": 1,
+  "id": "fade-out", "label": "Fade Out",
+  "anchor": "tail", "spanSec": 0.6,
+  "keys": [ { "at": 0.0, "opacity": 100 }, { "at": 1.0, "opacity": 0 } ]
+}

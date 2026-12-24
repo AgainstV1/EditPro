@@ -1,0 +1,6 @@
+{
+  "format": "editpro-preset", "version": 1,
+  "id": "spin", "label": "Spin",
+  "anchor": "full",
+  "keys": [ { "at": 0.0, "rotation": 0 }, { "at": 1.0, "rotation": 360 } ]
+}

@@ -58,6 +58,7 @@ data class EditorUiState(
     val effects: List<EffectDefinition> = emptyList(),
     val effectErrors: List<String> = emptyList(),
     val simpleTransitions: List<com.editpro.gpu.SimpleTransition> = emptyList(),
+    val keyframePresets: List<com.editpro.presets.KeyframePreset> = emptyList(),
     val activeLookId: String? = null,
     val activeTransitionId: String? = null,
     val activeSimpleTransitionId: String? = null,
@@ -126,10 +127,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     init {
         val loaded = EffectLibrary.load(application)
         val loadedTransitions = com.editpro.gpu.SimpleTransitionLibrary.load(application)
+        val loadedPresets = com.editpro.presets.KeyframePresetLibrary.load(application)
         _ui.value = _ui.value.copy(
             effects = loaded.effects,
             effectErrors = loaded.errors,
-            simpleTransitions = loadedTransitions.transitions
+            simpleTransitions = loadedTransitions.transitions,
+            keyframePresets = loadedPresets.presets
         )
         viewModelScope.launch {
             var lastClips: List<ResolvedClip>? = null
@@ -184,6 +187,49 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 toast("${fx.name} · %.1fs".format(fx.durationSec))
             }
         }
+    }
+
+    /**
+     * Writes a keyframe preset into the selected clip. The clip's existing keyframes are replaced,
+     * because a preset is a complete animation for the clip rather than a layer on top of one.
+     */
+    fun applyKeyframePreset(preset: com.editpro.presets.KeyframePreset) {
+        val s = _ui.value
+        val clip = s.selectedClip
+        if (clip == null) { toast("Select a clip first"); return }
+        if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
+        val dur = TimelineEngine.clipDuration(clip, s.assetsById)
+        if (dur <= 0.0) { toast("Clip has no length"); return }
+
+        val span = when (preset.anchor) {
+            com.editpro.presets.PresetAnchor.FULL -> dur
+            com.editpro.presets.PresetAnchor.HEAD,
+            com.editpro.presets.PresetAnchor.TAIL -> preset.spanSec.coerceIn(0.1, dur)
+        }
+        val startAt = if (preset.anchor == com.editpro.presets.PresetAnchor.TAIL) dur - span else 0.0
+
+        snap("Preset ${preset.label}")
+        val base = clip.filters
+        val kfs = preset.keys.map { k ->
+            com.editpro.model.Keyframe(
+                time = (startAt + k.at * span).coerceIn(0.0, dur),
+                scale = k.scale ?: clip.scale,
+                opacity = k.opacity ?: clip.opacity,
+                rotation = k.rotation ?: clip.rotation,
+                x = k.x ?: clip.x,
+                y = k.y ?: clip.y,
+                filters = base.copy(
+                    brightness = k.brightness ?: base.brightness,
+                    contrast = k.contrast ?: base.contrast,
+                    saturation = k.saturation ?: base.saturation,
+                    temperature = k.temperature ?: base.temperature,
+                    vignette = k.vignette ?: base.vignette
+                )
+            )
+        }.sortedBy { it.time }
+
+        updateSelected { it.copy(keyframes = kfs) }
+        toast(preset.label)
     }
 
     fun setSimpleTransition(id: String?) {

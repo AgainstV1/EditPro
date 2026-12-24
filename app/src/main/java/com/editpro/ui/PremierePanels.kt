@@ -1153,44 +1153,35 @@ fun PrEffectsPanel(
         }
 
         Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            val simpleMatches = state.simpleTransitions.filter {
+            val presetMatches = state.keyframePresets.filter {
                 search.isBlank() || it.label.contains(search, ignoreCase = true)
             }
-            PrAccordionSection(title = "Simple Transitions", defaultOpen = true) {
+            PrAccordionSection(title = "Transitions", defaultOpen = true) {
                 PrEffectListItem(
                     name = "None",
-                    meta = "Cut",
-                    active = state.activeSimpleTransitionId == null && state.activeTransitionId == null,
-                    onClick = {
-                        vm.setSimpleTransition(null)
-                        vm.setTransition(null)
-                    }
+                    meta = "Clear",
+                    active = state.selectedClip?.keyframes?.isEmpty() ?: true,
+                    onClick = { vm.clearAllKeyframes() }
                 )
-                simpleMatches.chunked(2).forEach { pair ->
+                presetMatches.chunked(2).forEach { pair ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         pair.forEach { preset ->
-                            val active = state.activeSimpleTransitionId == preset.id
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(3.dp))
-                                    .background(if (active) PrTheme.BlueSoft else PrTheme.BgControl)
-                                    .border(
-                                        0.75.dp,
-                                        if (active) PrTheme.BlueBright else PrTheme.BorderSubtle,
-                                        RoundedCornerShape(3.dp)
-                                    )
-                                    .clickable { vm.setSimpleTransition(preset.id) }
+                                    .background(PrTheme.BgControl)
+                                    .border(0.75.dp, PrTheme.BorderSubtle, RoundedCornerShape(3.dp))
+                                    .clickable { vm.applyKeyframePreset(preset) }
                                     .padding(horizontal = 6.dp, vertical = 5.dp)
                             ) {
                                 Text(
                                     preset.label,
-                                    color = if (active) Color.White else PrTheme.TextPrimary,
+                                    color = PrTheme.TextPrimary,
                                     fontSize = 9.5.sp,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )

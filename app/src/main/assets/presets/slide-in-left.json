@@ -1,0 +1,6 @@
+{
+  "format": "editpro-preset", "version": 1,
+  "id": "slide-in-left", "label": "Slide In Left",
+  "anchor": "head", "spanSec": 0.5,
+  "keys": [ { "at": 0.0, "x": -35, "opacity": 0 }, { "at": 1.0, "x": 0, "opacity": 100 } ]
+}

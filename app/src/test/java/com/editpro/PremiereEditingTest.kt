@@ -422,6 +422,25 @@ class PremiereEditingTest {
     }
 
     @Test
+    fun `KeyframePreset parses a valid preset and rejects bad ones`() {
+        val ok = com.editpro.presets.KeyframePresetLibrary.parse(
+            """{"format":"editpro-preset","version":1,"id":"slow-zoom-in","label":"Slow Zoom In","anchor":"full","keys":[{"at":0.0,"scale":100},{"at":1.0,"scale":118}]}"""
+        )
+        assertTrue(ok is com.editpro.presets.KeyframePresetLibrary.Result.Ok)
+        val p = (ok as com.editpro.presets.KeyframePresetLibrary.Result.Ok).preset
+        assertEquals("slow-zoom-in", p.id)
+        assertEquals(com.editpro.presets.PresetAnchor.FULL, p.anchor)
+        assertEquals(2, p.keys.size)
+        assertEquals(118.0, p.keys[1].scale!!, 1e-9)
+
+        val bad = com.editpro.presets.KeyframePresetLibrary.parse(
+            """{"format":"nope","version":4,"id":"Bad","label":"","keys":[]}"""
+        )
+        assertTrue(bad is com.editpro.presets.KeyframePresetLibrary.Result.Failed)
+        assertTrue((bad as com.editpro.presets.KeyframePresetLibrary.Result.Failed).errors.size >= 4)
+    }
+
+    @Test
     fun `SimpleTransition parses JSON presets and rejects malformed ones`() {
         val ok = com.editpro.gpu.SimpleTransitionLibrary.parse(
             """{"format":"editpro-transition","version":1,"id":"fade-black","label":"Fade to Black","durationSec":0.6,"kind":"dip","params":{"r":0,"g":0,"b":0}}"""

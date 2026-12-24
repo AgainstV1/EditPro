@@ -1,0 +1,6 @@
+{
+  "format": "editpro-preset", "version": 1,
+  "id": "ken-burns", "label": "Ken Burns",
+  "anchor": "full",
+  "keys": [ { "at": 0.0, "scale": 100, "x": 0, "y": 0 }, { "at": 1.0, "scale": 112, "x": 3, "y": -2 } ]
+}

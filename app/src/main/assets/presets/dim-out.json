@@ -1,0 +1,6 @@
+{
+  "format": "editpro-preset", "version": 1,
+  "id": "dim-out", "label": "Darken Out",
+  "anchor": "tail", "spanSec": 0.8,
+  "keys": [ { "at": 0.0, "brightness": 100 }, { "at": 1.0, "brightness": 15 } ]
+}
