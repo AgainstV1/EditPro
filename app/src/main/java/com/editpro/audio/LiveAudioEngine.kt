@@ -1,11 +1,13 @@
 package com.editpro.audio
 
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.net.Uri
 import android.os.Process
 import com.editpro.model.AssetKind
 import com.editpro.model.MediaAsset
@@ -42,10 +44,22 @@ class LiveAudioEngine {
         val trackStates: Map<TimelineTrack, TrackState> = emptyMap()
     )
 
+    data class MixSettings(
+        val trackGains: Map<TimelineTrack, Float> = emptyMap(),
+        val trackPans: Map<TimelineTrack, Float> = emptyMap(),
+        val duckingEnabled: Boolean = false,
+        val duckAmountDb: Float = DocumentaryAudioTools.DEFAULT_DUCK_AMOUNT_DB,
+        val duckFadeMs: Int = (DocumentaryAudioTools.DEFAULT_DUCK_FADE_SEC * 1000f).toInt(),
+        val voiceTrack: TimelineTrack = TimelineTrack.AUDIO,
+        val equalPowerFades: Boolean = false
+    )
+
     private val _meterLevels = MutableStateFlow(AudioMixMath.AudioMeterLevels.SILENT)
     val meterLevels: StateFlow<AudioMixMath.AudioMeterLevels> = _meterLevels.asStateFlow()
 
     private val snapshotRef = AtomicReference(Snapshot())
+    private val mixSettingsRef = AtomicReference(MixSettings())
+    private val voiceWindowsRef = AtomicReference<List<Pair<Double, Double>>>(emptyList())
     private val released = AtomicBoolean(false)
     private val decodeInFlight = HashSet<String>()
     private val noAudioAssets = HashSet<String>()
@@ -83,6 +97,48 @@ class LiveAudioEngine {
         startAudioThread()
     }
 
+    /**
+     * Updates live preview track gain/pan, auto-ducking, and fade-curve settings independently
+     * of [updateState], so playhead/snapshot pushes never overwrite mixer parameters.
+     */
+    fun updateMixSettings(
+        trackGains: Map<TimelineTrack, Float> = emptyMap(),
+        trackPans: Map<TimelineTrack, Float> = emptyMap(),
+        duckingEnabled: Boolean = false,
+        duckAmountDb: Float = DocumentaryAudioTools.DEFAULT_DUCK_AMOUNT_DB,
+        duckFadeMs: Int = (DocumentaryAudioTools.DEFAULT_DUCK_FADE_SEC * 1000f).toInt(),
+        voiceTrack: TimelineTrack = TimelineTrack.AUDIO,
+        equalPowerFades: Boolean = false
+    ) {
+        val next = MixSettings(
+            trackGains = HashMap(trackGains),
+            trackPans = HashMap(trackPans),
+            duckingEnabled = duckingEnabled,
+            duckAmountDb = duckAmountDb,
+            duckFadeMs = duckFadeMs.coerceAtLeast(0),
+            voiceTrack = voiceTrack,
+            equalPowerFades = equalPowerFades
+        )
+        val prev = mixSettingsRef.getAndSet(next)
+        if (prev.voiceTrack != next.voiceTrack || (!prev.duckingEnabled && next.duckingEnabled)) {
+            refreshVoiceWindows(snapshotRef.get(), next)
+        }
+    }
+
+    private fun refreshVoiceWindows(snap: Snapshot, mix: MixSettings) {
+        voiceWindowsRef.set(
+            if (mix.duckingEnabled) {
+                DocumentaryAudioTools.computeVoiceWindows(
+                    clips = snap.clips.map { it.clip },
+                    assetsById = snap.assetsById,
+                    voiceTrack = mix.voiceTrack
+                )
+            } else {
+                emptyList()
+            }
+        )
+    }
+
     fun updatePlayhead(playheadSec: Double, isPlaying: Boolean) {
         val prev = snapshotRef.get()
         if (prev.playheadSec == playheadSec && prev.isPlaying == isPlaying) return
@@ -111,8 +167,9 @@ class LiveAudioEngine {
         }
         lastObservedPlayhead = snapshot.playheadSec
 
-        // Only scan/prefetch PCM cache when clip list or assets actually change
+        // Only scan/prefetch PCM cache and recompute voice windows when clip list or assets change
         if (prev.clips !== snapshot.clips || prev.assetsById !== snapshot.assetsById) {
+            refreshVoiceWindows(snapshot, mixSettingsRef.get())
             for (rc in snapshot.clips) {
                 val asset = rc.clip.assetId?.let { snapshot.assetsById[it] } ?: continue
                 if (AudioMixMath.hasPreviewAudio(rc.clip.track, asset)) {
@@ -210,6 +267,7 @@ class LiveAudioEngine {
                         HashMap(pcmCache)
                     }
 
+                    val mix = mixSettingsRef.get()
                     val startSec = audioCursorSec
                     val mixed = AudioMixMath.mixBlock(
                         clips = snap.clips,
@@ -220,7 +278,15 @@ class LiveAudioEngine {
                         frameCount = blockFrames,
                         outPcm = pcmBlock,
                         sampleRate = AudioMixMath.SAMPLE_RATE,
-                        playbackRate = snap.playbackRate
+                        playbackRate = snap.playbackRate,
+                        trackGains = mix.trackGains,
+                        trackPans = mix.trackPans,
+                        duckingEnabled = mix.duckingEnabled,
+                        duckAmountDb = mix.duckAmountDb,
+                        duckFadeSec = mix.duckFadeMs / 1000f,
+                        voiceWindows = voiceWindowsRef.get(),
+                        voiceTrack = mix.voiceTrack,
+                        equalPowerFades = mix.equalPowerFades
                     )
 
                     if (mixed) {
@@ -286,12 +352,108 @@ class LiveAudioEngine {
             .build()
     }.getOrNull()
 
+    /**
+     * Returns normalized (`0f..1f`) waveform peaks for [uri], reusing the decoded PCM cache
+     * when available. Call from a background thread (e.g. `Dispatchers.IO`).
+     */
+    fun extractPeaksForUri(
+        context: Context,
+        uri: Uri,
+        buckets: Int = 128
+    ): List<Float> {
+        if (released.get() || buckets <= 0) return emptyList()
+        val decoded = getOrDecodePcmForUri(context, uri) ?: return emptyList()
+        return DocumentaryAudioTools.extractWaveformPeaksFromPcm(
+            pcm = decoded.pcm,
+            channels = decoded.channels,
+            buckets = buckets
+        )
+    }
+
+    /**
+     * Measures simplified gated RMS -> LUFS loudness and peak-ceiling-safe normalization gain
+     * for [uri], reusing the decoded PCM cache when available. Call from a background thread.
+     */
+    fun measureClipLoudness(
+        context: Context,
+        uri: Uri,
+        targetLufs: Float = DocumentaryAudioTools.YOUTUBE_LUFS,
+        peakCeilingDb: Float = DocumentaryAudioTools.YOUTUBE_CEILING_DB
+    ): DocumentaryAudioTools.LoudnessStats? {
+        if (released.get()) return null
+        val decoded = getOrDecodePcmForUri(context, uri) ?: return null
+        return DocumentaryAudioTools.computeLoudnessStatsFromPcm(
+            pcm = decoded.pcm,
+            targetLufs = targetLufs,
+            peakCeilingDb = peakCeilingDb
+        )
+    }
+
+    private fun getOrDecodePcmForUri(context: Context, uri: Uri): AudioMixMath.DecodedPcm? {
+        val uriStr = uri.toString()
+        if (uriStr.isBlank()) return null
+        val uriKey = "uri:$uriStr"
+        val matchedAssetId = snapshotRef.get().assetsById.values.firstOrNull { asset ->
+            asset.uriString == uriStr || (uri.path != null && asset.localPath == uri.path)
+        }?.id
+
+        synchronized(pcmCache) {
+            if (matchedAssetId != null) {
+                pcmCache[matchedAssetId]?.let { return it }
+            }
+            pcmCache[uriKey]?.let { return it }
+            if (uriKey in noAudioAssets || (matchedAssetId != null && matchedAssetId in noAudioAssets)) {
+                return null
+            }
+        }
+
+        val decoded = runCatching { decodeAudioToPcm(context, uri, maxSingleAssetBytes) }.getOrNull()
+        synchronized(pcmCache) {
+            if (decoded == null || decoded.frameCount == 0) {
+                noAudioAssets.add(uriKey)
+                return null
+            }
+            val cacheKey = matchedAssetId ?: uriKey
+            val prev = pcmCache.put(cacheKey, decoded)
+            if (prev != null) cachedBytes -= prev.byteSize
+            cachedBytes += decoded.byteSize
+        }
+        return decoded
+    }
+
+    private fun decodeAudioToPcm(context: Context, uri: Uri, maxBytes: Long): AudioMixMath.DecodedPcm? {
+        val extractor = MediaExtractor()
+        return try {
+            val scheme = uri.scheme
+            if (scheme == null || scheme == "file") {
+                val path = uri.path ?: return null
+                if (!File(path).exists()) return null
+                extractor.setDataSource(path)
+            } else {
+                extractor.setDataSource(context.applicationContext, uri, null)
+            }
+            decodeExtractor(extractor, maxBytes)
+        } catch (_: Exception) {
+            runCatching { extractor.release() }
+            null
+        }
+    }
+
     private fun decodeAudioToPcm(path: String, maxBytes: Long): AudioMixMath.DecodedPcm? {
         if (!File(path).exists()) return null
         val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(path)
+            decodeExtractor(extractor, maxBytes)
+        } catch (_: Exception) {
+            runCatching { extractor.release() }
+            null
+        }
+    }
+
+    private fun decodeExtractor(extractor: MediaExtractor, maxBytes: Long): AudioMixMath.DecodedPcm? {
         var codec: MediaCodec? = null
         try {
-            extractor.setDataSource(path)
             var trackIndex = -1
             var format: MediaFormat? = null
             for (i in 0 until extractor.trackCount) {

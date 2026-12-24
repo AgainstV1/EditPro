@@ -4,6 +4,8 @@ import com.editpro.effects.CameraKey
 import com.editpro.effects.EffectDefinition
 import com.editpro.effects.Grade
 import com.editpro.model.ClipFilters
+import com.editpro.model.ResolvedClip
+import com.editpro.model.TimelineEngine
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
@@ -59,7 +61,14 @@ object GpuMath {
         )
     }
 
-    /** Normalized GPU fragment shader grading uniforms combining clip filters and optional look effect. */
+    /**
+     * Normalized GPU fragment shader grading uniforms combining clip filters and optional look effect.
+     *
+     * - [grain]: normalized `0f..1f` procedural film grain intensity
+     * - [hue]: hue rotation in **radians** (converted from `ClipFilters.hue` degrees)
+     * - [sharpen]: normalized `0f..1f` unsharp-mask intensity
+     * - [timeSec]: timeline time in seconds used to animate procedural film grain
+     */
     data class GradeUniforms(
         val brightness: Float = 1f,
         val contrast: Float = 1f,
@@ -78,13 +87,18 @@ object GpuMath {
         val gammaB: Float = 0f,
         val gainR: Float = 0f,
         val gainG: Float = 0f,
-        val gainB: Float = 0f
+        val gainB: Float = 0f,
+        val grain: Float = 0f,
+        val hue: Float = 0f,
+        val sharpen: Float = 0f,
+        val timeSec: Float = 0f
     )
 
     fun resolveGrade(
         filters: ClipFilters,
         look: EffectDefinition? = null,
-        opacityPct: Double = 100.0
+        opacityPct: Double = 100.0,
+        timeSec: Double = 0.0
     ): GradeUniforms {
         val g: Grade? = look?.grade
         val brightness = (filters.brightness / 100.0) * ((g?.brightness ?: 100.0) / 100.0)
@@ -93,6 +107,9 @@ object GpuMath {
         val temperature = ((filters.temperature + (g?.temperature ?: 0.0)) / 100.0).coerceIn(-1.5, 1.5)
         val tint = (filters.tint / 100.0).coerceIn(-1.0, 1.0)
         val vignette = ((filters.vignette + (g?.vignette ?: 0.0)) / 100.0).coerceIn(0.0, 1.0)
+        val grain = (filters.grain / 100.0).coerceIn(0.0, 1.0)
+        val sharpen = (filters.sharpen / 100.0).coerceIn(0.0, 1.0)
+        val hueRad = Math.toRadians(filters.hue.coerceIn(-180.0, 180.0))
         return GradeUniforms(
             brightness = brightness.toFloat().coerceIn(0f, 4f),
             contrast = contrast.toFloat().coerceIn(0f, 4f),
@@ -111,9 +128,86 @@ object GpuMath {
             gammaB = ((filters.gammaB + filters.gammaY) / 100.0).toFloat().coerceIn(-0.6f, 0.6f),
             gainR = ((filters.gainR + filters.gainY) / 100.0).toFloat().coerceIn(-0.6f, 0.6f),
             gainG = ((filters.gainG + filters.gainY) / 100.0).toFloat().coerceIn(-0.6f, 0.6f),
-            gainB = ((filters.gainB + filters.gainY) / 100.0).toFloat().coerceIn(-0.6f, 0.6f)
+            gainB = ((filters.gainB + filters.gainY) / 100.0).toFloat().coerceIn(-0.6f, 0.6f),
+            grain = grain.toFloat(),
+            hue = hueRad.toFloat(),
+            sharpen = sharpen.toFloat(),
+            timeSec = timeSec.toFloat()
         )
     }
+
+    /**
+     * Composes an adjustment-layer grade ([adjustment]) on top of [base], weighted by
+     * `adjustment.opacity` (`0f..1f`). Multiplicative controls scale relative to `1.0`;
+     * additive controls accumulate proportionally to adjustment opacity.
+     */
+    fun blendAdjustment(base: GradeUniforms, adjustment: GradeUniforms): GradeUniforms {
+        val w = adjustment.opacity.coerceIn(0f, 1f)
+        if (w <= 0.0001f) return base
+        fun lerp1(target: Float): Float = 1f + (target - 1f) * w
+        return GradeUniforms(
+            brightness = (base.brightness * lerp1(adjustment.brightness)).coerceIn(0f, 4f),
+            contrast = (base.contrast * lerp1(adjustment.contrast)).coerceIn(0f, 4f),
+            saturation = (base.saturation * lerp1(adjustment.saturation)).coerceIn(0f, 4f),
+            temperature = (base.temperature + adjustment.temperature * w).coerceIn(-1.5f, 1.5f),
+            tint = (base.tint + adjustment.tint * w).coerceIn(-1f, 1f),
+            vignette = (base.vignette + adjustment.vignette * w).coerceIn(0f, 1f),
+            opacity = base.opacity,
+            sepia = (base.sepia + adjustment.sepia * w).coerceIn(0f, 1f),
+            invert = (base.invert + adjustment.invert * w).coerceIn(0f, 1f),
+            liftR = (base.liftR + adjustment.liftR * w).coerceIn(-0.6f, 0.6f),
+            liftG = (base.liftG + adjustment.liftG * w).coerceIn(-0.6f, 0.6f),
+            liftB = (base.liftB + adjustment.liftB * w).coerceIn(-0.6f, 0.6f),
+            gammaR = (base.gammaR + adjustment.gammaR * w).coerceIn(-0.6f, 0.6f),
+            gammaG = (base.gammaG + adjustment.gammaG * w).coerceIn(-0.6f, 0.6f),
+            gammaB = (base.gammaB + adjustment.gammaB * w).coerceIn(-0.6f, 0.6f),
+            gainR = (base.gainR + adjustment.gainR * w).coerceIn(-0.6f, 0.6f),
+            gainG = (base.gainG + adjustment.gainG * w).coerceIn(-0.6f, 0.6f),
+            gainB = (base.gainB + adjustment.gainB * w).coerceIn(-0.6f, 0.6f),
+            grain = (base.grain + adjustment.grain * w).coerceIn(0f, 1f),
+            hue = base.hue + adjustment.hue * w,
+            sharpen = (base.sharpen + adjustment.sharpen * w).coerceIn(0f, 1f),
+            timeSec = max(base.timeSec, adjustment.timeSec)
+        )
+    }
+
+    /**
+     * Folds all active adjustment-layer clips at [tSec] whose track ordinal is `>= minTrackOrdinal`
+     * into a composite [GradeUniforms] overlay, or `null` when no adjustment layer applies.
+     *
+     * Shared helper so live preview (`GpuPreviewView`) and export (`GpuVideoExporter`) stay identical.
+     */
+    fun resolveActiveAdjustment(
+        activeLayers: List<ResolvedClip>,
+        adjustmentClipIds: Set<String>,
+        tSec: Double,
+        minTrackOrdinal: Int = 0
+    ): GradeUniforms? {
+        if (adjustmentClipIds.isEmpty()) return null
+        var combined: GradeUniforms? = null
+        for (rc in activeLayers) {
+            if (rc.clip.id !in adjustmentClipIds) continue
+            if (rc.clip.track.ordinal < minTrackOrdinal) continue
+            val localT = (tSec - rc.start).coerceAtLeast(0.0)
+            val anim = TimelineEngine.animatedProps(rc.clip, localT)
+            val adjGrade = resolveGrade(
+                filters = anim.filters,
+                look = null,
+                opacityPct = anim.opacity,
+                timeSec = tSec
+            )
+            combined = if (combined == null) {
+                blendAdjustment(GradeUniforms(timeSec = tSec.toFloat()), adjGrade)
+            } else {
+                blendAdjustment(combined, adjGrade)
+            }
+        }
+        return combined
+    }
+
+    /** Applies [adjustment] onto [base] when non-null. */
+    fun applyAdjustmentIfPresent(base: GradeUniforms, adjustment: GradeUniforms?): GradeUniforms =
+        if (adjustment == null) base else blendAdjustment(base, adjustment)
 
     /** Returns an identity column-major 4x4 matrix. */
     fun identity(): FloatArray = floatArrayOf(
@@ -234,8 +328,12 @@ object GpuMath {
         val scale = minOf(1.0, maxW.toDouble() / w, maxH.toDouble() / h)
         w *= scale
         h *= scale
-        val outW = max(minW, ((w / wa).toInt() * wa)).let { if (it > maxW) (maxW / wa) * wa else it }.coerceAtLeast(wa)
-        val outH = max(minH, ((h / ha).toInt() * ha)).let { if (it > maxH) (maxH / ha) * ha else it }.coerceAtLeast(ha)
+        val outW = max(minW, ((kotlin.math.round(w / wa).toInt()) * wa))
+            .let { if (it > maxW) (maxW / wa) * wa else it }
+            .coerceAtLeast(wa)
+        val outH = max(minH, ((kotlin.math.round(h / ha).toInt()) * ha))
+            .let { if (it > maxH) (maxH / ha) * ha else it }
+            .coerceAtLeast(ha)
         return outW to outH
     }
 }

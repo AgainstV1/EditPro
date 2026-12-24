@@ -142,6 +142,7 @@ class EditProGlRenderer {
 
         GLES20.glUniformMatrix4fv(program.uMvpMatrix, 1, false, mvp, 0)
         program.applyGrade(grade)
+        program.setTexelSize(1f / max(1, viewportW), 1f / max(1, viewportH))
         GLES20.glUniform1f(program.uUseLighting, if (is3d) 1f else 0f)
 
         if (flatColorRgba != null) {
@@ -279,6 +280,7 @@ class EditProGlRenderer {
 
         GLES20.glUniformMatrix4fv(program.uMvpMatrix, 1, false, mvp, 0)
         program.applyGrade(grade)
+        program.setTexelSize(1f / max(1, viewportW), 1f / max(1, viewportH))
         GLES20.glUniform1f(program.uUseLighting, 1f)
         GLES20.glUniform1f(program.uUseFlatColor, 0f)
 

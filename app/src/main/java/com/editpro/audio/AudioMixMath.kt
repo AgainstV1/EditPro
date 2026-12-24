@@ -3,6 +3,7 @@ package com.editpro.audio
 import com.editpro.model.AssetKind
 import com.editpro.model.MediaAsset
 import com.editpro.model.ResolvedClip
+import com.editpro.model.TimelineClip
 import com.editpro.model.TimelineEngine
 import com.editpro.model.TimelineTrack
 import com.editpro.model.TrackState
@@ -84,13 +85,42 @@ object AudioMixMath {
     }
 
     /**
+     * Evaluates clip fade-in/out and volume automation envelope, optionally using
+     * equal-power S-curve fades (`sin`/`cos` quarter-wave) for smooth J/L cuts.
+     */
+    fun clipEnvelope(
+        clip: TimelineClip,
+        localTimeSec: Double,
+        clipDurationSec: Double,
+        equalPowerFades: Boolean = false
+    ): Double {
+        if (!equalPowerFades) {
+            return TimelineEngine.audioEnvelope(clip, localTimeSec, clipDurationSec)
+        }
+        val d = max(0.1, clipDurationSec)
+        val fi = max(0.0, clip.fadeInAudio)
+        val fo = max(0.0, clip.fadeOutAudio)
+        var g = 1.0
+        if (fi > 0.0) {
+            g *= DocumentaryAudioTools.equalPowerFadeIn((localTimeSec / fi).toFloat()).toDouble()
+        }
+        if (fo > 0.0) {
+            val fadeOutProgress = 1.0 - ((d - localTimeSec) / fo)
+            g *= DocumentaryAudioTools.equalPowerFadeOut(fadeOutProgress.toFloat()).toDouble()
+        }
+        return g * TimelineEngine.automationGain(clip, localTimeSec)
+    }
+
+    /**
      * Mixes [frameCount] stereo frames starting at [startTimelineSec] advancing by [playbackRate]
      * per frame into [outPcm] (length must be >= `frameCount * CHANNELS`).
      *
      * Supports:
      * - Linear-interpolation resampling (handles any source sample rate & `clip.speed`)
      * - Forward (`> 0`) and reverse (`< 0`) JKL shuttle playback
-     * - Per-clip `volume`, `audioPan` (`-100..+100`), fades, and `volumeKeyframes`
+     * - Per-clip `volume`, `audioPan` (`-100..+100`), fades (linear or equal-power), and `volumeKeyframes`
+     * - Per-track gain (`0f..2f`) and pan (`-1f..+1f`) overrides
+     * - Auto-ducking of non-voice tracks under [voiceWindows] (or auto-derived from [voiceTrack])
      * - Track mute, hidden, and solo resolution
      *
      * Returns `true` if at least one clip wrote non-silent samples into [outPcm].
@@ -104,7 +134,15 @@ object AudioMixMath {
         frameCount: Int,
         outPcm: ShortArray,
         sampleRate: Int = SAMPLE_RATE,
-        playbackRate: Double = 1.0
+        playbackRate: Double = 1.0,
+        trackGains: Map<TimelineTrack, Float> = emptyMap(),
+        trackPans: Map<TimelineTrack, Float> = emptyMap(),
+        duckingEnabled: Boolean = false,
+        duckAmountDb: Float = DocumentaryAudioTools.DEFAULT_DUCK_AMOUNT_DB,
+        duckFadeSec: Float = DocumentaryAudioTools.DEFAULT_DUCK_FADE_SEC,
+        voiceWindows: List<Pair<Double, Double>> = emptyList(),
+        voiceTrack: TimelineTrack = TimelineTrack.AUDIO,
+        equalPowerFades: Boolean = false
     ): Boolean {
         val needed = frameCount * CHANNELS
         if (frameCount <= 0 || outPcm.size < needed || playbackRate == 0.0 || !startTimelineSec.isFinite()) {
@@ -120,6 +158,18 @@ object AudioMixMath {
         val winMin = min(startTimelineSec, endTimelineSec)
         val winMax = max(startTimelineSec, endTimelineSec)
 
+        val activeVoiceWindows = if (duckingEnabled) {
+            voiceWindows.ifEmpty {
+                DocumentaryAudioTools.computeVoiceWindows(
+                    clips = clips.map { it.clip },
+                    assetsById = assetsById,
+                    voiceTrack = voiceTrack
+                )
+            }
+        } else {
+            emptyList()
+        }
+
         for (rc in clips) {
             val clip = rc.clip
             if (!isTrackAudible(clip.track, trackStates)) continue
@@ -129,14 +179,18 @@ object AudioMixMath {
             val decoded = decodedByAssetId[asset.id] ?: continue
             if (decoded.frameCount <= 0) continue
 
-            val baseGain = (clip.volume / 100.0).coerceIn(0.0, 2.0)
+            val trackGain = (trackGains[clip.track] ?: 1f).let { if (it.isFinite()) it.coerceIn(0f, 2f) else 1f }
+            val baseGain = (clip.volume / 100.0).coerceIn(0.0, 2.0) * trackGain.toDouble()
             if (baseGain <= 0.0) continue
 
-            // Constant-power stereo pan law from clip.audioPan in [-100, +100]
-            val panNorm = (clip.audioPan / 100.0).coerceIn(-1.0, 1.0)
+            // Constant-power stereo pan law combining clip.audioPan [-100, +100] and trackPan [-1, +1]
+            val trackPan = (trackPans[clip.track] ?: 0f).let { if (it.isFinite()) it.coerceIn(-1f, 1f) else 0f }
+            val panNorm = ((clip.audioPan / 100.0) + trackPan.toDouble()).coerceIn(-1.0, 1.0)
             val angle = (panNorm + 1.0) * (Math.PI * 0.25)
             val panL = cos(angle).toFloat() * 1.4142135f
             val panR = sin(angle).toFloat() * 1.4142135f
+
+            val shouldDuck = duckingEnabled && activeVoiceWindows.isNotEmpty() && clip.track != voiceTrack
 
             val srcRate = decoded.sampleRate
             val srcCh = decoded.channels
@@ -156,7 +210,15 @@ object AudioMixMath {
                 val i1 = min(i0 + 1, maxSrcFrame)
                 val frac = (srcFrameF - i0).toFloat()
 
-                val gain = (baseGain * TimelineEngine.audioEnvelope(clip, localT, rc.duration)).toFloat()
+                var gain = (baseGain * clipEnvelope(clip, localT, rc.duration, equalPowerFades)).toFloat()
+                if (shouldDuck && gain > 0f) {
+                    gain *= DocumentaryAudioTools.duckingMultiplierAt(
+                        timeSec = timelineSec,
+                        voiceWindows = activeVoiceWindows,
+                        duckAmountDb = duckAmountDb,
+                        fadeSec = duckFadeSec
+                    )
+                }
                 if (gain <= 0f) continue
 
                 val s0Base = i0 * srcCh

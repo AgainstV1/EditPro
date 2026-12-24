@@ -127,7 +127,146 @@ class GpuPipelineTest {
         assertTrue(w <= 1920 && h <= 1920)
         assertEquals(0, w % 16)
         assertEquals(0, h % 16)
-        assertEquals(1072, w)
+        assertEquals(1088, w)
         assertEquals(1920, h)
+
+        val (w1080, h1080) = GpuMath.alignVideoSize(1920, 1080, widthAlign = 2, heightAlign = 2)
+        assertEquals(1920, w1080)
+        assertEquals(1080, h1080)
+    }
+
+    @Test
+    fun resolveGradeMapsGrainHueSharpenAndTimeSec() {
+        val defaults = GpuMath.resolveGrade(ClipFilters())
+        assertEquals(0f, defaults.grain, 1e-6f)
+        assertEquals(0f, defaults.hue, 1e-6f)
+        assertEquals(0f, defaults.sharpen, 1e-6f)
+        assertEquals(0f, defaults.timeSec, 1e-6f)
+
+        val graded = GpuMath.resolveGrade(
+            ClipFilters(grain = 45.0, hue = 90.0, sharpen = 30.0),
+            timeSec = 12.5
+        )
+        assertEquals(0.45f, graded.grain, 1e-5f)
+        assertEquals((Math.PI / 2.0).toFloat(), graded.hue, 1e-5f)
+        assertEquals(0.30f, graded.sharpen, 1e-5f)
+        assertEquals(12.5f, graded.timeSec, 1e-5f)
+
+        val clamped = GpuMath.resolveGrade(ClipFilters(grain = 250.0, hue = 360.0, sharpen = -10.0))
+        assertEquals(1f, clamped.grain, 1e-6f)
+        assertEquals(Math.PI.toFloat(), clamped.hue, 1e-5f)
+        assertEquals(0f, clamped.sharpen, 1e-6f)
+    }
+
+    @Test
+    fun blendAndResolveAdjustmentLayersRespectOpacityAndTrackOrder() {
+        val base = GpuMath.resolveGrade(ClipFilters(brightness = 100.0, grain = 10.0), opacityPct = 100.0)
+        val adjClip = com.editpro.model.TimelineClip(
+            id = "adj-1",
+            track = com.editpro.model.TimelineTrack.OVERLAY,
+            opacity = 50.0,
+            filters = ClipFilters(brightness = 140.0, grain = 40.0, vignette = 60.0)
+        )
+        val resolved = com.editpro.model.ResolvedClip(adjClip, start = 0.0, duration = 5.0)
+        val activeAdj = GpuMath.resolveActiveAdjustment(
+            activeLayers = listOf(resolved),
+            adjustmentClipIds = setOf("adj-1"),
+            tSec = 2.0,
+            minTrackOrdinal = com.editpro.model.TimelineTrack.VIDEO.ordinal
+        )
+        assertTrue(activeAdj != null)
+        val combined = GpuMath.applyAdjustmentIfPresent(base, activeAdj)
+        assertEquals(1.2f, combined.brightness, 1e-4f)
+        assertEquals(0.30f, combined.grain, 1e-4f)
+        assertEquals(0.30f, combined.vignette, 1e-4f)
+        assertEquals(1.0f, combined.opacity, 1e-4f)
+
+        // Zero-opacity adjustment is a no-op
+        val zeroAdj = GpuMath.resolveGrade(ClipFilters(contrast = 180.0, grain = 100.0), opacityPct = 0.0)
+        assertEquals(base, GpuMath.blendAdjustment(base, zeroAdj))
+    }
+
+    @Test
+    fun titleTemplatesCatalogHasTwelveUniqueTemplates() {
+        val templates = com.editpro.graphics.TitleTemplates.all
+        assertTrue("Expected >= 12 templates, got ${templates.size}", templates.size >= 12)
+        val ids = templates.map { it.id }.toSet()
+        assertEquals("Template IDs must be unique", templates.size, ids.size)
+        for (required in listOf(
+            "lower-third-clean", "lower-third-minimal", "lower-third-right",
+            "chapter-card", "chapter-banner", "quote-callout",
+            "date-stamp", "location-tag", "subtitle-caption",
+            "big-stat", "source-credit", "breaking-badge"
+        )) {
+            assertTrue("Missing required template $required", required in ids)
+        }
+        assertTrue(com.editpro.graphics.TitleTemplates.categories().isNotEmpty())
+        assertEquals("date-stamp", com.editpro.graphics.TitleTemplates.findById("date-stamp")?.id)
+    }
+
+    @Test
+    fun typewriterSliceRevealsMonotonicallyAndHandlesEdges() {
+        val sample = "OCT 1989 · BERLIN"
+        assertEquals("", com.editpro.graphics.TitleTemplates.typewriterSlice(sample, -0.5))
+        assertEquals("", com.editpro.graphics.TitleTemplates.typewriterSlice(sample, 0.0))
+        assertEquals(sample, com.editpro.graphics.TitleTemplates.typewriterSlice(sample, 1.0))
+        assertEquals(sample, com.editpro.graphics.TitleTemplates.typewriterSlice(sample, 1.5))
+
+        var prevLen = 0
+        for (step in 1..10) {
+            val slice = com.editpro.graphics.TitleTemplates.typewriterSlice(sample, step / 10.0)
+            assertTrue(slice.length >= prevLen)
+            assertTrue(sample.startsWith(slice))
+            prevLen = slice.length
+        }
+    }
+
+    @Test
+    fun captionFadeUpOffsetAndPopTransformSettleCleanly() {
+        val (a0, y0) = com.editpro.graphics.TitleTemplates.captionFadeUpOffset(0.0, 4.0)
+        assertEquals(0f, a0, 1e-4f)
+        assertTrue("Expected positive downward start offset", y0 > 0f)
+
+        val (aMid, yMid) = com.editpro.graphics.TitleTemplates.captionFadeUpOffset(0.5, 4.0)
+        assertEquals(1f, aMid, 1e-4f)
+        assertEquals(0f, yMid, 1e-4f)
+
+        val (aEnd, yEnd) = com.editpro.graphics.TitleTemplates.captionFadeUpOffset(1.0, 4.0)
+        assertEquals(0f, aEnd, 1e-4f)
+        assertEquals(0f, yEnd, 1e-4f)
+
+        val (pa0, ps0) = com.editpro.graphics.TitleTemplates.captionPopTransform(0.0, 3.0)
+        val (paMid, psMid) = com.editpro.graphics.TitleTemplates.captionPopTransform(0.5, 3.0)
+        assertEquals(0f, pa0, 1e-4f)
+        assertTrue(ps0 < 1f)
+        assertEquals(1f, paMid, 1e-4f)
+        assertEquals(1f, psMid, 1e-4f)
+    }
+
+    @Test
+    fun applyToClipPreservesTimingAndUserTextByDefault() {
+        val template = com.editpro.graphics.TitleTemplates.findById("lower-third-clean")!!
+        val blankClip = com.editpro.model.TimelineClip(
+            id = "txt-1",
+            track = com.editpro.model.TimelineTrack.TEXT,
+            startAt = 3.5,
+            trimIn = 0.0,
+            trimOut = 6.0,
+            text = ""
+        )
+        val appliedBlank = com.editpro.graphics.TitleTemplates.applyToClip(blankClip, template)
+        assertEquals("txt-1", appliedBlank.id)
+        assertEquals(3.5, appliedBlank.startAt, 1e-6)
+        assertEquals(6.0, appliedBlank.trimOut, 1e-6)
+        assertEquals(template.defaultText, appliedBlank.text)
+        assertEquals(template.textAlign, appliedBlank.textAlign)
+        assertEquals(template.verticalPosition, appliedBlank.verticalPosition)
+        assertEquals(template.fontWeight, appliedBlank.fontWeight)
+        assertEquals(template.fontSize, appliedBlank.fontSize)
+
+        val userClip = blankClip.copy(text = "JANE DOE\nProducer")
+        val appliedUser = com.editpro.graphics.TitleTemplates.applyToClip(userClip, template)
+        assertEquals("JANE DOE\nProducer", appliedUser.text)
+        assertEquals(template.textAlign, appliedUser.textAlign)
     }
 }

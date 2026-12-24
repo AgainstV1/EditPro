@@ -1,0 +1,12 @@
+{
+  "format": "editpro-transition",
+  "version": 1,
+  "id": "wipe-right",
+  "label": "Soft Wipe R",
+  "durationSec": 0.45,
+  "kind": "wipe",
+  "params": {
+    "dx": 1,
+    "dy": 0
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "format": "editpro-effect",
+  "version": 1,
+  "id": "newsroom-clean",
+  "name": "Newsroom Clean",
+  "kind": "look",
+  "grade": {
+    "brightness": 103,
+    "contrast": 110,
+    "saturation": 104,
+    "temperature": -4,
+    "vignette": 4
+  }
+}

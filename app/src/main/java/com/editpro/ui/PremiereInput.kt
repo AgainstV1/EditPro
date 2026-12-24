@@ -87,6 +87,14 @@ sealed interface PremiereCommand {
     data object NextMarker : PremiereCommand
     data object PrevMarker : PremiereCommand
     data object SpeedDuration : PremiereCommand
+    data object ToggleGuides : PremiereCommand
+    data object ToggleAdjustment : PremiereCommand
+    data object ExportChapters : PremiereCommand
+    data object JCut : PremiereCommand
+    data object LCut : PremiereCommand
+    data object CopyKeyframes : PremiereCommand
+    data object PasteKeyframes : PremiereCommand
+    data object ToggleLinkSelection : PremiereCommand
 }
 
 /**
@@ -110,7 +118,15 @@ fun mapPremiereShortcut(
     // Block editing & single-key tool shortcuts while typing inside Text/Search inputs
     if (textFieldFocused) return null
 
-    // Ctrl / Cmd chords (keep Ctrl+Shift+Z as Redo higher priority than ZoomFit)
+    // Ctrl + Alt chords
+    if (ctrl && alt && !shift) {
+        return when (k) {
+            "a" -> PremiereCommand.ToggleAdjustment
+            else -> null
+        }
+    }
+
+    // Ctrl chords (keep Ctrl+Shift+Z as Redo higher priority than ZoomFit)
     if (ctrl && !alt) {
         return when {
             !shift && k == "z" -> PremiereCommand.Undo
@@ -120,6 +136,10 @@ fun mapPremiereShortcut(
             shift && k == "k" -> PremiereCommand.AddEditAllTracks
             shift && k == "m" -> PremiereCommand.PrevMarker
             shift && k == "x" -> PremiereCommand.ClearInOut
+            shift && k == "e" -> PremiereCommand.ExportChapters
+            shift && k == "c" -> PremiereCommand.CopyKeyframes
+            shift && k == "v" -> PremiereCommand.PasteKeyframes
+            !shift && k == "l" -> PremiereCommand.ToggleLinkSelection
             !shift && k == "r" -> PremiereCommand.SpeedDuration
             !shift && k == "c" -> PremiereCommand.Copy
             !shift && k == "x" -> PremiereCommand.Cut
@@ -134,7 +154,7 @@ fun mapPremiereShortcut(
         }
     }
 
-    // Alt (+ optional Shift) workspace switching & Alt+K keyframe toggle
+    // Alt (+ optional Shift) workspace switching, keyframe toggle, J/L cuts
     if (alt && !ctrl) {
         return when (k) {
             "1" -> PremiereCommand.SelectWorkspace(PremiereWorkspace.EDITING)
@@ -143,6 +163,8 @@ fun mapPremiereShortcut(
             "4" -> PremiereCommand.SelectWorkspace(PremiereWorkspace.AUDIO)
             "5" -> PremiereCommand.SelectWorkspace(PremiereWorkspace.EXPORT)
             "k" -> PremiereCommand.ToggleKeyframe
+            "j" -> PremiereCommand.JCut
+            "l" -> PremiereCommand.LCut
             else -> null
         }
     }
@@ -201,11 +223,12 @@ fun mapPremiereShortcut(
         k == "[" || k == "leftbracket" -> PremiereCommand.PrevKeyframe
         k == "]" || k == "rightbracket" -> PremiereCommand.NextKeyframe
 
-        // Marks, Trim, Snap, Zoom
+        // Marks, Trim, Snap, Guides, Zoom
         k == "i" -> PremiereCommand.MarkIn
         k == "o" -> PremiereCommand.MarkOut
         k == "m" -> PremiereCommand.AddMarker
         k == "s" -> PremiereCommand.ToggleSnap
+        k == "g" -> PremiereCommand.ToggleGuides
         k == "q" -> PremiereCommand.TrimHeadToPlayhead
         k == "w" -> PremiereCommand.TrimTailToPlayhead
         isZoomInKey(k) -> PremiereCommand.ZoomIn
@@ -242,6 +265,8 @@ object PremiereShortcutReference {
             "Keyframes",
             listOf(
                 Entry("Alt + K / Shift + K / F9", "Add / Remove Keyframe at Playhead"),
+                Entry("Ctrl + Shift + C", "Copy Keyframes"),
+                Entry("Ctrl + Shift + V", "Paste Keyframes at Playhead"),
                 Entry("P", "Pen Tool (also toggles keyframe)"),
                 Entry("[ / ]", "Previous / Next Keyframe")
             )
@@ -250,10 +275,10 @@ object PremiereShortcutReference {
             "Playback & Shuttle",
             listOf(
                 Entry("Space", "Play / Pause"),
-                Entry("J / K / L", "Shuttle Reverse / Stop / Forward (1x → 2x → 4x)"),
-                Entry("← / →", "Step 1 Frame Back / Forward"),
-                Entry("Shift + ← / →", "Step 5 Frames Back / Forward"),
-                Entry("↑ / ↓", "Previous / Next Edit Point"),
+                Entry("J / K / L", "Shuttle Reverse / Stop / Forward (1x to 4x)"),
+                Entry("Left / Right", "Step 1 Frame Back / Forward"),
+                Entry("Shift + Left / Right", "Step 5 Frames Back / Forward"),
+                Entry("Up / Down", "Previous / Next Edit Point"),
                 Entry("Home / End", "Go to Sequence Start / End")
             )
         ),
@@ -262,13 +287,29 @@ object PremiereShortcutReference {
             listOf(
                 Entry("Ctrl + K", "Add Edit (Split at Playhead)"),
                 Entry("Ctrl + Shift + K", "Add Edit on All Tracks"),
+                Entry("Alt + J", "J-Cut (Audio Pre-Lap)"),
+                Entry("Alt + L", "L-Cut (Audio Trail)"),
+                Entry("Ctrl + L", "Toggle Linked Selection"),
+                Entry("Ctrl + Alt + A", "Toggle Adjustment Layer"),
                 Entry("Ctrl + R", "Speed / Duration Dialog"),
                 Entry("Q / W", "Ripple Trim Head / Tail to Playhead"),
-                Entry("Delete", "Delete Selected Clip"),
-                Entry("Shift + Delete", "Ripple Delete Selected Clip"),
+                Entry("Del", "Delete Selected Clip"),
+                Entry("Shift + Del", "Ripple Delete Selected Clip"),
                 Entry("Ctrl + Z / Ctrl + Shift + Z", "Undo / Redo"),
                 Entry("Ctrl + C / X / V", "Copy / Cut / Paste Clip"),
                 Entry("Ctrl + D", "Duplicate Selected Clip")
+            )
+        ),
+        Group(
+            "Documentary & Guides",
+            listOf(
+                Entry("G", "Toggle Program Monitor Guides"),
+                Entry("Ctrl + Shift + E", "Export YouTube Chapters & SRT"),
+                Entry("M", "Add Marker"),
+                Entry("Shift + M / Ctrl + Shift + M", "Next / Previous Marker"),
+                Entry("Ctrl + S", "Save Project"),
+                Entry("Ctrl + I", "Import Media"),
+                Entry("Ctrl + M", "Export Workspace")
             )
         ),
         Group(
@@ -277,8 +318,6 @@ object PremiereShortcutReference {
                 Entry("I / O", "Mark In / Mark Out (Export Range)"),
                 Entry("Shift + I / O", "Go to In / Out Point"),
                 Entry("Ctrl + Shift + X", "Clear In & Out"),
-                Entry("M", "Add Marker"),
-                Entry("Shift + M / Ctrl + Shift + M", "Next / Previous Marker"),
                 Entry("S", "Toggle Magnetic Snap"),
                 Entry("= / + / Ctrl + =", "Zoom In Timeline (incl. NumPad +)"),
                 Entry("- / _ / Ctrl + -", "Zoom Out Timeline (incl. NumPad -)"),

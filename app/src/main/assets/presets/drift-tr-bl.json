@@ -1,0 +1,21 @@
+{
+  "format": "editpro-preset",
+  "version": 1,
+  "id": "drift-tr-bl",
+  "label": "Drift TR-BL",
+  "anchor": "full",
+  "keys": [
+    {
+      "at": 0.0,
+      "scale": 114,
+      "x": 3.5,
+      "y": -2.5
+    },
+    {
+      "at": 1.0,
+      "scale": 114,
+      "x": -3.5,
+      "y": 2.5
+    }
+  ]
+}

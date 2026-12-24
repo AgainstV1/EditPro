@@ -1,0 +1,14 @@
+{
+  "format": "editpro-effect",
+  "version": 1,
+  "id": "retro-vhs-warm",
+  "name": "Retro VHS Warm",
+  "kind": "look",
+  "grade": {
+    "brightness": 104,
+    "contrast": 96,
+    "saturation": 114,
+    "temperature": 28,
+    "vignette": 34
+  }
+}

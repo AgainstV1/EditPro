@@ -1,0 +1,25 @@
+{
+  "format": "editpro-preset",
+  "version": 1,
+  "id": "whip-pan-right",
+  "label": "Whip Pan R",
+  "anchor": "head",
+  "spanSec": 0.28,
+  "keys": [
+    {
+      "at": 0.0,
+      "x": -48,
+      "opacity": 25
+    },
+    {
+      "at": 0.72,
+      "x": 3,
+      "opacity": 100
+    },
+    {
+      "at": 1.0,
+      "x": 0,
+      "opacity": 100
+    }
+  ]
+}

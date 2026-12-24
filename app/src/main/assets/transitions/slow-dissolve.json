@@ -1,0 +1,8 @@
+{
+  "format": "editpro-transition",
+  "version": 1,
+  "id": "slow-dissolve",
+  "label": "Slow Dissolve",
+  "durationSec": 1.2,
+  "kind": "dissolve"
+}

@@ -1,0 +1,14 @@
+{
+  "format": "editpro-effect",
+  "version": 1,
+  "id": "bleach-bypass",
+  "name": "Bleach Bypass",
+  "kind": "look",
+  "grade": {
+    "brightness": 94,
+    "contrast": 142,
+    "saturation": 48,
+    "temperature": -8,
+    "vignette": 26
+  }
+}

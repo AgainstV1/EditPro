@@ -1,0 +1,12 @@
+{
+  "format": "editpro-transition",
+  "version": 1,
+  "id": "whip-left",
+  "label": "Whip Left",
+  "durationSec": 0.22,
+  "kind": "slide",
+  "params": {
+    "dx": -1,
+    "dy": 0
+  }
+}

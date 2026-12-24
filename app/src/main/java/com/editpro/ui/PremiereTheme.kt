@@ -38,10 +38,13 @@ object PrTheme {
     val MenuItemHover = Color(0xFF1473E6)
 
     // Borders & dividers
+    val BgHover = Color(0xFF333336)
+    val BgCard = Color(0xFF212124)
     val Divider = Color(0xFF0F0F0F)
     val Border = Color(0xFF353535)
     val BorderSubtle = Color(0xFF2B2B2B)
     val BorderStrong = Color(0xFF4B4B4B)
+    val BorderFocus = Color(0xFF2D8CEB)
     val BorderHairline = Color(0x1FFFFFFF)
 
     // macOS + Premiere radii and hairline stroke widths
@@ -71,8 +74,8 @@ object PrTheme {
     // Text ramp
     val TextPrimary = Color(0xFFECECEC)
     val TextSecondary = Color(0xFFB4B4B4)
-    val TextMuted = Color(0xFF7D7D7D)
-    val TextDim = Color(0xFF5E5E5E)
+    val TextMuted = Color(0xFF8A8A8E)
+    val TextDim = Color(0xFF66666B)
 
     // Premiere-style clip label colors
     val ClipVideo1 = Color(0xFF2D769E)       // Cerulean / Iris video
@@ -81,6 +84,7 @@ object PrTheme {
     val ClipVideo2Header = Color(0xFF5B93B5)
     val ClipOverlay = Color(0xFF6B4C9A)      // Violet / Lavender graphic overlay
     val ClipOverlayHeader = Color(0xFF9373C7)
+    val PurpleAdj = Color(0xFF7B4EC2)        // Adjustment layer accent
     val ClipText = Color(0xFF8C4A7E)         // Rose / Magenta titles
     val ClipTextHeader = Color(0xFFB86DA8)
     val ClipAudio1 = Color(0xFF1B7A63)       // Emerald audio
@@ -95,6 +99,8 @@ object PrTheme {
     val RenderRed = Color(0xFFD9443B)
     val Danger = Color(0xFFE04843)
     val Warning = Color(0xFFE59F28)
+    val AmberWarn = Color(0xFFF0AD38)
+    val CyanMarker = Color(0xFF3CC7D6)
     val FxBadgeActive = Color(0xFF8E63CE)
     val FxBadgeNeutral = Color(0xFF4A4A4A)
     val InOutShade = Color(0x283994F5)

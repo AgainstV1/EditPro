@@ -1,0 +1,14 @@
+{
+  "format": "editpro-effect",
+  "version": 1,
+  "id": "desert-ochre",
+  "name": "Desert Ochre",
+  "kind": "look",
+  "grade": {
+    "brightness": 103,
+    "contrast": 118,
+    "saturation": 88,
+    "temperature": 40,
+    "vignette": 24
+  }
+}

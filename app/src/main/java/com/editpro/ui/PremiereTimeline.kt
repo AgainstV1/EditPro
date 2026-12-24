@@ -160,15 +160,15 @@ class BinDragController {
         val desiredSec = max(0.0, (xInContentPx / safeDensity) / safePxPerSec.toDouble())
         val dur = max(0.1, current.asset.durationSec)
 
-        val snappedTarget = if (state.snapEnabled) {
-            findSnapTargetSec(
-                desiredStartSec = desiredSec,
-                durationSec = dur,
-                track = resolvedTrack,
-                excludeClipId = "",
-                scalePxPerSec = safePxPerSec.toDouble(),
-                resolvedClips = state.resolvedClips,
-                playheadSec = state.playheadSec
+        val snappedTarget = if (state.snapEnabled && safePxPerSec > 0f) {
+            PremiereEditOps.findSnapTargetSecExtended(
+                rawSec = desiredSec,
+                clips = state.clips,
+                markers = state.markers,
+                playheadSec = state.playheadSec,
+                assetsById = state.assetsById,
+                thresholdSec = 11.0 / safePxPerSec.toDouble(),
+                excludeClipId = null
             )
         } else null
 
@@ -206,25 +206,6 @@ class BinDragController {
     fun cancel() {
         active = null
     }
-}
-
-private fun findSnapTargetSec(
-    desiredStartSec: Double,
-    durationSec: Double,
-    track: TimelineTrack,
-    excludeClipId: String,
-    scalePxPerSec: Double,
-    resolvedClips: List<ResolvedClip>,
-    playheadSec: Double
-): Double? {
-    if (scalePxPerSec <= 0.0) return null
-    val candidates = mutableListOf<Pair<Double, Double>>() // (edgeTime, distPx)
-    resolvedClips.filter { it.clip.id != excludeClipId && it.clip.track == track }.forEach { q ->
-        candidates.add(q.start to abs((desiredStartSec + durationSec - q.start) * scalePxPerSec))
-        candidates.add(q.end to abs((desiredStartSec - q.end) * scalePxPerSec))
-    }
-    candidates.add(playheadSec to abs((desiredStartSec - playheadSec) * scalePxPerSec))
-    return candidates.filter { it.second <= 11.0 }.minByOrNull { it.second }?.first
 }
 
 private data class TimelineRow(
@@ -290,6 +271,7 @@ fun PrTimelinePanel(
     pxPerSec: Float,
     onZoomChange: (Float) -> Unit,
     onZoomFit: () -> Unit,
+    onViewportWidthMeasured: (Float) -> Unit = {},
     focused: Boolean,
     onFocus: () -> Unit,
     compact: Boolean,
@@ -487,6 +469,8 @@ fun PrTimelinePanel(
                         .background(PrTheme.BgTimelineLane)
                         .onGloballyPositioned { coords ->
                             dragController?.timelineViewportInRoot = coords.boundsInRoot()
+                            val widthDp = (coords.size.width / density.density.coerceAtLeast(0.5f))
+                            if (widthDp > 40f) onViewportWidthMeasured(widthDp)
                         }
                         .pointerHoverIcon(cursorIcon)
                         .pointerInput(pxPerSec) {
@@ -1196,8 +1180,9 @@ private fun PrTimelineClipBlock(
     var dragOriginStartSec by remember { mutableDoubleStateOf(rc.start) }
     var dragDeltaLabel by remember { mutableStateOf<String?>(null) }
 
-    val baseFill = clip.track.clipFill()
-    val accent = clip.track.clipAccent()
+    val isAdjustment = clip.id in state.adjustmentClipIds
+    val baseFill = if (isAdjustment) PrTheme.PurpleAdj.copy(alpha = 0.55f) else clip.track.clipFill()
+    val accent = if (isAdjustment) PrTheme.PurpleAdj else clip.track.clipAccent()
     val asset = clip.assetId?.let { state.assetsById[it] }
     val isMediaOffline = clip.assetId != null && asset == null
     val isDimmed = trackState.hidden || trackState.muted
@@ -1324,16 +1309,15 @@ private fun PrTimelineClipBlock(
                                     }
 
                                     val desired = max(0.0, latest.startAt + deltaSec)
-                                    val dur = TimelineEngine.clipDuration(latest, s.assetsById)
-                                    val snapSec = if (s.snapEnabled) {
-                                        findSnapTargetSec(
-                                            desiredStartSec = desired,
-                                            durationSec = dur,
-                                            track = targetTrack,
-                                            excludeClipId = clip.id,
-                                            scalePxPerSec = pxPerSec.toDouble(),
-                                            resolvedClips = s.resolvedClips,
-                                            playheadSec = s.playheadSec
+                                    val snapSec = if (s.snapEnabled && pxPerSec > 0f) {
+                                        PremiereEditOps.findSnapTargetSecExtended(
+                                            rawSec = desired,
+                                            clips = s.clips,
+                                            markers = s.markers,
+                                            playheadSec = s.playheadSec,
+                                            assetsById = s.assetsById,
+                                            thresholdSec = 11.0 / pxPerSec.toDouble(),
+                                            excludeClipId = clip.id
                                         )
                                     } else null
                                     onSnapFlash(snapSec)
@@ -1407,9 +1391,11 @@ private fun PrTimelineClipBlock(
                 }
             }
 
-            // Audio real waveform peaks (only when MediaAsset has analyzed peaks; flat quiet line otherwise!)
+            // Audio real waveform peaks (sidecar/cache first, then asset.waveformPeaks; flat quiet line otherwise)
             if (clip.track.isAudio) {
-                val peaks = asset?.waveformPeaks.orEmpty()
+                val peaks = asset?.let { state.waveformPeaksByAssetId[it.id] }
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: asset?.waveformPeaks.orEmpty()
                 Canvas(Modifier.fillMaxSize().padding(top = 12.dp, bottom = 2.dp)) {
                     val midY = size.height / 2f
                     if (peaks.isEmpty()) {
@@ -1431,7 +1417,7 @@ private fun PrTimelineClipBlock(
                 }
             }
 
-            // Clip filename + speed + color-coded fx badge
+            // Clip filename + speed + color-coded fx / ADJ badge
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -1439,6 +1425,17 @@ private fun PrTimelineClipBlock(
                     .padding(start = 7.dp, end = 7.dp, top = 5.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
+                if (isAdjustment) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(PrTheme.PurpleAdj)
+                            .padding(horizontal = 3.dp, vertical = 0.5.dp)
+                    ) {
+                        Text("ADJ", color = Color.White, fontSize = 6.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                    }
+                }
                 Text(
                     text = when {
                         isMediaOffline -> "Offline · ${clip.label}"
@@ -1626,6 +1623,22 @@ private fun PrTimelineClipBlock(
                 }
                 PrSquircleMenuItem("Trim Tail", "W", enabled = !isLocked) {
                     menuOpen = false; vm.trimTailToPlayhead()
+                }
+                if (clip.track.isVisual) {
+                    PrSquircleMenuItem("J-Cut (Audio Lead)", "Alt+J", enabled = !isLocked) {
+                        menuOpen = false; vm.applyJCut()
+                    }
+                    PrSquircleMenuItem("L-Cut (Audio Tail)", "Alt+L", enabled = !isLocked) {
+                        menuOpen = false; vm.applyLCut()
+                    }
+                    PrSquircleMenuItem(
+                        label = if (isAdjustment) "Disable Adjustment" else "Make Adjustment",
+                        hint = "Ctrl+Alt+A",
+                        tint = PrTheme.PurpleAdj,
+                        enabled = !isLocked
+                    ) {
+                        menuOpen = false; vm.toggleAdjustmentOnSelected()
+                    }
                 }
                 PrSquircleMenuDivider()
                 PrSquircleMenuItem("Duplicate", "Ctrl+D", enabled = !isLocked) {

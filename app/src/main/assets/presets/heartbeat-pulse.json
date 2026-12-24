@@ -1,0 +1,33 @@
+{
+  "format": "editpro-preset",
+  "version": 1,
+  "id": "heartbeat-pulse",
+  "label": "Heartbeat Pulse",
+  "anchor": "full",
+  "keys": [
+    {
+      "at": 0.0,
+      "scale": 100
+    },
+    {
+      "at": 0.22,
+      "scale": 108
+    },
+    {
+      "at": 0.34,
+      "scale": 102
+    },
+    {
+      "at": 0.46,
+      "scale": 113
+    },
+    {
+      "at": 0.68,
+      "scale": 100
+    },
+    {
+      "at": 1.0,
+      "scale": 100
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "format": "editpro-effect",
+  "version": 1,
+  "id": "golden-hour",
+  "name": "Golden Hour",
+  "kind": "look",
+  "grade": {
+    "brightness": 106,
+    "contrast": 108,
+    "saturation": 116,
+    "temperature": 36,
+    "vignette": 14
+  }
+}

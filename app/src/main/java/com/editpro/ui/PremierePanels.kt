@@ -732,6 +732,13 @@ fun PrEffectControlsPanel(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            if (clip.track.isVisual) {
+                val isAdj = clip.id in state.adjustmentClipIds
+                PrToggleChip("ADJ", isAdj, activeColor = PrTheme.PurpleAdj) {
+                    vm.toggleAdjustmentOnSelected()
+                }
+                Spacer(Modifier.width(4.dp))
+            }
             if (hasKf) {
                 Text(
                     "Clear",
@@ -1018,6 +1025,25 @@ fun PrEffectControlsPanel(
             }
         }
 
+        // Keyframe Curve Editor (Easing presets + interactive Bezier handles + clipboard/batch)
+        PrAccordionSection(title = "Keyframe Curve & Easing", defaultOpen = hasKf) {
+            PrKeyframeCurveEditor(
+                clip = clip,
+                localTimeSec = localT,
+                hasClipboard = state.clipboardKeyframes.isNotEmpty(),
+                onApplyEasing = { vm.applyEasingPreset(it) },
+                onUpdateBezier = { x1, y1, x2, y2 -> vm.updateBezierHandles(x1, y1, x2, y2) },
+                onCopyKeyframes = { vm.copySelectedKeyframes() },
+                onPasteKeyframes = { vm.pasteKeyframesAtPlayhead() },
+                onClearKeyframes = { vm.clearAllKeyframes() },
+                onApplyToTrack = { vm.batchApplyPresetToTrack() },
+                onStepPrev = { vm.jumpKeyframe(-1) },
+                onStepNext = { vm.jumpKeyframe(1) },
+                onToggleAtPlayhead = { vm.toggleKeyframeAtPlayhead() },
+                onDeleteAtIndex = { vm.deleteSelectedKeyframeAt(it) }
+            )
+        }
+
         // Opacity & Time
         PrAccordionSection(title = "Opacity & Speed", defaultOpen = true) {
             PrStopwatchRow(
@@ -1070,7 +1096,18 @@ fun PrEffectControlsPanel(
 
         // Text properties (only when Text clip selected)
         if (clip.track == TimelineTrack.TEXT) {
+            val styleMeta = state.textStyleByClipId[clip.id] ?: com.editpro.project.TextStyleMeta()
+            val templateItems = remember {
+                com.editpro.graphics.TitleTemplates.all.map {
+                    TitleTemplateItem(id = it.id, label = it.label, category = it.category)
+                }
+            }
             PrAccordionSection(title = "Essential Graphics · Text", defaultOpen = true) {
+                PrTitleTemplateStrip(
+                    templates = templateItems,
+                    selectedTemplateId = styleMeta.templateId,
+                    onPickTemplate = { vm.applyTitleTemplate(it) }
+                )
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1105,6 +1142,39 @@ fun PrEffectControlsPanel(
                 ) {
                     PrSlimSlider(clip.fontSize.toFloat(), 14f..120f) { v -> vm.updateSelected { it.copy(fontSize = v.roundToInt()) } }
                 }
+
+                PrTextStyleControls(
+                    textColor = clip.textColor,
+                    strokeColor = clip.strokeColor,
+                    strokeWidth = clip.strokeWidth,
+                    shadowEnabled = styleMeta.shadow,
+                    textAlign = clip.textAlign,
+                    verticalPosition = clip.verticalPosition,
+                    fontWeight = clip.fontWeight,
+                    bgEnabled = !styleMeta.bgHex.isNullOrBlank(),
+                    bgColor = styleMeta.bgHex ?: "#000000",
+                    bgAlpha = styleMeta.bgAlpha,
+                    bgRadiusDp = styleMeta.bgRadiusDp,
+                    animIn = styleMeta.animIn ?: "none",
+                    onTextColorChange = { hex -> vm.updateSelected { it.copy(textColor = hex) } },
+                    onStrokeColorChange = { hex -> vm.updateSelected { it.copy(strokeColor = hex) } },
+                    onStrokeWidthChange = { w -> vm.updateSelected { it.copy(strokeWidth = w) } },
+                    onShadowToggle = { en -> vm.updateTextStyle(clip.id) { it.copy(shadow = en) } },
+                    onTextAlignChange = { align -> vm.updateSelected { it.copy(textAlign = align) } },
+                    onVerticalPositionChange = { vp -> vm.updateSelected { it.copy(verticalPosition = vp) } },
+                    onFontWeightChange = { wt -> vm.updateSelected { it.copy(fontWeight = wt) } },
+                    onBgToggle = { en ->
+                        vm.updateTextStyle(clip.id) {
+                            it.copy(bgHex = if (en) (it.bgHex ?: "#000000") else null)
+                        }
+                    },
+                    onBgColorChange = { hex -> vm.updateTextStyle(clip.id) { it.copy(bgHex = hex) } },
+                    onBgAlphaChange = { a -> vm.updateTextStyle(clip.id) { it.copy(bgAlpha = a) } },
+                    onBgRadiusChange = { r -> vm.updateTextStyle(clip.id) { it.copy(bgRadiusDp = r) } },
+                    onAnimInChange = { animId ->
+                        vm.updateTextStyle(clip.id) { it.copy(animIn = if (animId == "none") null else animId) }
+                    }
+                )
 
                 val fontPicker = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.OpenDocument()
@@ -1145,34 +1215,39 @@ fun PrEffectControlsPanel(
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(if (selected) PrTheme.BlueSoft else PrTheme.BgControl)
-                                .border(
-                                    0.75.dp,
-                                    if (selected) PrTheme.BlueBright else PrTheme.BorderSubtle,
-                                    RoundedCornerShape(3.dp)
-                                )
-                                .clickable { vm.setClipFont(clip.id, font.id) }
-                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Text(
-                                text = font.label,
-                                color = if (selected) Color.White else PrTheme.TextPrimary,
-                                fontSize = 9.5.sp,
-                                fontFamily = family,
-                                maxLines = 1
-                            )
-                            if (font.isCustom) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(if (selected) PrTheme.BlueSoft else PrTheme.BgControl)
+                                    .border(
+                                        0.75.dp,
+                                        if (selected) PrTheme.BlueBright else PrTheme.BorderSubtle,
+                                        RoundedCornerShape(3.dp)
+                                    )
+                                    .clickable { vm.setClipFont(clip.id, font.id) }
+                                    .padding(horizontal = 7.dp, vertical = 4.dp)
+                            ) {
                                 Text(
-                                    text = "×",
-                                    color = PrTheme.TextMuted,
-                                    fontSize = 10.sp,
-                                    modifier = Modifier
-                                        .clickable { vm.deleteCustomFont(font.id) }
-                                        .padding(start = 2.dp)
+                                    text = font.label,
+                                    color = if (selected) Color.White else PrTheme.TextPrimary,
+                                    fontSize = 9.5.sp,
+                                    fontFamily = family,
+                                    maxLines = 1
                                 )
+                            }
+                            if (font.isCustom) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(PrTheme.BgPanelDeep)
+                                        .clickable { vm.deleteCustomFont(font.id) }
+                                ) {
+                                    Text("×", color = PrTheme.TextMuted, fontSize = 11.sp)
+                                }
                             }
                         }
                     }
@@ -1196,6 +1271,7 @@ fun PrEffectsPanel(
     var search by remember { mutableStateOf("") }
     val looks = state.effects.filter { it.kind == EffectKind.LOOK && (search.isBlank() || it.name.contains(search, true)) }
     val transitions = state.effects.filter { it.kind == EffectKind.TRANSITION && (search.isBlank() || it.name.contains(search, true)) }
+    val simpleTrs = state.simpleTransitions.filter { search.isBlank() || it.label.contains(search, true) }
 
     Column(modifier = Modifier.fillMaxSize().padding(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         // Search
@@ -1231,7 +1307,7 @@ fun PrEffectsPanel(
             val presetMatches = state.keyframePresets.filter {
                 search.isBlank() || it.label.contains(search, ignoreCase = true)
             }
-            PrAccordionSection(title = "Transitions", defaultOpen = true) {
+            PrAccordionSection(title = "Keyframe Presets", defaultOpen = true) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1264,37 +1340,61 @@ fun PrEffectsPanel(
                         pair.forEach { preset ->
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(PrTheme.BgControl)
-                                    .border(0.75.dp, if (preset.isImported) PrTheme.BlueBright.copy(alpha = 0.6f) else PrTheme.BorderSubtle, RoundedCornerShape(3.dp))
-                                    .clickable { vm.applyKeyframePreset(preset) }
-                                    .padding(horizontal = 6.dp, vertical = 5.dp)
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
-                                Text(
-                                    preset.label,
-                                    color = PrTheme.TextPrimary,
-                                    fontSize = 9.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (preset.isImported) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(PrTheme.BgControl)
+                                        .border(0.75.dp, if (preset.isImported) PrTheme.BlueBright.copy(alpha = 0.6f) else PrTheme.BorderSubtle, RoundedCornerShape(3.dp))
+                                        .clickable { vm.applyKeyframePreset(preset) }
+                                        .padding(horizontal = 6.dp, vertical = 5.dp)
+                                ) {
                                     Text(
-                                        "×",
-                                        color = PrTheme.TextMuted,
-                                        fontSize = 10.sp,
-                                        modifier = Modifier
-                                            .clickable { vm.deleteImportedPreset(preset.id) }
-                                            .padding(start = 2.dp)
+                                        preset.label,
+                                        color = PrTheme.TextPrimary,
+                                        fontSize = 9.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
+                                }
+                                if (preset.isImported) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(PrTheme.BgPanelDeep)
+                                            .clickable { vm.deleteImportedPreset(preset.id) }
+                                    ) {
+                                        Text("×", color = PrTheme.TextMuted, fontSize = 11.sp)
+                                    }
                                 }
                             }
                         }
                         if (pair.size == 1) Spacer(Modifier.weight(1f))
                     }
+                }
+            }
+
+            PrAccordionSection(title = "2D Transitions", defaultOpen = true) {
+                PrEffectListItem(
+                    name = "None",
+                    meta = "Cut",
+                    active = state.activeSimpleTransitionId == null,
+                    onClick = { vm.setSimpleTransition(null) }
+                )
+                simpleTrs.forEach { tr ->
+                    val isImported = tr.id in state.importedTransitionIds
+                    PrEffectListItem(
+                        name = tr.label,
+                        meta = "${tr.kind.name.lowercase()} · ${tr.durationSec}s",
+                        active = state.activeSimpleTransitionId == tr.id,
+                        onDelete = if (isImported) ({ vm.deleteImportedTransition(tr.id) }) else null,
+                        onClick = { vm.setSimpleTransition(tr.id) }
+                    )
                 }
             }
 
@@ -1306,10 +1406,12 @@ fun PrEffectsPanel(
                     onClick = { vm.setLook(null) }
                 )
                 looks.forEach { fx ->
+                    val isImported = fx.id in state.importedEffectIds
                     PrEffectListItem(
                         name = fx.name,
-                        meta = "Look",
+                        meta = if (isImported) "Imported" else "Look",
                         active = state.activeLookId == fx.id,
+                        onDelete = if (isImported) ({ vm.deleteImportedEffect(fx.id) }) else null,
                         onClick = { vm.setLook(fx.id) }
                     )
                 }
@@ -1323,17 +1425,23 @@ fun PrEffectsPanel(
                     onClick = { vm.setTransition(null) }
                 )
                 transitions.forEach { fx ->
+                    val isImported = fx.id in state.importedEffectIds
                     PrEffectListItem(
                         name = fx.name,
                         meta = "${fx.primitive?.name ?: "3D"} · ${fx.durationSec}s",
                         active = state.activeTransitionId == fx.id,
+                        onDelete = if (isImported) ({ vm.deleteImportedEffect(fx.id) }) else null,
                         onClick = { vm.setTransition(fx.id) }
                     )
                 }
             }
 
-            PrAccordionSection(title = "Color Mattes", defaultOpen = false) {
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            PrAccordionSection(title = "Color Mattes & Layers", defaultOpen = false) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    PrCompactButton("+ Adj Layer", accent = true, onClick = { vm.addAdjustmentLayer() })
                     PrCompactButton("Black", onClick = { onAddMatte("#09090B", "Black") })
                     PrCompactButton("Slate", onClick = { onAddMatte("#1E293B", "Slate") })
                     PrCompactButton("Blue", onClick = { onAddMatte("#0D47A1", "Blue") })
@@ -1353,29 +1461,53 @@ fun PrEffectsPanel(
 }
 
 @Composable
-private fun PrEffectListItem(name: String, meta: String, active: Boolean, onClick: () -> Unit) {
+private fun PrEffectListItem(
+    name: String,
+    meta: String,
+    active: Boolean,
+    onDelete: (() -> Unit)? = null,
+    onClick: () -> Unit
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(3.dp))
-            .background(if (active) PrTheme.BlueSoft else Color.Transparent)
-            .border(0.75.dp, if (active) PrTheme.BlueBright else Color.Transparent, RoundedCornerShape(3.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 4.dp)
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        Box(
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .size(16.dp, 12.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(if (active) PrTheme.FxBadgeActive else PrTheme.FxBadgeNeutral),
-            contentAlignment = Alignment.Center
+                .weight(1f)
+                .clip(RoundedCornerShape(3.dp))
+                .background(if (active) PrTheme.BlueSoft else Color.Transparent)
+                .border(0.75.dp, if (active) PrTheme.BlueBright else Color.Transparent, RoundedCornerShape(3.dp))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 6.dp, vertical = 4.dp)
         ) {
-            Text("fx", color = Color.White, fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
+            Box(
+                modifier = Modifier
+                    .size(16.dp, 12.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (active) PrTheme.FxBadgeActive else PrTheme.FxBadgeNeutral),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("fx", color = Color.White, fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.width(6.dp))
+            Text(name, color = if (active) Color.White else PrTheme.TextPrimary, fontSize = 10.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(meta, color = if (active) PrTheme.BlueTimecode else PrTheme.TextDim, fontSize = 8.5.sp)
         }
-        Spacer(Modifier.width(6.dp))
-        Text(name, color = if (active) Color.White else PrTheme.TextPrimary, fontSize = 10.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(meta, color = if (active) PrTheme.BlueTimecode else PrTheme.TextDim, fontSize = 8.5.sp)
+        if (onDelete != null) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(PrTheme.BgPanelDeep)
+                    .clickable(onClick = onDelete)
+            ) {
+                Text("×", color = PrTheme.TextMuted, fontSize = 11.sp)
+            }
+        }
     }
 }
 
@@ -1554,6 +1686,21 @@ fun PrLumetriPanel(
                 }
             }
         }
+
+        // Film & Detail (GLSL ES 2.0 uniforms: uGrain, uSharpen, uHue)
+        PrAccordionSection(title = "Film & Detail", defaultOpen = false) {
+            if (clip != null) {
+                PrLumetriParamRow("Grain", filters.grain.toFloat(), 0f..100f, 0f, { "${it.roundToInt()}%" }, vm, onTextFocusChanged) { d ->
+                    vm.updateAnimatedProperty({ it.copy(filters = it.filters.copy(grain = d)) }, { it.copy(filters = it.filters.copy(grain = d)) })
+                }
+                PrLumetriParamRow("Sharpen", filters.sharpen.toFloat(), 0f..100f, 0f, { "${it.roundToInt()}%" }, vm, onTextFocusChanged) { d ->
+                    vm.updateAnimatedProperty({ it.copy(filters = it.filters.copy(sharpen = d)) }, { it.copy(filters = it.filters.copy(sharpen = d)) })
+                }
+                PrLumetriParamRow("Hue", filters.hue.toFloat(), -180f..180f, 0f, { "${it.roundToInt()}°" }, vm, onTextFocusChanged) { d ->
+                    vm.updateAnimatedProperty({ it.copy(filters = it.filters.copy(hue = d)) }, { it.copy(filters = it.filters.copy(hue = d)) })
+                }
+            }
+        }
     }
 }
 
@@ -1692,6 +1839,32 @@ fun PrAudioPanel(state: EditorUiState, vm: EditorViewModel) {
                     Text(if (ts.muted) "Muted" else if (ts.solo) "Solo" else "Live", color = PrTheme.TextDim, fontSize = 9.sp)
                 }
             }
+        }
+
+        PrAccordionSection(title = "Documentary Mix", defaultOpen = true) {
+            val mix = state.audioMix
+            val a1Key = TimelineTrack.AUDIO.name
+            val a2Key = TimelineTrack.AUDIO2.name
+            PrDocAudioMixControls(
+                duckingEnabled = mix.duckingEnabled,
+                duckAmountDb = mix.duckAmountDb,
+                duckFadeMs = mix.duckFadeMs.toFloat(),
+                normalizeTargetLufs = mix.normalizeTargetLufs.toDouble(),
+                loudnessReadout = state.lastLoudnessReadout,
+                a1GainDb = mix.trackGainByKey[a1Key] ?: 0f,
+                a1Pan = mix.trackPanByKey[a1Key] ?: 0f,
+                a2GainDb = mix.trackGainByKey[a2Key] ?: 0f,
+                a2Pan = mix.trackPanByKey[a2Key] ?: 0f,
+                onDuckingToggle = { en -> vm.updateAudioMix { it.copy(duckingEnabled = en) } },
+                onDuckAmountChange = { db -> vm.updateAudioMix { it.copy(duckAmountDb = db) } },
+                onDuckFadeChange = { ms -> vm.updateAudioMix { it.copy(duckFadeMs = ms.roundToInt()) } },
+                onNormalizeTargetChange = { lufs -> vm.updateAudioMix { it.copy(normalizeTargetLufs = lufs.toFloat()) } },
+                onApplyNormalize = { vm.applyTrackNormalization() },
+                onA1GainChange = { db -> vm.updateAudioMix { it.copy(trackGainByKey = it.trackGainByKey + (a1Key to db)) } },
+                onA1PanChange = { pan -> vm.updateAudioMix { it.copy(trackPanByKey = it.trackPanByKey + (a1Key to pan)) } },
+                onA2GainChange = { db -> vm.updateAudioMix { it.copy(trackGainByKey = it.trackGainByKey + (a2Key to db)) } },
+                onA2PanChange = { pan -> vm.updateAudioMix { it.copy(trackPanByKey = it.trackPanByKey + (a2Key to pan)) } }
+            )
         }
 
         if (clip != null) {

@@ -1,0 +1,11 @@
+{
+  "format": "editpro-transition",
+  "version": 1,
+  "id": "spin-fast",
+  "label": "Spin Fast",
+  "durationSec": 0.35,
+  "kind": "spin",
+  "params": {
+    "turns": 0.5
+  }
+}

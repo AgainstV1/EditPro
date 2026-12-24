@@ -208,7 +208,9 @@ enum class PrIcon {
     SYNC_LOCK, EYE, EYE_OFF, WRENCH, SAFE_MARGINS, LOOP,
     CAMERA, STOPWATCH, STOPWATCH_ACTIVE, KEYFRAME, KEYFRAME_EMPTY,
     RESET, UNDO, REDO, SEARCH, PLUS, TRASH, FOLDER, MENU, CHEVRON_RIGHT, CHEVRON_DOWN,
-    TRIM_HEAD, TRIM_TAIL, SPLIT, FIT, KEYBOARD
+    TRIM_HEAD, TRIM_TAIL, SPLIT, FIT, KEYBOARD,
+    GRID, LAYERS, SUBTITLE, DUCKING, CHAPTERS,
+    J_CUT, L_CUT, CURVE, CROSSHAIR, SPARKLE, NORM
 }
 
 @Composable
@@ -474,6 +476,114 @@ fun PrGlyph(
                         drawRect(tint, Offset(w * (0.20f + c * 0.16f), h * (0.38f + r * 0.16f)), Size(w * 0.08f, h * 0.08f))
                     }
                 }
+            }
+            PrIcon.GRID -> {
+                drawRect(tint, Offset(w * 0.14f, h * 0.14f), Size(w * 0.72f, h * 0.72f), style = Stroke(width = w * 0.085f))
+                drawLine(tint, Offset(w * 0.38f, h * 0.14f), Offset(w * 0.38f, h * 0.86f), strokeWidth = w * 0.075f)
+                drawLine(tint, Offset(w * 0.62f, h * 0.14f), Offset(w * 0.62f, h * 0.86f), strokeWidth = w * 0.075f)
+                drawLine(tint, Offset(w * 0.14f, h * 0.38f), Offset(w * 0.86f, h * 0.38f), strokeWidth = w * 0.075f)
+                drawLine(tint, Offset(w * 0.14f, h * 0.62f), Offset(w * 0.86f, h * 0.62f), strokeWidth = w * 0.075f)
+            }
+            PrIcon.LAYERS -> {
+                val top = Path().apply {
+                    moveTo(w * 0.50f, h * 0.14f)
+                    lineTo(w * 0.88f, h * 0.34f)
+                    lineTo(w * 0.50f, h * 0.54f)
+                    lineTo(w * 0.12f, h * 0.34f)
+                    close()
+                }
+                drawPath(top, tint, style = stroke)
+                val mid = Path().apply {
+                    moveTo(w * 0.12f, h * 0.52f)
+                    lineTo(w * 0.50f, h * 0.72f)
+                    lineTo(w * 0.88f, h * 0.52f)
+                }
+                drawPath(mid, tint, style = stroke)
+                val bot = Path().apply {
+                    moveTo(w * 0.12f, h * 0.69f)
+                    lineTo(w * 0.50f, h * 0.88f)
+                    lineTo(w * 0.88f, h * 0.69f)
+                }
+                drawPath(bot, tint, style = stroke)
+            }
+            PrIcon.SUBTITLE -> {
+                drawRoundRect(tint, Offset(w * 0.10f, h * 0.20f), Size(w * 0.80f, h * 0.60f), CornerRadius(w * 0.10f), style = stroke)
+                drawLine(tint, Offset(w * 0.24f, h * 0.48f), Offset(w * 0.52f, h * 0.48f), strokeWidth = w * 0.09f, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.60f, h * 0.48f), Offset(w * 0.76f, h * 0.48f), strokeWidth = w * 0.09f, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.24f, h * 0.64f), Offset(w * 0.40f, h * 0.64f), strokeWidth = w * 0.09f, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.48f, h * 0.64f), Offset(w * 0.76f, h * 0.64f), strokeWidth = w * 0.09f, cap = StrokeCap.Round)
+            }
+            PrIcon.DUCKING -> {
+                // Ducking envelope: high -> dip -> high under voiceover line
+                val env = Path().apply {
+                    moveTo(w * 0.10f, h * 0.34f)
+                    lineTo(w * 0.26f, h * 0.34f)
+                    lineTo(w * 0.38f, h * 0.72f)
+                    lineTo(w * 0.62f, h * 0.72f)
+                    lineTo(w * 0.74f, h * 0.34f)
+                    lineTo(w * 0.90f, h * 0.34f)
+                }
+                drawPath(env, tint, style = stroke)
+                drawLine(tint, Offset(w * 0.40f, h * 0.44f), Offset(w * 0.60f, h * 0.44f), strokeWidth = w * 0.11f, cap = StrokeCap.Round)
+            }
+            PrIcon.CHAPTERS -> {
+                drawCircle(tint, radius = w * 0.07f, center = Offset(w * 0.20f, h * 0.28f))
+                drawCircle(tint, radius = w * 0.07f, center = Offset(w * 0.20f, h * 0.50f))
+                drawCircle(tint, radius = w * 0.07f, center = Offset(w * 0.20f, h * 0.72f))
+                drawLine(tint, Offset(w * 0.36f, h * 0.28f), Offset(w * 0.86f, h * 0.28f), strokeWidth = w * 0.10f, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.36f, h * 0.50f), Offset(w * 0.86f, h * 0.50f), strokeWidth = w * 0.10f, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.36f, h * 0.72f), Offset(w * 0.72f, h * 0.72f), strokeWidth = w * 0.10f, cap = StrokeCap.Round)
+            }
+            PrIcon.J_CUT -> {
+                // Video cut at center, audio pre-laps left (J shape)
+                drawLine(tint, Offset(w * 0.54f, h * 0.16f), Offset(w * 0.54f, h * 0.50f), strokeWidth = w * 0.10f)
+                drawRect(tint, Offset(w * 0.54f, h * 0.18f), Size(w * 0.34f, h * 0.26f), style = Stroke(width = w * 0.08f))
+                drawLine(tint, Offset(w * 0.26f, h * 0.56f), Offset(w * 0.26f, h * 0.82f), strokeWidth = w * 0.10f)
+                drawRect(tint, Offset(w * 0.26f, h * 0.56f), Size(w * 0.62f, h * 0.26f))
+            }
+            PrIcon.L_CUT -> {
+                // Video cut at center, audio trails right (L shape)
+                drawLine(tint, Offset(w * 0.46f, h * 0.16f), Offset(w * 0.46f, h * 0.50f), strokeWidth = w * 0.10f)
+                drawRect(tint, Offset(w * 0.12f, h * 0.18f), Size(w * 0.34f, h * 0.26f), style = Stroke(width = w * 0.08f))
+                drawLine(tint, Offset(w * 0.74f, h * 0.56f), Offset(w * 0.74f, h * 0.82f), strokeWidth = w * 0.10f)
+                drawRect(tint, Offset(w * 0.12f, h * 0.56f), Size(w * 0.62f, h * 0.26f))
+            }
+            PrIcon.CURVE -> {
+                // Cubic Bezier curve with control handles
+                val curve = Path().apply {
+                    moveTo(w * 0.16f, h * 0.82f)
+                    cubicTo(w * 0.46f, h * 0.82f, w * 0.54f, h * 0.18f, w * 0.84f, h * 0.18f)
+                }
+                drawPath(curve, tint, style = stroke)
+                drawLine(tint, Offset(w * 0.16f, h * 0.82f), Offset(w * 0.46f, h * 0.82f), strokeWidth = w * 0.06f)
+                drawLine(tint, Offset(w * 0.84f, h * 0.18f), Offset(w * 0.54f, h * 0.18f), strokeWidth = w * 0.06f)
+                drawCircle(tint, radius = w * 0.08f, center = Offset(w * 0.16f, h * 0.82f))
+                drawCircle(tint, radius = w * 0.08f, center = Offset(w * 0.84f, h * 0.18f))
+            }
+            PrIcon.CROSSHAIR -> {
+                drawCircle(tint, radius = w * 0.26f, center = Offset(w * 0.50f, h * 0.50f), style = Stroke(width = w * 0.085f))
+                drawLine(tint, Offset(w * 0.50f, h * 0.10f), Offset(w * 0.50f, h * 0.34f), strokeWidth = w * 0.09f, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.50f, h * 0.66f), Offset(w * 0.50f, h * 0.90f), strokeWidth = w * 0.09f, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.10f, h * 0.50f), Offset(w * 0.34f, h * 0.50f), strokeWidth = w * 0.09f, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.66f, h * 0.50f), Offset(w * 0.90f, h * 0.50f), strokeWidth = w * 0.09f, cap = StrokeCap.Round)
+            }
+            PrIcon.SPARKLE -> {
+                val star = Path().apply {
+                    moveTo(w * 0.50f, h * 0.12f)
+                    quadraticBezierTo(w * 0.54f, h * 0.46f, w * 0.88f, h * 0.50f)
+                    quadraticBezierTo(w * 0.54f, h * 0.54f, w * 0.50f, h * 0.88f)
+                    quadraticBezierTo(w * 0.46f, h * 0.54f, w * 0.12f, h * 0.50f)
+                    quadraticBezierTo(w * 0.46f, h * 0.46f, w * 0.50f, h * 0.12f)
+                    close()
+                }
+                drawPath(star, tint)
+            }
+            PrIcon.NORM -> {
+                // Loudness bars with ceiling reference line
+                drawLine(tint, Offset(w * 0.12f, h * 0.24f), Offset(w * 0.88f, h * 0.24f), strokeWidth = w * 0.085f, cap = StrokeCap.Round)
+                drawRect(tint, Offset(w * 0.18f, h * 0.50f), Size(w * 0.14f, h * 0.34f))
+                drawRect(tint, Offset(w * 0.43f, h * 0.34f), Size(w * 0.14f, h * 0.50f))
+                drawRect(tint, Offset(w * 0.68f, h * 0.42f), Size(w * 0.14f, h * 0.42f))
             }
         }
     }

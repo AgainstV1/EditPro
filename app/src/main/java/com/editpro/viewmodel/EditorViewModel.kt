@@ -6,15 +6,19 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.editpro.audio.AudioMixMath
+import com.editpro.audio.DocumentaryAudioTools
 import com.editpro.audio.LiveAudioEngine
 import com.editpro.effects.EffectDefinition
 import com.editpro.effects.EffectKind
 import com.editpro.effects.EffectLibrary
 import com.editpro.gpu.GpuVideoExporter
+import com.editpro.graphics.TextBgStyle
+import com.editpro.graphics.TitleTemplates
 import com.editpro.media.GalleryPublisher
 import com.editpro.media.MediaEngine
 import com.editpro.media.NativeVideoExporter
 import com.editpro.model.ExportSettings
+import com.editpro.model.Keyframe
 import com.editpro.model.MediaAsset
 import com.editpro.model.ProjectSerializer
 import com.editpro.model.ResolvedClip
@@ -24,6 +28,13 @@ import com.editpro.model.TimelineMarker
 import com.editpro.model.TimelineTrack
 import com.editpro.model.TrackState
 import com.editpro.model.generateUid
+import com.editpro.project.AudioMixMeta
+import com.editpro.project.MarkerMeta
+import com.editpro.project.ProjectMeta
+import com.editpro.project.ProjectMetaStore
+import com.editpro.project.SubtitleAndChapterCodec
+import com.editpro.project.TextStyleMeta
+import com.editpro.ui.MonitorGuideConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -59,6 +70,8 @@ data class EditorUiState(
     val effectErrors: List<String> = emptyList(),
     val simpleTransitions: List<com.editpro.gpu.SimpleTransition> = emptyList(),
     val keyframePresets: List<com.editpro.presets.KeyframePreset> = emptyList(),
+    val importedEffectIds: Set<String> = emptySet(),
+    val importedTransitionIds: Set<String> = emptySet(),
     val activeLookId: String? = null,
     val activeTransitionId: String? = null,
     val activeSimpleTransitionId: String? = null,
@@ -89,7 +102,20 @@ data class EditorUiState(
     val historyRedoLabels: List<String> = emptyList(),
     // Text fonts (built-in + imported .ttf/.otf)
     val customFonts: List<com.editpro.fonts.EditorFont> = emptyList(),
-    val fontIdByClipId: Map<String, String> = emptyMap()
+    val fontIdByClipId: Map<String, String> = emptyMap(),
+    // Big Update: Documentary graphics, chapters, audio mix, guides, keyframe clipboard & workspace presets
+    val textStyleByClipId: Map<String, TextStyleMeta> = emptyMap(),
+    val markerMetaByTimeKey: Map<String, MarkerMeta> = emptyMap(),
+    val adjustmentClipIds: Set<String> = emptySet(),
+    val audioMix: AudioMixMeta = AudioMixMeta(),
+    val waveformPeaksByAssetId: Map<String, List<Float>> = emptyMap(),
+    val monitorGuideConfig: MonitorGuideConfig = MonitorGuideConfig(),
+    val clipboardKeyframes: List<Keyframe> = emptyList(),
+    val activeWorkspacePreset: String = "Edit",
+    val showDocExportSheet: Boolean = false,
+    val onlyChapterMarkers: Boolean = false,
+    val srtShiftSec: Double = 0.0,
+    val lastLoudnessReadout: String = ""
 ) {
     val assetsById: Map<String, MediaAsset> get() = assets.associateBy { it.id }
     val resolvedClips: List<ResolvedClip> get() = TimelineEngine.starts(clips, assetsById)
@@ -127,6 +153,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var playAnchorSec = 0.0
     private var playAnchorNanos = 0L
 
+    private fun scanUserJsonIds(subDir: String): Set<String> {
+        val dir = File(getApplication<Application>().filesDir, subDir)
+        return dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
+            ?.map { it.nameWithoutExtension }
+            ?.toSet()
+            ?: emptySet()
+    }
+
     init {
         val loaded = EffectLibrary.load(application)
         val loadedTransitions = com.editpro.gpu.SimpleTransitionLibrary.load(application)
@@ -137,6 +171,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             effectErrors = loaded.errors,
             simpleTransitions = loadedTransitions.transitions,
             keyframePresets = loadedPresets.presets,
+            importedEffectIds = scanUserJsonIds("effects"),
+            importedTransitionIds = scanUserJsonIds("transitions"),
             customFonts = loadedFonts
         )
         viewModelScope.launch {
@@ -144,6 +180,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             var lastAssets: Map<String, MediaAsset>? = null
             var lastTracks: Map<TimelineTrack, TrackState>? = null
             var lastRate = 1.0
+            var lastMix: AudioMixMeta? = null
             _ui.collect { s ->
                 if (s.resolvedClips !== lastClips ||
                     s.assetsById !== lastAssets ||
@@ -167,8 +204,34 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     liveAudioEngine.updatePlayhead(s.playheadSec, s.isPlaying)
                 }
+                if (s.audioMix != lastMix) {
+                    lastMix = s.audioMix
+                    pushAudioMixToEngine(s.audioMix)
+                }
             }
         }
+    }
+
+    private fun pushAudioMixToEngine(mix: AudioMixMeta) {
+        val gains = mutableMapOf<TimelineTrack, Float>()
+        mix.trackGainByKey.forEach { (k, db) ->
+            val track = TimelineTrack.entries.firstOrNull { it.name == k } ?: return@forEach
+            gains[track] = DocumentaryAudioTools.dbToLinear(db)
+        }
+        val pans = mutableMapOf<TimelineTrack, Float>()
+        mix.trackPanByKey.forEach { (k, p) ->
+            val track = TimelineTrack.entries.firstOrNull { it.name == k } ?: return@forEach
+            pans[track] = p.coerceIn(-1f, 1f)
+        }
+        liveAudioEngine.updateMixSettings(
+            trackGains = gains,
+            trackPans = pans,
+            duckingEnabled = mix.duckingEnabled,
+            duckAmountDb = mix.duckAmountDb,
+            duckFadeMs = mix.duckFadeMs,
+            voiceTrack = TimelineTrack.AUDIO,
+            equalPowerFades = true
+        )
     }
 
     override fun onCleared() {
@@ -320,57 +383,121 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     // ---------------------------------------------------------------- AI presets & custom fonts
 
+    private companion object {
+        const val MAX_JSON_IMPORT_BYTES = 5L * 1024L * 1024L
+        const val MAX_SRT_IMPORT_BYTES = 2L * 1024L * 1024L
+    }
+
+    private fun readTextSafely(uri: Uri, maxBytes: Long): Result<String> = runCatching {
+        val scheme = uri.scheme?.lowercase()
+        require(scheme == "content" || scheme == "file") { "Unsupported URI scheme" }
+        val app = getApplication<Application>()
+        val stream = app.contentResolver.openInputStream(uri) ?: error("Unreadable file")
+        stream.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0L
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) error("File exceeds ${maxBytes / (1024 * 1024)} MB limit")
+                out.write(buf, 0, read)
+            }
+            out.toString(Charsets.UTF_8.name())
+        }
+    }
+
     fun importAssetFromUri(uri: Uri) {
         viewModelScope.launch {
-            val app = getApplication<Application>()
-            val text = withContext(Dispatchers.IO) {
-                runCatching { app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } }.getOrNull()
-            }
-            if (text.isNullOrBlank()) { toast("Unreadable MotionPro file"); return@launch }
-            val format = runCatching { org.json.JSONObject(text).optString("format", "") }.getOrDefault("")
-            when (format) {
-                "editpro-effect" -> when (val r = EffectLibrary.importEffect(app, text)) {
-                    is com.editpro.effects.EffectParseResult.Ok -> {
-                        val loaded = EffectLibrary.load(app)
-                        _ui.value = _ui.value.copy(effects = loaded.effects, effectErrors = loaded.errors)
-                        toast("Imported ${r.effect.name} from MotionPro")
-                    }
-                    is com.editpro.effects.EffectParseResult.Failed -> {
-                        toast(r.errors.firstOrNull() ?: "Invalid effect JSON")
-                    }
-                }
-                "editpro-transition" -> when (val r = com.editpro.gpu.SimpleTransitionLibrary.importTransition(app, text)) {
-                    is com.editpro.gpu.SimpleTransitionLibrary.Result.Ok -> {
-                        val loaded = com.editpro.gpu.SimpleTransitionLibrary.load(app)
-                        _ui.value = _ui.value.copy(simpleTransitions = loaded.transitions)
-                        toast("Imported ${r.transition.label} from MotionPro")
-                    }
-                    is com.editpro.gpu.SimpleTransitionLibrary.Result.Failed -> {
-                        toast(r.errors.firstOrNull() ?: "Invalid transition JSON")
-                    }
-                }
-                else -> importPresetFromUri(uri)
-            }
+            val text = withContext(Dispatchers.IO) { readTextSafely(uri, MAX_JSON_IMPORT_BYTES) }
+                .getOrElse { err -> toast(err.message ?: "Unreadable MotionPro file"); return@launch }
+            if (text.isBlank()) { toast("Unreadable MotionPro file"); return@launch }
+            importJsonText(text, sourceTag = " from MotionPro")
         }
     }
 
     fun importPresetFromUri(uri: Uri) {
         viewModelScope.launch {
-            val app = getApplication<Application>()
-            val text = withContext(Dispatchers.IO) {
-                runCatching { app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } }.getOrNull()
+            val text = withContext(Dispatchers.IO) { readTextSafely(uri, MAX_JSON_IMPORT_BYTES) }
+                .getOrElse { err -> toast(err.message ?: "Unreadable file"); return@launch }
+            if (text.isBlank()) { toast("Unreadable file"); return@launch }
+            importJsonText(text, sourceTag = "")
+        }
+    }
+
+    private fun importJsonText(text: String, sourceTag: String) {
+        val app = getApplication<Application>()
+        val format = runCatching { org.json.JSONObject(text).optString("format", "") }.getOrDefault("")
+        when (format) {
+            "editpro-effect" -> when (val r = EffectLibrary.importEffect(app, text)) {
+                is com.editpro.effects.EffectParseResult.Ok -> {
+                    val loaded = EffectLibrary.load(app)
+                    _ui.value = _ui.value.copy(
+                        effects = loaded.effects,
+                        effectErrors = loaded.errors,
+                        importedEffectIds = scanUserJsonIds("effects")
+                    )
+                    toast("Imported ${r.effect.name}$sourceTag")
+                }
+                is com.editpro.effects.EffectParseResult.Failed -> {
+                    toast(r.errors.firstOrNull() ?: "Invalid effect JSON")
+                }
             }
-            if (text.isNullOrBlank()) { toast("Unreadable file"); return@launch }
-            when (val r = com.editpro.presets.KeyframePresetLibrary.importPreset(app, text)) {
+            "editpro-transition" -> when (val r = com.editpro.gpu.SimpleTransitionLibrary.importTransition(app, text)) {
+                is com.editpro.gpu.SimpleTransitionLibrary.Result.Ok -> {
+                    val loaded = com.editpro.gpu.SimpleTransitionLibrary.load(app)
+                    _ui.value = _ui.value.copy(
+                        simpleTransitions = loaded.transitions,
+                        importedTransitionIds = scanUserJsonIds("transitions")
+                    )
+                    toast("Imported ${r.transition.label}$sourceTag")
+                }
+                is com.editpro.gpu.SimpleTransitionLibrary.Result.Failed -> {
+                    toast(r.errors.firstOrNull() ?: "Invalid transition JSON")
+                }
+            }
+            "editpro-preset", "" -> when (val r = com.editpro.presets.KeyframePresetLibrary.importPreset(app, text)) {
                 is com.editpro.presets.KeyframePresetLibrary.Result.Ok -> {
                     val refreshed = com.editpro.presets.KeyframePresetLibrary.load(app)
                     _ui.value = _ui.value.copy(keyframePresets = refreshed.presets)
-                    toast("Imported ${r.preset.label}")
+                    toast("Imported ${r.preset.label}$sourceTag")
                 }
                 is com.editpro.presets.KeyframePresetLibrary.Result.Failed -> {
-                    toast(r.errors.firstOrNull() ?: "Invalid preset JSON")
+                    toast(r.errors.firstOrNull() ?: "Invalid JSON format")
                 }
             }
+            else -> toast("Unknown JSON format: $format")
+        }
+    }
+
+    fun deleteImportedEffect(effectId: String) {
+        val app = getApplication<Application>()
+        if (EffectLibrary.deleteImported(app, effectId)) {
+            val loaded = EffectLibrary.load(app)
+            val cur = _ui.value
+            _ui.value = cur.copy(
+                effects = loaded.effects,
+                effectErrors = loaded.errors,
+                importedEffectIds = scanUserJsonIds("effects"),
+                activeLookId = if (cur.activeLookId == effectId) null else cur.activeLookId,
+                activeTransitionId = if (cur.activeTransitionId == effectId) null else cur.activeTransitionId
+            )
+            toast("Deleted effect")
+        }
+    }
+
+    fun deleteImportedTransition(transitionId: String) {
+        val app = getApplication<Application>()
+        if (com.editpro.gpu.SimpleTransitionLibrary.deleteImported(app, transitionId)) {
+            val loaded = com.editpro.gpu.SimpleTransitionLibrary.load(app)
+            val cur = _ui.value
+            _ui.value = cur.copy(
+                simpleTransitions = loaded.transitions,
+                importedTransitionIds = scanUserJsonIds("transitions"),
+                activeSimpleTransitionId = if (cur.activeSimpleTransitionId == transitionId) null else cur.activeSimpleTransitionId
+            )
+            toast("Deleted transition")
         }
     }
 
@@ -413,9 +540,21 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteCustomFont(fontId: String) {
         val app = getApplication<Application>()
         if (com.editpro.fonts.EditorFontLibrary.deleteCustom(app, fontId)) {
+            snap("Delete Font")
             val list = com.editpro.fonts.EditorFontLibrary.loadCustom(app)
             val cleaned = _ui.value.fontIdByClipId.filterValues { it != fontId }
+            val scrubbedUndo = undoStack.map { e ->
+                e.copy(state = e.state.copy(fontIdByClipId = e.state.fontIdByClipId.filterValues { it != fontId }))
+            }
+            undoStack.clear()
+            undoStack.addAll(scrubbedUndo)
+            val scrubbedRedo = redoStack.map { e ->
+                e.copy(state = e.state.copy(fontIdByClipId = e.state.fontIdByClipId.filterValues { it != fontId }))
+            }
+            redoStack.clear()
+            redoStack.addAll(scrubbedRedo)
             _ui.value = _ui.value.copy(customFonts = list, fontIdByClipId = cleaned)
+            refreshHistoryLabels()
             toast("Deleted font")
         }
     }
@@ -450,10 +589,20 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             effectErrors = cur.effectErrors,
             simpleTransitions = cur.simpleTransitions,
             keyframePresets = cur.keyframePresets,
+            importedEffectIds = cur.importedEffectIds,
+            importedTransitionIds = cur.importedTransitionIds,
             customFonts = cur.customFonts,
             useGpuExport = cur.useGpuExport,
             clipboardClip = cur.clipboardClip,
+            clipboardKeyframes = cur.clipboardKeyframes,
             copiedAttributes = cur.copiedAttributes,
+            waveformPeaksByAssetId = cur.waveformPeaksByAssetId,
+            monitorGuideConfig = cur.monitorGuideConfig,
+            activeWorkspacePreset = cur.activeWorkspacePreset,
+            showDocExportSheet = cur.showDocExportSheet,
+            onlyChapterMarkers = cur.onlyChapterMarkers,
+            srtShiftSec = cur.srtShiftSec,
+            lastLoudnessReadout = cur.lastLoudnessReadout,
             snapEnabled = cur.snapEnabled,
             previewResLabel = cur.previewResLabel,
             previewScale = cur.previewScale,
@@ -556,17 +705,21 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _ui.value = _ui.value.copy(trackStates = _ui.value.trackStates + (track to cur.copy(solo = !cur.solo)))
     }
 
-    private fun markerKey(timeSec: Double): Long = kotlin.math.round(timeSec * 1000.0).toLong()
+    private fun markerKey(timeSec: Double): Long = ProjectMeta.markerTimeKey(timeSec)
 
     fun addMarker(colorIndex: Int = 0) {
         snap("Add Marker")
         val t = _playhead.value
         val m = TimelineMarker(time = t, label = "M${_ui.value.markers.size + 1}")
         val key = markerKey(t)
+        val keyStr = key.toString()
+        val color = colorIndex.coerceIn(0, 7)
+        val meta = MarkerMeta(colorIndex = color, note = "", isChapter = true)
         _ui.value = _ui.value.copy(
             playheadSec = t,
             markers = (_ui.value.markers + m).sortedBy { it.time },
-            markerColorByTimeKey = _ui.value.markerColorByTimeKey + (key to (colorIndex % 6))
+            markerColorByTimeKey = _ui.value.markerColorByTimeKey + (key to color),
+            markerMetaByTimeKey = _ui.value.markerMetaByTimeKey + (keyStr to meta)
         )
         toast("Marker added")
     }
@@ -582,8 +735,44 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun cycleMarkerColor(index: Int) {
         val m = _ui.value.markers.getOrNull(index) ?: return
         val key = markerKey(m.time)
-        val nextColor = ((_ui.value.markerColorByTimeKey[key] ?: 0) + 1) % 6
-        _ui.value = _ui.value.copy(markerColorByTimeKey = _ui.value.markerColorByTimeKey + (key to nextColor))
+        val keyStr = key.toString()
+        val nextColor = ((_ui.value.markerColorByTimeKey[key] ?: 0) + 1) % 8
+        val prevMeta = _ui.value.markerMetaByTimeKey[keyStr] ?: MarkerMeta(colorIndex = nextColor)
+        _ui.value = _ui.value.copy(
+            markerColorByTimeKey = _ui.value.markerColorByTimeKey + (key to nextColor),
+            markerMetaByTimeKey = _ui.value.markerMetaByTimeKey + (keyStr to prevMeta.copy(colorIndex = nextColor))
+        )
+    }
+
+    fun setMarkerNote(timeSec: Double, note: String) {
+        val key = markerKey(timeSec)
+        val keyStr = key.toString()
+        val prev = _ui.value.markerMetaByTimeKey[keyStr]
+            ?: MarkerMeta(colorIndex = _ui.value.markerColorByTimeKey[key] ?: 0)
+        _ui.value = _ui.value.copy(
+            markerMetaByTimeKey = _ui.value.markerMetaByTimeKey + (keyStr to prev.copy(note = note))
+        )
+    }
+
+    fun setMarkerNoteAtIndex(index: Int, note: String) {
+        val m = _ui.value.markers.getOrNull(index) ?: return
+        setMarkerNote(m.time, note)
+    }
+
+    fun toggleChapterMarker(timeSec: Double) {
+        val key = markerKey(timeSec)
+        val keyStr = key.toString()
+        val prev = _ui.value.markerMetaByTimeKey[keyStr]
+            ?: MarkerMeta(colorIndex = _ui.value.markerColorByTimeKey[key] ?: 0)
+        val next = prev.copy(isChapter = !prev.isChapter)
+        _ui.value = _ui.value.copy(
+            markerMetaByTimeKey = _ui.value.markerMetaByTimeKey + (keyStr to next)
+        )
+    }
+
+    fun toggleChapterMarkerAtIndex(index: Int) {
+        val m = _ui.value.markers.getOrNull(index) ?: return
+        toggleChapterMarker(m.time)
     }
 
     fun deleteMarker(index: Int) {
@@ -591,16 +780,22 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (index !in list.indices) return
         snap("Delete Marker")
         val removed = list[index]
+        val key = markerKey(removed.time)
         _ui.value = _ui.value.copy(
             markers = list.filterIndexed { i, _ -> i != index },
-            markerColorByTimeKey = _ui.value.markerColorByTimeKey - markerKey(removed.time)
+            markerColorByTimeKey = _ui.value.markerColorByTimeKey - key,
+            markerMetaByTimeKey = _ui.value.markerMetaByTimeKey - key.toString()
         )
     }
 
     fun clearMarkers() {
         if (_ui.value.markers.isEmpty()) return
         snap("Clear Markers")
-        _ui.value = _ui.value.copy(markers = emptyList(), markerColorByTimeKey = emptyMap())
+        _ui.value = _ui.value.copy(
+            markers = emptyList(),
+            markerColorByTimeKey = emptyMap(),
+            markerMetaByTimeKey = emptyMap()
+        )
         toast("Markers cleared")
     }
 
@@ -680,6 +875,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (uris.isEmpty()) return
         viewModelScope.launch {
             var added = 0
+            val newAssets = mutableListOf<MediaAsset>()
             for (uri in uris) {
                 val raw = withContext(Dispatchers.IO) {
                     MediaEngine.importMediaUri(getApplication(), uri)
@@ -687,11 +883,39 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 if (raw != null) {
                     val asset = if (targetBin != null) raw.copy(bin = targetBin) else raw
                     _ui.value = _ui.value.copy(assets = _ui.value.assets + asset)
+                    newAssets += asset
                     added++
                 }
             }
             val dest = if (targetBin != null) " → $targetBin" else ""
             toast(if (added == 1) "1 imported$dest" else "$added imported$dest")
+            if (newAssets.isNotEmpty()) extractWaveformsForAssets(newAssets)
+        }
+    }
+
+    private fun assetPlayableUri(asset: MediaAsset): Uri? = when {
+        !asset.localPath.isNullOrBlank() && File(asset.localPath).exists() -> Uri.fromFile(File(asset.localPath))
+        !asset.uriString.isNullOrBlank() -> runCatching { Uri.parse(asset.uriString) }.getOrNull()
+        else -> null
+    }
+
+    private fun extractWaveformsForAssets(assets: List<MediaAsset>) {
+        val targets = assets.filter {
+            (it.kind == com.editpro.model.AssetKind.AUDIO || it.kind == com.editpro.model.AssetKind.VIDEO) &&
+                it.id !in _ui.value.waveformPeaksByAssetId
+        }
+        if (targets.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            targets.forEach { asset ->
+                val uri = assetPlayableUri(asset) ?: return@forEach
+                val peaks = runCatching { liveAudioEngine.extractPeaksForUri(app, uri, 96) }.getOrNull()
+                if (!peaks.isNullOrEmpty()) {
+                    _ui.value = _ui.value.copy(
+                        waveformPeaksByAssetId = _ui.value.waveformPeaksByAssetId + (asset.id to peaks)
+                    )
+                }
+            }
         }
     }
 
@@ -1041,6 +1265,20 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     // ---------------------------------------------------------------- editing
 
+    private fun copyClipSidecarMeta(
+        srcId: String,
+        dstId: String,
+        fontMap: MutableMap<String, String>,
+        styleMap: MutableMap<String, TextStyleMeta>,
+        laneMap: MutableMap<String, Int>,
+        adjSet: MutableSet<String>
+    ) {
+        fontMap[srcId]?.let { fontMap[dstId] = it }
+        styleMap[srcId]?.let { styleMap[dstId] = it }
+        laneMap[srcId]?.let { laneMap[dstId] = it }
+        if (srcId in adjSet) adjSet.add(dstId)
+    }
+
     fun splitClipAt(clipId: String, timeSec: Double) {
         val s = _ui.value
         val clip = s.clips.find { it.id == clipId } ?: return
@@ -1050,9 +1288,19 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         snap()
+        val fontMap = s.fontIdByClipId.toMutableMap()
+        val styleMap = s.textStyleByClipId.toMutableMap()
+        val laneMap = s.textLaneByClipId.toMutableMap()
+        val adjSet = s.adjustmentClipIds.toMutableSet()
+        copyClipSidecarMeta(clip.id, split.first.id, fontMap, styleMap, laneMap, adjSet)
+        copyClipSidecarMeta(clip.id, split.second.id, fontMap, styleMap, laneMap, adjSet)
         _ui.value = _ui.value.copy(
             clips = s.clips.flatMap { if (it.id == clip.id) listOf(split.first, split.second) else listOf(it) },
-            selectedClipId = split.second.id
+            selectedClipId = split.second.id,
+            fontIdByClipId = fontMap,
+            textStyleByClipId = styleMap,
+            textLaneByClipId = laneMap,
+            adjustmentClipIds = adjSet
         )
         recalc()
         toast("Razor cut")
@@ -1078,12 +1326,18 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val s = _ui.value
         var cuts = 0
         var lastRight: String? = null
+        val fontMap = s.fontIdByClipId.toMutableMap()
+        val styleMap = s.textStyleByClipId.toMutableMap()
+        val laneMap = s.textLaneByClipId.toMutableMap()
+        val adjSet = s.adjustmentClipIds.toMutableSet()
         val newClips = s.clips.flatMap { c ->
             val allowed = (tracks == null || c.track in tracks) && s.trackStates[c.track]?.locked != true
             val pair = if (allowed) PremiereEditOps.splitClip(c, timeSec, s.assetsById) else null
             if (pair != null) {
                 cuts++
                 lastRight = pair.second.id
+                copyClipSidecarMeta(c.id, pair.first.id, fontMap, styleMap, laneMap, adjSet)
+                copyClipSidecarMeta(c.id, pair.second.id, fontMap, styleMap, laneMap, adjSet)
                 listOf(pair.first, pair.second)
             } else listOf(c)
         }
@@ -1092,7 +1346,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         snap(if (cuts == 1) "Split Clip" else "Split ($cuts)")
-        _ui.value = _ui.value.copy(clips = newClips, selectedClipId = lastRight ?: s.selectedClipId)
+        _ui.value = _ui.value.copy(
+            clips = newClips,
+            selectedClipId = lastRight ?: s.selectedClipId,
+            fontIdByClipId = fontMap,
+            textStyleByClipId = styleMap,
+            textLaneByClipId = laneMap,
+            adjustmentClipIds = adjSet
+        )
         recalc()
         toast(if (cuts == 1) "Add Edit (1 cut)" else "Add Edit ($cuts cuts)")
     }
@@ -1122,13 +1383,24 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteSelected() {
-        val id = _ui.value.selectedClipId ?: return
-        val clip = _ui.value.selectedClip ?: return
-        if (_ui.value.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
+        val removeIds = if (s.linkedSelection) {
+            PremiereEditOps.linkedClipIds(clip, s.clips, s.assetsById)
+                .filter { id ->
+                    val tr = s.clips.find { it.id == id }?.track
+                    tr != null && s.trackStates[tr]?.locked != true
+                }.toSet()
+        } else setOf(clip.id)
         snap()
-        _ui.value = _ui.value.copy(
-            clips = _ui.value.clips.filterNot { it.id == id },
-            selectedClipId = null
+        _ui.value = s.copy(
+            clips = s.clips.filterNot { it.id in removeIds },
+            selectedClipId = null,
+            fontIdByClipId = s.fontIdByClipId - removeIds,
+            textStyleByClipId = s.textStyleByClipId - removeIds,
+            textLaneByClipId = s.textLaneByClipId - removeIds,
+            adjustmentClipIds = s.adjustmentClipIds - removeIds
         )
         recalc()
     }
@@ -1140,13 +1412,41 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         snap()
         val resolved = s.resolvedClips.find { it.clip.id == clip.id }
         val copy = clip.copy(id = generateUid(), startAt = resolved?.end ?: clip.startAt)
-        _ui.value = s.copy(clips = s.clips + copy, selectedClipId = copy.id)
+        val fontMap = s.fontIdByClipId.toMutableMap()
+        val styleMap = s.textStyleByClipId.toMutableMap()
+        val laneMap = s.textLaneByClipId.toMutableMap()
+        val adjSet = s.adjustmentClipIds.toMutableSet()
+        copyClipSidecarMeta(clip.id, copy.id, fontMap, styleMap, laneMap, adjSet)
+        _ui.value = s.copy(
+            clips = s.clips + copy,
+            selectedClipId = copy.id,
+            fontIdByClipId = fontMap,
+            textStyleByClipId = styleMap,
+            textLaneByClipId = laneMap,
+            adjustmentClipIds = adjSet
+        )
         recalc()
     }
 
+    private data class ClipboardClipMeta(
+        val fontId: String? = null,
+        val textStyle: TextStyleMeta? = null,
+        val textLane: Int? = null,
+        val isAdjustment: Boolean = false
+    )
+
+    private var clipboardClipMeta: ClipboardClipMeta? = null
+
     fun copySelected() {
-        val clip = _ui.value.selectedClip ?: return
-        _ui.value = _ui.value.copy(clipboardClip = clip)
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        clipboardClipMeta = ClipboardClipMeta(
+            fontId = s.fontIdByClipId[clip.id],
+            textStyle = s.textStyleByClipId[clip.id],
+            textLane = s.textLaneByClipId[clip.id],
+            isAdjustment = clip.id in s.adjustmentClipIds
+        )
+        _ui.value = s.copy(clipboardClip = clip)
         toast("Copied ${clip.label}")
     }
 
@@ -1154,6 +1454,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val s = _ui.value
         val clip = s.selectedClip ?: return
         if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
+        clipboardClipMeta = ClipboardClipMeta(
+            fontId = s.fontIdByClipId[clip.id],
+            textStyle = s.textStyleByClipId[clip.id],
+            textLane = s.textLaneByClipId[clip.id],
+            isAdjustment = clip.id in s.adjustmentClipIds
+        )
         _ui.value = s.copy(clipboardClip = clip)
         deleteSelected()
         toast("Cut ${clip.label}")
@@ -1165,7 +1471,25 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (s.trackStates[src.track]?.locked == true) { toast("Track is locked"); return }
         snap()
         val copy = src.copy(id = generateUid(), startAt = s.playheadSec)
-        _ui.value = s.copy(clips = s.clips + copy, selectedClipId = copy.id)
+        val fontMap = s.fontIdByClipId.toMutableMap()
+        val styleMap = s.textStyleByClipId.toMutableMap()
+        val laneMap = s.textLaneByClipId.toMutableMap()
+        val adjSet = s.adjustmentClipIds.toMutableSet()
+        copyClipSidecarMeta(src.id, copy.id, fontMap, styleMap, laneMap, adjSet)
+        clipboardClipMeta?.let { meta ->
+            meta.fontId?.let { fontMap.putIfAbsent(copy.id, it) }
+            meta.textStyle?.let { styleMap.putIfAbsent(copy.id, it) }
+            meta.textLane?.let { laneMap.putIfAbsent(copy.id, it) }
+            if (meta.isAdjustment) adjSet.add(copy.id)
+        }
+        _ui.value = s.copy(
+            clips = s.clips + copy,
+            selectedClipId = copy.id,
+            fontIdByClipId = fontMap,
+            textStyleByClipId = styleMap,
+            textLaneByClipId = laneMap,
+            adjustmentClipIds = adjSet
+        )
         recalc()
         toast("Pasted ${src.label}")
     }
@@ -1176,12 +1500,24 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
         val resolved = s.resolvedClips.find { it.clip.id == clip.id } ?: return
         val gap = resolved.duration
+        val removeIds = if (s.linkedSelection) {
+            PremiereEditOps.linkedClipIds(clip, s.clips, s.assetsById)
+                .filter { id ->
+                    val tr = s.clips.find { it.id == id }?.track
+                    tr != null && s.trackStates[tr]?.locked != true
+                }.toSet()
+        } else setOf(clip.id)
+        val affectedTracks = s.clips.filter { it.id in removeIds }.map { it.track }.toSet()
         snap()
-        _ui.value = _ui.value.copy(
-            clips = s.clips.filterNot { it.id == clip.id }.map { c ->
-                if (c.track == clip.track && c.startAt >= resolved.end) c.copy(startAt = max(0.0, c.startAt - gap)) else c
+        _ui.value = s.copy(
+            clips = s.clips.filterNot { it.id in removeIds }.map { c ->
+                if (c.track in affectedTracks && c.startAt >= resolved.end) c.copy(startAt = max(0.0, c.startAt - gap)) else c
             },
-            selectedClipId = null
+            selectedClipId = null,
+            fontIdByClipId = s.fontIdByClipId - removeIds,
+            textStyleByClipId = s.textStyleByClipId - removeIds,
+            textLaneByClipId = s.textLaneByClipId - removeIds,
+            adjustmentClipIds = s.adjustmentClipIds - removeIds
         )
         recalc()
         toast("Ripple delete")
@@ -1388,6 +1724,397 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _ui.value = _ui.value.copy(isPlaying = false, playheadSec = t)
     }
 
+    // --------------------------------------------------------- Big Update ops
+
+    // Keyframe curve & clipboard
+    fun applyEasingPreset(preset: PremiereEditOps.EasingPreset) {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
+        snap("Ease ${preset.label}")
+        updateSelected { PremiereEditOps.applyEasingToClip(it, preset) }
+        toast("Ease: ${preset.label}")
+    }
+
+    fun updateBezierHandles(x1: Float, y1: Float, x2: Float, y2: Float) {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (s.trackStates[clip.track]?.locked == true) return
+        updateSelected {
+            PremiereEditOps.applyBezierHandles(it, x1.toDouble(), y1.toDouble(), x2.toDouble(), y2.toDouble())
+        }
+    }
+
+    fun copySelectedKeyframes() {
+        val clip = _ui.value.selectedClip ?: run { toast("Select a clip"); return }
+        val copied = PremiereEditOps.copyKeyframes(clip)
+        if (copied.isEmpty()) { toast("No keyframes"); return }
+        _ui.value = _ui.value.copy(clipboardKeyframes = copied)
+        toast("Copied ${copied.size} KF")
+    }
+
+    fun pasteKeyframesAtPlayhead() {
+        val s = _ui.value
+        val clip = s.selectedClip ?: run { toast("Select a clip"); return }
+        if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
+        if (s.clipboardKeyframes.isEmpty()) { toast("No copied KF"); return }
+        val localT = (_playhead.value - clip.startAt).coerceAtLeast(0.0)
+        snap("Paste Keyframes")
+        updateSelected { PremiereEditOps.pasteKeyframesAt(it, s.clipboardKeyframes, localT, s.assetsById) }
+        toast("Pasted ${s.clipboardKeyframes.size} KF")
+    }
+
+    fun batchApplyPresetToTrack() {
+        val s = _ui.value
+        val src = s.selectedClip ?: run { toast("Select a clip"); return }
+        if (s.trackStates[src.track]?.locked == true) { toast("Track is locked"); return }
+        val copied = PremiereEditOps.copyKeyframes(src)
+        if (copied.isEmpty()) { toast("No keyframes to copy"); return }
+        val targetIds = s.clips.filter { it.track == src.track && it.id != src.id }.map { it.id }.toSet()
+        if (targetIds.isEmpty()) { toast("No other clips on ${src.track.label}"); return }
+        snap("Batch KF ${src.track.label}")
+        val updated = PremiereEditOps.batchApplyPresetToClips(s.clips, targetIds) { target ->
+            val targetDur = max(0.1, TimelineEngine.clipDuration(target, s.assetsById))
+            val srcDur = max(0.1, TimelineEngine.clipDuration(src, s.assetsById))
+            val ratio = (targetDur / srcDur).coerceIn(0.25, 4.0)
+            copied.map { kf -> kf.copy(time = (kf.time * ratio).coerceIn(0.0, targetDur)) }.sortedBy { it.time }
+        }
+        _ui.value = s.copy(clips = updated)
+        recalc()
+        toast("Applied KF to ${targetIds.size} clips")
+    }
+
+    fun deleteSelectedKeyframeAt(index: Int) {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
+        if (index !in clip.keyframes.indices) return
+        snap("Delete Keyframe")
+        updateSelected { PremiereEditOps.deleteKeyframeAt(it, index) }
+    }
+
+    // Documentary graphics & adjustment layers
+    fun applyTitleTemplate(templateId: String) {
+        val template = TitleTemplates.findById(templateId) ?: return
+        val s = _ui.value
+        val sel = s.selectedClip
+        if (sel != null && sel.track == TimelineTrack.TEXT) {
+            if (s.trackStates[sel.track]?.locked == true) { toast("Track is locked"); return }
+            snap("Template ${template.label}")
+            val styled = TitleTemplates.applyToClip(sel, template, replaceText = false)
+            val bg = template.bgStyle
+            val meta = TextStyleMeta(
+                bgHex = bg.bgHex,
+                bgAlpha = bg.bgAlpha,
+                bgRadiusDp = bg.bgRadiusDp,
+                bgPadH = bg.bgPadH,
+                bgPadV = bg.bgPadV,
+                shadow = bg.shadow,
+                templateId = template.id,
+                animIn = bg.animIn
+            )
+            _ui.value = s.copy(
+                clips = s.clips.map { if (it.id == sel.id) styled else it },
+                textStyleByClipId = s.textStyleByClipId + (sel.id to meta),
+                fontIdByClipId = s.fontIdByClipId + (sel.id to template.fontId)
+            )
+            recalc()
+            toast(template.label)
+        } else {
+            snap("Add ${template.label}")
+            val newId = generateUid()
+            val base = TimelineClip(
+                id = newId,
+                track = TimelineTrack.TEXT,
+                startAt = _playhead.value,
+                trimIn = 0.0,
+                trimOut = template.durationSec,
+                text = template.defaultText,
+                label = template.label
+            )
+            val styled = TitleTemplates.applyToClip(base, template, replaceText = true)
+            val bg = template.bgStyle
+            val meta = TextStyleMeta(
+                bgHex = bg.bgHex,
+                bgAlpha = bg.bgAlpha,
+                bgRadiusDp = bg.bgRadiusDp,
+                bgPadH = bg.bgPadH,
+                bgPadV = bg.bgPadV,
+                shadow = bg.shadow,
+                templateId = template.id,
+                animIn = bg.animIn
+            )
+            _ui.value = s.copy(
+                clips = s.clips + styled,
+                selectedClipId = newId,
+                textLaneByClipId = s.textLaneByClipId + (newId to 0),
+                textStyleByClipId = s.textStyleByClipId + (newId to meta),
+                fontIdByClipId = s.fontIdByClipId + (newId to template.fontId)
+            )
+            recalc()
+            toast("Added ${template.label}")
+        }
+    }
+
+    fun updateTextStyle(clipId: String, mutate: (TextStyleMeta) -> TextStyleMeta) {
+        val s = _ui.value
+        val cur = s.textStyleByClipId[clipId] ?: TextStyleMeta()
+        _ui.value = s.copy(textStyleByClipId = s.textStyleByClipId + (clipId to mutate(cur)))
+    }
+
+    fun addAdjustmentLayer() {
+        val s = _ui.value
+        if (s.trackStates[TimelineTrack.OVERLAY]?.locked == true) { toast("V3 locked"); return }
+        snap("Add Adjustment Layer")
+        val asset = MediaAsset(
+            id = generateUid(),
+            name = "Adjustment",
+            kind = com.editpro.model.AssetKind.COLOR,
+            durationSec = 5.0,
+            colorHex = "#7B61FF"
+        )
+        val clip = TimelineClip(
+            id = generateUid(),
+            assetId = asset.id,
+            track = TimelineTrack.OVERLAY,
+            startAt = _playhead.value,
+            trimIn = 0.0,
+            trimOut = 5.0,
+            label = "ADJ Layer"
+        )
+        _ui.value = s.copy(
+            assets = s.assets + asset,
+            clips = s.clips + clip,
+            selectedClipId = clip.id,
+            adjustmentClipIds = s.adjustmentClipIds + clip.id
+        )
+        recalc()
+        toast("Added Adjustment Layer")
+    }
+
+    fun toggleAdjustmentOnSelected() {
+        val s = _ui.value
+        val clip = s.selectedClip ?: run { toast("Select a visual clip"); return }
+        if (!clip.track.isVisual) { toast("Visual clips only"); return }
+        val isAdj = clip.id in s.adjustmentClipIds
+        snap(if (isAdj) "Remove Adj" else "Set Adj")
+        _ui.value = s.copy(
+            adjustmentClipIds = if (isAdj) s.adjustmentClipIds - clip.id else s.adjustmentClipIds + clip.id
+        )
+        toast(if (isAdj) "Adjustment: OFF" else "Adjustment: ON")
+    }
+
+    // SRT & YouTube Chapters
+    fun openDocExportSheet(show: Boolean) {
+        _ui.value = _ui.value.copy(showDocExportSheet = show)
+    }
+
+    fun toggleOnlyChapterMarkers() {
+        _ui.value = _ui.value.copy(onlyChapterMarkers = !_ui.value.onlyChapterMarkers)
+    }
+
+    fun shiftSrtOffset(deltaSec: Double) {
+        _ui.value = _ui.value.copy(srtShiftSec = (_ui.value.srtShiftSec + deltaSec).coerceIn(-120.0, 120.0))
+    }
+
+    fun buildChapterExport(): com.editpro.project.ChapterExportResult {
+        val s = _ui.value
+        return SubtitleAndChapterCodec.exportYouTubeChapters(
+            markers = s.markers,
+            durationSec = s.durationSec,
+            markerMetaByTimeKey = s.markerMetaByTimeKey,
+            onlyChapterMarkers = s.onlyChapterMarkers
+        )
+    }
+
+    fun buildSubtitleLintMessages(): List<String> {
+        val s = _ui.value
+        return SubtitleAndChapterCodec.lintSubtitles(s.clips, s.assetsById).map { issue ->
+            "${issue.code.name}: ${issue.message}"
+        }
+    }
+
+    fun importSrtFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val raw = withContext(Dispatchers.IO) { readTextSafely(uri, MAX_SRT_IMPORT_BYTES) }
+                .getOrElse { err -> toast(err.message ?: "SRT read failed"); return@launch }
+            val s = _ui.value
+            val imported = SubtitleAndChapterCodec.parseSrt(raw, shiftSec = s.srtShiftSec, track = TimelineTrack.TEXT)
+            if (imported.isEmpty()) { toast("No valid SRT cues"); return@launch }
+            snap("Import SRT (${imported.size})")
+            val laneMap = s.textLaneByClipId.toMutableMap()
+            val styleMap = s.textStyleByClipId.toMutableMap()
+            val captionStyle = TextStyleMeta(bgHex = "#000000", bgAlpha = 0.72f, bgRadiusDp = 6f, shadow = true, templateId = "subtitle-caption")
+            imported.forEach { c ->
+                laneMap[c.id] = 0
+                styleMap[c.id] = captionStyle
+            }
+            _ui.value = s.copy(
+                clips = s.clips + imported,
+                textLaneByClipId = laneMap,
+                textStyleByClipId = styleMap
+            )
+            recalc()
+            toast("Imported ${imported.size} cues")
+        }
+    }
+
+    fun exportSrtToUri(uri: Uri) {
+        viewModelScope.launch {
+            val s = _ui.value
+            val srt = SubtitleAndChapterCodec.exportSrt(s.clips, s.assetsById, shiftSec = s.srtShiftSec)
+            if (srt.isBlank()) { toast("No text cues to export"); return@launch }
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val scheme = uri.scheme?.lowercase()
+                    require(scheme == "content" || scheme == "file")
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(srt.toByteArray(Charsets.UTF_8))
+                    } ?: error("Cannot open destination")
+                }.isSuccess
+            }
+            toast(if (ok) "SRT exported" else "SRT export failed")
+        }
+    }
+
+    // Audio documentary mix
+    fun updateAudioMix(mutate: (AudioMixMeta) -> AudioMixMeta) {
+        val next = mutate(_ui.value.audioMix)
+        _ui.value = _ui.value.copy(audioMix = next)
+    }
+
+    fun applyTrackNormalization(targetLufs: Double = _ui.value.audioMix.normalizeTargetLufs.toDouble()) {
+        val s = _ui.value
+        val target = targetLufs.toFloat()
+        val sel = s.selectedClip
+        val candidateAsset = when {
+            sel?.assetId != null && s.assetsById[sel.assetId]?.kind == com.editpro.model.AssetKind.AUDIO -> s.assetsById[sel.assetId]
+            else -> s.resolvedClips.firstOrNull { it.clip.track.isAudio && it.clip.assetId != null }
+                ?.let { s.assetsById[it.clip.assetId] }
+        }
+        if (candidateAsset == null) { toast("Add an audio clip first"); return }
+        val uri = assetPlayableUri(candidateAsset) ?: run { toast("Missing audio source"); return }
+        _ui.value = s.copy(audioMix = s.audioMix.copy(normalizeTargetLufs = target), lastLoudnessReadout = "Measuring…")
+        viewModelScope.launch {
+            val stats = withContext(Dispatchers.IO) {
+                runCatching {
+                    liveAudioEngine.measureClipLoudness(
+                        context = getApplication(),
+                        uri = uri,
+                        targetLufs = target
+                    )
+                }.getOrNull()
+            }
+            if (stats == null) {
+                _ui.value = _ui.value.copy(lastLoudnessReadout = "-- LUFS")
+                toast("Loudness measure failed")
+                return@launch
+            }
+            val cur = _ui.value
+            val trackKey = (sel?.takeIf { it.track.isAudio }?.track ?: TimelineTrack.AUDIO).name
+            val nextGain = stats.suggestedGainDb.coerceIn(-24f, 12f)
+            _ui.value = cur.copy(
+                audioMix = cur.audioMix.copy(
+                    trackGainByKey = cur.audioMix.trackGainByKey + (trackKey to nextGain),
+                    normalizeTargetLufs = target
+                ),
+                lastLoudnessReadout = "%.1f LUFS (%+.1fdB)".format(stats.approxLufs, nextGain)
+            )
+            toast("Normalized → %.0f LUFS".format(target))
+        }
+    }
+
+    // J/L Cuts & link alias
+    fun toggleLinkSelection() = toggleLinkedSelection()
+
+    fun applyJCut(offsetSec: Double = 0.75) {
+        val s = _ui.value
+        val cur = s.selectedClip ?: run { toast("Select incoming clip"); return }
+        if (!cur.track.isVisual) { toast("Select a video clip"); return }
+        val resolved = s.resolvedClips.sortedBy { it.start }
+        val curR = resolved.firstOrNull { it.clip.id == cur.id } ?: return
+        val prev = resolved.lastOrNull { it.clip.track == cur.track && it.end <= curR.start + 0.05 && it.clip.id != cur.id }?.clip
+            ?: run { toast("No previous clip"); return }
+        val linkedAudio = PremiereEditOps.linkedClipIds(cur, s.clips, s.assetsById)
+            .mapNotNull { id -> s.clips.find { it.id == id && it.track.isAudio } }
+            .firstOrNull()
+        val (nPrev, nVid, nAud) = PremiereEditOps.applyJCut(prev, cur, linkedAudio, offsetSec, s.assetsById)
+        snap("J-Cut")
+        _ui.value = s.copy(
+            clips = s.clips.map { c ->
+                when (c.id) {
+                    nPrev.id -> nPrev
+                    nVid.id -> nVid
+                    nAud?.id -> nAud
+                    else -> c
+                }
+            }
+        )
+        recalc()
+        toast("J-Cut %.2fs".format(offsetSec))
+    }
+
+    fun applyLCut(offsetSec: Double = 0.75) {
+        val s = _ui.value
+        val cur = s.selectedClip ?: run { toast("Select outgoing clip"); return }
+        if (!cur.track.isVisual) { toast("Select a video clip"); return }
+        val resolved = s.resolvedClips.sortedBy { it.start }
+        val curR = resolved.firstOrNull { it.clip.id == cur.id } ?: return
+        val next = resolved.firstOrNull { it.clip.track == cur.track && it.start >= curR.end - 0.05 && it.clip.id != cur.id }?.clip
+            ?: run { toast("No next clip"); return }
+        val linkedAudio = PremiereEditOps.linkedClipIds(cur, s.clips, s.assetsById)
+            .mapNotNull { id -> s.clips.find { it.id == id && it.track.isAudio } }
+            .firstOrNull()
+        val (nVid, nAud, nNext) = PremiereEditOps.applyLCut(cur, linkedAudio, next, offsetSec, s.assetsById)
+        snap("L-Cut")
+        _ui.value = s.copy(
+            clips = s.clips.map { c ->
+                when (c.id) {
+                    nVid.id -> nVid
+                    nAud?.id -> nAud
+                    nNext.id -> nNext
+                    else -> c
+                }
+            }
+        )
+        recalc()
+        toast("L-Cut %.2fs".format(offsetSec))
+    }
+
+    // Monitor guides & workspace presets
+    fun setMonitorGuides(cfg: MonitorGuideConfig) {
+        _ui.value = _ui.value.copy(monitorGuideConfig = cfg)
+    }
+
+    fun applyWorkspacePreset(name: String) {
+        val s = _ui.value
+        val nextGuides = when (name.lowercase()) {
+            "shorts" -> MonitorGuideConfig(
+                safeMargins = com.editpro.ui.SafeMarginMode.SHORTS_UI,
+                ruleOfThirds = true,
+                cropGuide = com.editpro.ui.CropGuideMode.SHORTS_916
+            )
+            "doc" -> MonitorGuideConfig(
+                safeMargins = com.editpro.ui.SafeMarginMode.EBU_93_90,
+                ruleOfThirds = true
+            )
+            "color", "audio", "graphics", "edit" -> s.monitorGuideConfig
+            else -> s.monitorGuideConfig
+        }
+        val nextExport = when (name.lowercase()) {
+            "shorts" -> s.exportSettings.copy(aspect = "portrait")
+            "doc" -> s.exportSettings.copy(aspect = "landscape")
+            else -> s.exportSettings
+        }
+        _ui.value = s.copy(
+            activeWorkspacePreset = name,
+            monitorGuideConfig = nextGuides,
+            exportSettings = nextExport,
+            scopesEnabled = if (name.equals("Color", ignoreCase = true)) true else s.scopesEnabled
+        )
+        toast("Workspace: $name")
+    }
+
     // ----------------------------------------------------------------- export
 
     fun setExportSettings(settings: ExportSettings) {
@@ -1405,6 +2132,18 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val result = try {
                 val cur = _ui.value
                 if (cur.useGpuExport) {
+                    val gpuTextStyles = cur.textStyleByClipId.mapValues { (_, m) ->
+                        TextBgStyle(
+                            bgHex = m.bgHex,
+                            bgAlpha = m.bgAlpha,
+                            bgRadiusDp = m.bgRadiusDp,
+                            bgPadH = m.bgPadH,
+                            bgPadV = m.bgPadV,
+                            shadow = m.shadow,
+                            templateId = m.templateId,
+                            animIn = m.animIn
+                        )
+                    }
                     GpuVideoExporter.exportProjectToMp4(
                         context = getApplication(),
                         projectName = cur.projectName,
@@ -1416,7 +2155,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         activeTransition = cur.activeTransition,
                         activeSimpleTransition = cur.activeSimpleTransition,
                         fontIdByClipId = cur.fontIdByClipId,
-                        customFonts = cur.customFonts
+                        customFonts = cur.customFonts,
+                        textStyleByClipId = gpuTextStyles,
+                        adjustmentClipIds = cur.adjustmentClipIds
                     ) { pct, status ->
                         _ui.value = _ui.value.copy(exportProgress = pct, exportStatus = status)
                     }
@@ -1480,6 +2221,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun saveProject(): Boolean {
         val s = _ui.value
+        val app = getApplication<Application>()
         val json = ProjectSerializer.serializeProject(
             name = s.projectName,
             settings = com.editpro.model.ProjectSettings(),
@@ -1487,9 +2229,39 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             markers = s.markers,
             assets = s.assets
         )
+        val mergedMarkerMeta = s.markerMetaByTimeKey.toMutableMap()
+        s.markerColorByTimeKey.forEach { (kLong, colorIdx) ->
+            val ks = kLong.toString()
+            val existing = mergedMarkerMeta[ks]
+            if (existing == null) mergedMarkerMeta[ks] = MarkerMeta(colorIndex = colorIdx)
+            else if (existing.colorIndex != colorIdx) mergedMarkerMeta[ks] = existing.copy(colorIndex = colorIdx)
+        }
+        val meta = ProjectMeta(
+            fontIdByClipId = s.fontIdByClipId,
+            textLaneByClipId = s.textLaneByClipId,
+            markerMetaByTimeKey = mergedMarkerMeta,
+            textStyleByClipId = s.textStyleByClipId,
+            audioMix = s.audioMix,
+            adjustmentClipIds = s.adjustmentClipIds,
+            activeLookId = s.activeLookId,
+            activeTransitionId = s.activeTransitionId,
+            activeSimpleTransitionId = s.activeSimpleTransitionId,
+            markInSec = s.markInSec,
+            markOutSec = s.markOutSec,
+            useGpuExport = s.useGpuExport,
+            exportAspect = s.exportSettings.aspect,
+            exportResolution = s.exportSettings.resolution,
+            exportFps = s.exportSettings.fps,
+            trackHiddenKeys = s.trackStates.filterValues { it.hidden }.keys.map { it.name }.toSet(),
+            trackMutedKeys = s.trackStates.filterValues { it.muted }.keys.map { it.name }.toSet(),
+            trackLockedKeys = s.trackStates.filterValues { it.locked }.keys.map { it.name }.toSet(),
+            trackSoloKeys = s.trackStates.filterValues { it.solo }.keys.map { it.name }.toSet(),
+            waveformPeaksByAssetId = s.waveformPeaksByAssetId
+        )
         return runCatching {
             val file = projectFile()
             file.writeText(json)
+            ProjectMetaStore.save(app, s.projectName, meta)
             toast("Saved")
             true
         }.getOrDefault(false)
@@ -1497,30 +2269,69 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun loadProject(name: String) {
         viewModelScope.launch {
-            val file = File(getApplication<Application>().filesDir, "projects/${name.safe()}.filmcraft")
+            val app = getApplication<Application>()
+            val file = File(app.filesDir, "projects/${name.safe()}.filmcraft")
             if (!file.exists()) { toast("Project not found"); return@launch }
-            val loaded = withContext(Dispatchers.IO) {
-                runCatching { ProjectSerializer.deserializeProject(file.readText()) }.getOrNull()
+            val (loaded, meta) = withContext(Dispatchers.IO) {
+                val proj = runCatching { ProjectSerializer.deserializeProject(file.readText()) }.getOrNull()
+                val sidecar = if (proj != null) ProjectMetaStore.load(app, name) else ProjectMeta()
+                proj to sidecar
             }
             if (loaded == null) { toast("Could not open project"); return@launch }
             val prev = _ui.value
             undoStack.clear()
             redoStack.clear()
             _playhead.value = 0.0
+            val restoredTracks = TimelineTrack.entries.associateWith { tr ->
+                TrackState(
+                    hidden = tr.name in meta.trackHiddenKeys,
+                    muted = tr.name in meta.trackMutedKeys,
+                    locked = tr.name in meta.trackLockedKeys,
+                    solo = tr.name in meta.trackSoloKeys
+                )
+            }
+            val restoredColors = meta.markerMetaByTimeKey.mapNotNull { (ks, mm) ->
+                ks.toLongOrNull()?.let { it to mm.colorIndex.coerceIn(0, 7) }
+            }.toMap()
+            val restoredExport = ExportSettings(
+                aspect = meta.exportAspect ?: prev.exportSettings.aspect,
+                resolution = meta.exportResolution ?: prev.exportSettings.resolution,
+                fps = meta.exportFps ?: prev.exportSettings.fps,
+                rangeInSec = meta.markInSec,
+                rangeOutSec = meta.markOutSec
+            )
             _ui.value = EditorUiState(
                 projectName = loaded.name,
                 assets = loaded.assets,
                 clips = loaded.clips,
                 markers = loaded.markers,
+                trackStates = restoredTracks,
                 playheadSec = 0.0,
                 effects = prev.effects,
                 effectErrors = prev.effectErrors,
                 simpleTransitions = prev.simpleTransitions,
                 keyframePresets = prev.keyframePresets,
+                importedEffectIds = prev.importedEffectIds,
+                importedTransitionIds = prev.importedTransitionIds,
                 customFonts = prev.customFonts,
-                useGpuExport = prev.useGpuExport
+                fontIdByClipId = meta.fontIdByClipId,
+                textLaneByClipId = meta.textLaneByClipId,
+                textStyleByClipId = meta.textStyleByClipId,
+                markerColorByTimeKey = restoredColors,
+                markerMetaByTimeKey = meta.markerMetaByTimeKey,
+                adjustmentClipIds = meta.adjustmentClipIds,
+                audioMix = meta.audioMix,
+                waveformPeaksByAssetId = meta.waveformPeaksByAssetId,
+                activeLookId = meta.activeLookId,
+                activeTransitionId = meta.activeTransitionId,
+                activeSimpleTransitionId = meta.activeSimpleTransitionId,
+                markInSec = meta.markInSec,
+                markOutSec = meta.markOutSec,
+                useGpuExport = meta.useGpuExport,
+                exportSettings = restoredExport
             )
             recalc()
+            extractWaveformsForAssets(loaded.assets)
             toast("Opened ${loaded.name}")
         }
     }
@@ -1536,6 +2347,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             effectErrors = prev.effectErrors,
             simpleTransitions = prev.simpleTransitions,
             keyframePresets = prev.keyframePresets,
+            importedEffectIds = prev.importedEffectIds,
+            importedTransitionIds = prev.importedTransitionIds,
             customFonts = prev.customFonts,
             useGpuExport = prev.useGpuExport
         )
@@ -1550,7 +2363,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteProject(name: String) {
-        File(getApplication<Application>().filesDir, "projects/${name.safe()}.filmcraft").delete()
+        val app = getApplication<Application>()
+        File(app.filesDir, "projects/${name.safe()}.filmcraft").delete()
+        ProjectMetaStore.delete(app, name)
     }
 
     private fun String.safe() = replace(Regex("[^A-Za-z0-9 _-]"), "_").trim().ifEmpty { "Untitled" }

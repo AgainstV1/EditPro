@@ -1,0 +1,14 @@
+{
+  "format": "editpro-effect",
+  "version": 1,
+  "id": "arctic-steel",
+  "name": "Arctic Steel",
+  "kind": "look",
+  "grade": {
+    "brightness": 102,
+    "contrast": 115,
+    "saturation": 38,
+    "temperature": -38,
+    "vignette": 22
+  }
+}

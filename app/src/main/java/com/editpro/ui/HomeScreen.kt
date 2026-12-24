@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun HomeScreen(
     projects: List<String>,
+    toast: String? = null,
     onOpen: (String) -> Unit,
     onNew: () -> Unit,
     onDelete: (String) -> Unit
@@ -247,6 +248,21 @@ fun HomeScreen(
                         }
                     }
                 }
+            }
+        }
+
+        if (!toast.isNullOrBlank()) {
+            val toastShape = RoundedCornerShape(PrTheme.RadiusMenu)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 24.dp)
+                    .clip(toastShape)
+                    .background(PrTheme.BgMenuFrosted)
+                    .border(PrTheme.Hairline, PrTheme.BlueBright.copy(alpha = 0.65f), toastShape)
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text(toast, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
             }
         }
     }

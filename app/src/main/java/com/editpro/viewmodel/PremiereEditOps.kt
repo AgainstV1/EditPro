@@ -6,6 +6,7 @@ import com.editpro.model.MediaAsset
 import com.editpro.model.ResolvedClip
 import com.editpro.model.TimelineClip
 import com.editpro.model.TimelineEngine
+import com.editpro.model.TimelineMarker
 import com.editpro.model.TimelineTrack
 import com.editpro.model.generateUid
 import kotlin.math.abs
@@ -359,4 +360,349 @@ object PremiereEditOps {
     }
 
     fun hasFxApplied(clip: TimelineClip): Boolean = fxBadgeState(clip) != FxBadgeState.NONE
+
+    // ------------------------------------------------------------------ Easing & Bezier Curves
+
+    const val MIN_CLIP_DURATION_SEC = 0.1
+    const val LINKED_ALIGN_TOLERANCE_SEC = 0.15
+
+    data class EasingPreset(
+        val id: String,
+        val label: String,
+        val ease: String,
+        val bezier: List<Double>?
+    )
+
+    /**
+     * Premiere Pro / After Effects documentary easing preset library (14 curves).
+     * `ease = "ease"` activates `TimelineEngine.evalCubicBezier` when 4 bezier coordinates exist.
+     */
+    val DOCUMENTARY_EASINGS: List<EasingPreset> = listOf(
+        EasingPreset(id = "linear", label = "Linear", ease = "linear", bezier = listOf(0.0, 0.0, 1.0, 1.0)),
+        EasingPreset(id = "ease", label = "Ease", ease = "ease", bezier = listOf(0.25, 0.1, 0.25, 1.0)),
+        EasingPreset(id = "ease-in", label = "Ease In", ease = "in", bezier = listOf(0.42, 0.0, 1.0, 1.0)),
+        EasingPreset(id = "ease-out", label = "Ease Out", ease = "out", bezier = listOf(0.0, 0.0, 0.58, 1.0)),
+        EasingPreset(id = "ease-in-out", label = "Ease In-Out", ease = "ease", bezier = listOf(0.42, 0.0, 0.58, 1.0)),
+        EasingPreset(id = "hold", label = "Hold", ease = "hold", bezier = null),
+        EasingPreset(id = "cubic-out", label = "Cubic Out", ease = "ease", bezier = listOf(0.33, 1.0, 0.68, 1.0)),
+        EasingPreset(id = "cubic-io", label = "Cubic I/O", ease = "ease", bezier = listOf(0.65, 0.0, 0.35, 1.0)),
+        EasingPreset(id = "quart-out", label = "Quart Out", ease = "ease", bezier = listOf(0.25, 1.0, 0.5, 1.0)),
+        EasingPreset(id = "expo-out", label = "Expo Out", ease = "ease", bezier = listOf(0.16, 1.0, 0.3, 1.0)),
+        EasingPreset(id = "expo-io", label = "Expo I/O", ease = "ease", bezier = listOf(0.87, 0.0, 0.13, 1.0)),
+        EasingPreset(id = "circ-out", label = "Circ Out", ease = "ease", bezier = listOf(0.0, 0.55, 0.45, 1.0)),
+        EasingPreset(id = "back-out", label = "Back Out", ease = "ease", bezier = listOf(0.34, 1.56, 0.64, 1.0)),
+        EasingPreset(id = "elastic-io", label = "Elastic I/O", ease = "ease", bezier = listOf(0.68, -0.6, 0.32, 1.6))
+    )
+
+    fun applyEasingToClip(clip: TimelineClip, preset: EasingPreset): TimelineClip {
+        val nextBezier = preset.bezier?.takeIf { it.size == 4 }?.let { b ->
+            listOf(
+                b[0].coerceIn(0.0, 1.0),
+                b[1].coerceIn(-0.8, 1.8),
+                b[2].coerceIn(0.0, 1.0),
+                b[3].coerceIn(-0.8, 1.8)
+            )
+        } ?: emptyList()
+        return clip.copy(
+            ease = preset.ease,
+            curveName = preset.label,
+            bezier = nextBezier
+        )
+    }
+
+    /**
+     * Applies custom cubic-bezier control handles to [clip].
+     * Clamps `x1, x2` to `[0.0, 1.0]` and permits `y1, y2` in `[-0.8, 1.8]` for overshoot/anticipation.
+     */
+    fun applyBezierHandles(
+        clip: TimelineClip,
+        x1: Double,
+        y1: Double,
+        x2: Double,
+        y2: Double
+    ): TimelineClip {
+        val cx1 = if (x1.isFinite()) x1.coerceIn(0.0, 1.0) else 0.42
+        val cy1 = if (y1.isFinite()) y1.coerceIn(-0.8, 1.8) else 0.0
+        val cx2 = if (x2.isFinite()) x2.coerceIn(0.0, 1.0) else 0.58
+        val cy2 = if (y2.isFinite()) y2.coerceIn(-0.8, 1.8) else 1.0
+        val matched = DOCUMENTARY_EASINGS.firstOrNull { preset ->
+            val b = preset.bezier
+            b != null && b.size == 4 &&
+                abs(b[0] - cx1) < 0.005 && abs(b[1] - cy1) < 0.005 &&
+                abs(b[2] - cx2) < 0.005 && abs(b[3] - cy2) < 0.005
+        }
+        return clip.copy(
+            ease = "ease",
+            curveName = matched?.label ?: "Custom Bezier",
+            bezier = listOf(cx1, cy1, cx2, cy2)
+        )
+    }
+
+    // ------------------------------------------------------------------ Keyframe Clipboard & Batch
+
+    /** Copies [clip]'s keyframes sorted by time and normalized relative to the first keyframe (`time = 0.0`). */
+    fun copyKeyframes(clip: TimelineClip): List<Keyframe> {
+        if (clip.keyframes.isEmpty()) return emptyList()
+        val sorted = clip.keyframes.sortedBy { it.time }
+        val origin = sorted.first().time
+        return sorted.map { it.copy(time = max(0.0, it.time - origin)) }
+    }
+
+    /**
+     * Inserts or replaces [copied] keyframes shifted to [localTimeSec], clamped to [target]'s duration,
+     * and sorted chronologically. Existing keyframes within `0.005s` of a pasted keyframe are replaced.
+     */
+    fun pasteKeyframesAt(
+        target: TimelineClip,
+        copied: List<Keyframe>,
+        localTimeSec: Double,
+        assetsById: Map<String, MediaAsset>
+    ): TimelineClip {
+        if (copied.isEmpty()) return target
+        val dur = max(MIN_CLIP_DURATION_SEC, TimelineEngine.clipDuration(target, assetsById))
+        val anchor = if (localTimeSec.isFinite()) localTimeSec.coerceIn(0.0, dur) else 0.0
+        val shifted = copied.map { kf ->
+            val raw = if (kf.time.isFinite()) kf.time else 0.0
+            kf.copy(time = (anchor + raw).coerceIn(0.0, dur))
+        }
+        val remaining = target.keyframes.filterNot { existing ->
+            shifted.any { incoming -> abs(incoming.time - existing.time) <= 0.005 }
+        }
+        return target.copy(keyframes = (remaining + shifted).sortedBy { it.time })
+    }
+
+    /** Applies [keysBuilder] across all clips whose id is in [targetIds], keeping keyframes sorted. */
+    fun batchApplyPresetToClips(
+        clips: List<TimelineClip>,
+        targetIds: Set<String>,
+        keysBuilder: (TimelineClip) -> List<Keyframe>
+    ): List<TimelineClip> {
+        if (targetIds.isEmpty()) return clips
+        return clips.map { clip ->
+            if (clip.id in targetIds) {
+                clip.copy(keyframes = keysBuilder(clip).sortedBy { it.time })
+            } else {
+                clip
+            }
+        }
+    }
+
+    /** Deletes the keyframe at [index], or returns [clip] unchanged if out of bounds. */
+    fun deleteKeyframeAt(clip: TimelineClip, index: Int): TimelineClip {
+        if (index !in clip.keyframes.indices) return clip
+        return clip.copy(keyframes = clip.keyframes.filterIndexed { i, _ -> i != index })
+    }
+
+    /** Shifts all keyframes in [clip] by [deltaSec], clamped to `[0, clipDuration]`, and sorted. */
+    fun shiftKeyframes(
+        clip: TimelineClip,
+        deltaSec: Double,
+        assetsById: Map<String, MediaAsset>
+    ): TimelineClip {
+        if (clip.keyframes.isEmpty() || !deltaSec.isFinite()) return clip
+        val dur = max(MIN_CLIP_DURATION_SEC, TimelineEngine.clipDuration(clip, assetsById))
+        val shifted = clip.keyframes
+            .map { kf -> kf.copy(time = (kf.time + deltaSec).coerceIn(0.0, dur)) }
+            .sortedBy { it.time }
+        return clip.copy(keyframes = shifted)
+    }
+
+    // ------------------------------------------------------------------ Extended Magnetic Snap
+
+    /**
+     * Finds the nearest snap target within [thresholdSec] across cross-track clip boundaries,
+     * timeline markers, clip keyframes, and the playhead. Returns `null` if none qualifies.
+     */
+    fun findSnapTargetSecExtended(
+        rawSec: Double,
+        clips: List<TimelineClip>,
+        markers: List<TimelineMarker>,
+        playheadSec: Double,
+        assetsById: Map<String, MediaAsset>,
+        thresholdSec: Double,
+        excludeClipId: String? = null,
+        snapClips: Boolean = true,
+        snapMarkers: Boolean = true,
+        snapKeyframes: Boolean = true,
+        snapPlayhead: Boolean = true
+    ): Double? {
+        if (!rawSec.isFinite() || !thresholdSec.isFinite() || thresholdSec <= 0.0) return null
+        val candidates = mutableListOf<Double>()
+
+        if (snapClips || snapKeyframes) {
+            val resolved = TimelineEngine.starts(clips, assetsById)
+            for (rc in resolved) {
+                if (excludeClipId != null && rc.clip.id == excludeClipId) continue
+                if (snapClips) {
+                    candidates.add(rc.start)
+                    candidates.add(rc.end)
+                }
+                if (snapKeyframes) {
+                    for (kf in rc.clip.keyframes) {
+                        val kfTime = rc.start + kf.time
+                        if (kfTime.isFinite() && kfTime >= rc.start - 1e-4 && kfTime <= rc.end + 1e-4) {
+                            candidates.add(max(0.0, kfTime))
+                        }
+                    }
+                }
+            }
+        }
+
+        if (snapMarkers) {
+            for (marker in markers) {
+                if (marker.time.isFinite() && marker.time >= 0.0) {
+                    candidates.add(marker.time)
+                }
+            }
+        }
+
+        if (snapPlayhead && playheadSec.isFinite() && playheadSec >= 0.0) {
+            candidates.add(playheadSec)
+        }
+
+        var bestTarget: Double? = null
+        var bestDist = Double.MAX_VALUE
+        for (c in candidates) {
+            val dist = abs(c - rawSec)
+            if (dist <= thresholdSec + KEYFRAME_EPS && dist < bestDist) {
+                bestDist = dist
+                bestTarget = c
+            }
+        }
+        return bestTarget
+    }
+
+    // ------------------------------------------------------------------ J-Cut / L-Cut & Linked Selection
+
+    /**
+     * Premiere **J-Cut**: pre-laps [nextAudio] ahead of the video edit by [offsetSec],
+     * clamped safely to timeline `0.0`, audio source `trimIn = 0.0`, and [prevClip] start.
+     * If [prevClip] shares the same track as [nextAudio], trims [prevClip]'s tail to avoid overlap.
+     */
+    fun applyJCut(
+        prevClip: TimelineClip,
+        nextVideo: TimelineClip,
+        nextAudio: TimelineClip?,
+        offsetSec: Double = 0.75,
+        assetsById: Map<String, MediaAsset>
+    ): Triple<TimelineClip, TimelineClip, TimelineClip?> {
+        if (nextAudio == null) return Triple(prevClip, nextVideo, null)
+        val requested = if (offsetSec.isFinite()) max(0.0, offsetSec) else 0.0
+        val audioSpeed = nextAudio.speed.coerceIn(0.25, 4.0)
+        val maxByTimeline = max(0.0, nextAudio.startAt)
+        val maxBySource = max(0.0, nextAudio.trimIn / audioSpeed)
+        val maxByPrevStart = max(0.0, nextAudio.startAt - (prevClip.startAt + MIN_CLIP_DURATION_SEC))
+
+        val sameTrackPrev = prevClip.track == nextAudio.track
+        val maxByPrevLen = if (sameTrackPrev) {
+            val prevDur = TimelineEngine.clipDuration(prevClip, assetsById)
+            max(0.0, prevDur - MIN_CLIP_DURATION_SEC)
+        } else {
+            Double.POSITIVE_INFINITY
+        }
+
+        val actualShift = min(min(requested, maxByTimeline), min(maxBySource, min(maxByPrevStart, maxByPrevLen)))
+            .coerceAtLeast(0.0)
+        if (actualShift <= KEYFRAME_EPS) return Triple(prevClip, nextVideo, nextAudio)
+
+        val updatedAudio = nextAudio.copy(
+            startAt = max(0.0, nextAudio.startAt - actualShift),
+            trimIn = max(0.0, nextAudio.trimIn - actualShift * audioSpeed)
+        )
+        val updatedPrev = if (sameTrackPrev) {
+            val prevSpeed = prevClip.speed.coerceIn(0.25, 4.0)
+            val prevAssetDur = prevClip.assetId?.let { assetsById[it]?.durationSec } ?: max(prevClip.trimOut, 30.0)
+            val prevTrimOut = if (prevClip.trimOut > 0.0) prevClip.trimOut else prevAssetDur
+            val minOut = prevClip.trimIn + MIN_CLIP_DURATION_SEC * prevSpeed
+            prevClip.copy(trimOut = max(minOut, prevTrimOut - actualShift * prevSpeed))
+        } else {
+            prevClip
+        }
+        return Triple(updatedPrev, nextVideo, updatedAudio)
+    }
+
+    /**
+     * Premiere **L-Cut**: extends [prevAudio] past the video edit by [offsetSec],
+     * clamped safely to the audio asset duration and [nextClip] end.
+     * If [nextClip] shares the same track as [prevAudio], trims [nextClip]'s head to avoid overlap.
+     */
+    fun applyLCut(
+        prevVideo: TimelineClip,
+        prevAudio: TimelineClip?,
+        nextClip: TimelineClip,
+        offsetSec: Double = 0.75,
+        assetsById: Map<String, MediaAsset>
+    ): Triple<TimelineClip, TimelineClip?, TimelineClip> {
+        if (prevAudio == null) return Triple(prevVideo, null, nextClip)
+        val requested = if (offsetSec.isFinite()) max(0.0, offsetSec) else 0.0
+        val audioSpeed = prevAudio.speed.coerceIn(0.25, 4.0)
+        val assetDur = prevAudio.assetId?.let { assetsById[it]?.durationSec } ?: max(prevAudio.trimOut, 30.0)
+        val currentTrimOut = if (prevAudio.trimOut > 0.0) prevAudio.trimOut else assetDur
+        val maxByAsset = max(0.0, (assetDur - currentTrimOut) / audioSpeed)
+
+        val prevAudioEnd = prevAudio.startAt + TimelineEngine.clipDuration(prevAudio, assetsById)
+        val nextDur = TimelineEngine.clipDuration(nextClip, assetsById)
+        val nextEnd = nextClip.startAt + nextDur
+        val maxByNextEnd = max(0.0, (nextEnd - MIN_CLIP_DURATION_SEC) - prevAudioEnd)
+
+        val sameTrackNext = nextClip.track == prevAudio.track
+        val maxByNextLen = if (sameTrackNext) {
+            max(0.0, nextDur - MIN_CLIP_DURATION_SEC)
+        } else {
+            Double.POSITIVE_INFINITY
+        }
+
+        val actualShift = min(min(requested, maxByAsset), min(maxByNextEnd, maxByNextLen))
+            .coerceAtLeast(0.0)
+        if (actualShift <= KEYFRAME_EPS) return Triple(prevVideo, prevAudio, nextClip)
+
+        val updatedAudio = prevAudio.copy(
+            trimOut = min(assetDur, currentTrimOut + actualShift * audioSpeed)
+        )
+        val updatedNext = if (sameTrackNext) {
+            val nextSpeed = nextClip.speed.coerceIn(0.25, 4.0)
+            val nextAssetDur = nextClip.assetId?.let { assetsById[it]?.durationSec } ?: max(nextClip.trimOut, 30.0)
+            val nextTrimOut = if (nextClip.trimOut > 0.0) nextClip.trimOut else nextAssetDur
+            val maxIn = max(0.0, nextTrimOut - MIN_CLIP_DURATION_SEC * nextSpeed)
+            nextClip.copy(
+                startAt = nextClip.startAt + actualShift,
+                trimIn = min(maxIn, nextClip.trimIn + actualShift * nextSpeed)
+            )
+        } else {
+            nextClip
+        }
+        return Triple(prevVideo, updatedAudio, updatedNext)
+    }
+
+    /**
+     * Returns the set of clip IDs linked to [clip] (always includes `clip.id`).
+     * Matches visual+audio clips sharing the same `assetId` whose `startAt` values align
+     * within `0.15s` and whose timeline spans overlap.
+     */
+    fun linkedClipIds(
+        clip: TimelineClip,
+        allClips: List<TimelineClip>,
+        assetsById: Map<String, MediaAsset>
+    ): Set<String> {
+        val assetId = clip.assetId ?: return setOf(clip.id)
+        if (!clip.track.isVisual && !clip.track.isAudio) return setOf(clip.id)
+        val clipEnd = clip.startAt + TimelineEngine.clipDuration(clip, assetsById)
+        val result = linkedSetOf(clip.id)
+        val bestPartner = allClips
+            .asSequence()
+            .filter { other ->
+                if (other.id == clip.id || other.assetId != assetId) return@filter false
+                val oppositeTrackKind = (clip.track.isVisual && other.track.isAudio) ||
+                    (clip.track.isAudio && other.track.isVisual)
+                if (!oppositeTrackKind) return@filter false
+                if (abs(other.startAt - clip.startAt) > LINKED_ALIGN_TOLERANCE_SEC + KEYFRAME_EPS) return@filter false
+                val otherEnd = other.startAt + TimelineEngine.clipDuration(other, assetsById)
+                other.startAt < clipEnd && otherEnd > clip.startAt
+            }
+            .minWithOrNull(compareBy({ abs(it.startAt - clip.startAt) }, { it.track.ordinal }))
+        if (bestPartner != null) {
+            result.add(bestPartner.id)
+        }
+        return result
+    }
 }

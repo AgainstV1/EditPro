@@ -1,0 +1,20 @@
+{
+  "format": "editpro-preset",
+  "version": 1,
+  "id": "soft-settle",
+  "label": "Soft Settle",
+  "anchor": "head",
+  "spanSec": 0.9,
+  "keys": [
+    {
+      "at": 0.0,
+      "scale": 108,
+      "opacity": 40
+    },
+    {
+      "at": 1.0,
+      "scale": 100,
+      "opacity": 100
+    }
+  ]
+}

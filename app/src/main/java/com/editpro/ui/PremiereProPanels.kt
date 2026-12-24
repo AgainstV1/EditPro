@@ -52,14 +52,16 @@ import kotlin.math.max
 import kotlin.math.round
 import kotlin.math.roundToInt
 
-/** Premiere Pro marker color palette (6 classic tag colors). */
+/** Premiere Pro marker color palette (8 classic tag colors; indices 0..5 preserved). */
 val PrMarkerColors = listOf(
-    Color(0xFF43C57E), // Green
+    Color(0xFF43C57E), // Green (Chapter)
     Color(0xFF4B96FF), // Blue
-    Color(0xFFE9A93B), // Amber
-    Color(0xFFE05D6F), // Rose
-    Color(0xFF3CC7D6), // Cyan
-    Color(0xFFA97CF8)  // Purple
+    Color(0xFFE9A93B), // Amber (B-Roll)
+    Color(0xFFE05D6F), // Rose (Fact-Check)
+    Color(0xFF3CC7D6), // Cyan (Audio / SFX)
+    Color(0xFFA97CF8), // Purple
+    Color(0xFFF0803C), // Orange
+    Color(0xFFE6E6E8)  // White
 )
 
 fun markerColorFor(state: EditorUiState, timeSec: Double): Color {
@@ -210,11 +212,18 @@ fun PrLumetriScopesCard(
 fun PrMarkersPanel(
     state: EditorUiState,
     vm: EditorViewModel,
+    markerNotesByTimeKey: Map<Long, String> = emptyMap(),
+    chapterMarkerTimeKeys: Set<Long> = emptySet(),
+    onMarkerNoteChange: (Int, String) -> Unit = { _, _ -> },
+    onToggleChapterMarker: (Int) -> Unit = {},
+    onExportChapters: () -> Unit = {},
     onTextFocusChanged: (Boolean) -> Unit
 ) {
     val fps = state.exportSettings.fps
     var editingIndex by remember { mutableStateOf<Int?>(null) }
     var editingText by remember { mutableStateOf("") }
+    var editingNoteIndex by remember { mutableStateOf<Int?>(null) }
+    var editingNoteText by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
@@ -224,12 +233,13 @@ fun PrMarkersPanel(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             PrCompactButton("+ Marker", accent = true) { vm.addMarker() }
             PrCompactButton("Prev") { vm.jumpMarker(-1) }
             PrCompactButton("Next") { vm.jumpMarker(1) }
+            PrCompactButton("Chapters") { onExportChapters() }
             Spacer(Modifier.weight(1f))
             if (state.markers.isNotEmpty()) {
                 PrCompactButton("Clear") { vm.clearMarkers() }
@@ -248,69 +258,140 @@ fun PrMarkersPanel(
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             state.markers.forEachIndexed { idx, marker ->
+                val timeKey = round(marker.time * 1000.0).toLong()
                 val color = markerColorFor(state, marker.time)
                 val isEditing = editingIndex == idx
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                val isEditingNote = editingNoteIndex == idx
+                val isChapter = timeKey in chapterMarkerTimeKeys
+                val note = markerNotesByTimeKey[timeKey].orEmpty()
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(PrTheme.RadiusControl))
                         .background(PrTheme.BgPanelElevated)
-                        .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
+                        .border(PrTheme.Hairline, if (isChapter) PrTheme.RenderGreen.copy(alpha = 0.55f) else PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
                         .clickable { vm.seek(marker.time) }
                         .padding(horizontal = 7.dp, vertical = 5.dp)
                 ) {
-                    // Color tag dot (tap to cycle Premiere marker color)
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(color)
-                            .clickable { vm.cycleMarkerColor(idx) }
-                    )
-                    Text(
-                        formatSmpte(marker.time, fps),
-                        color = PrTheme.BlueTimecode,
-                        fontSize = 9.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    if (isEditing) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        // Color tag dot (tap to cycle Premiere marker color)
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(color)
+                                .clickable { vm.cycleMarkerColor(idx) }
+                        )
+                        Text(
+                            formatSmpte(marker.time, fps),
+                            color = PrTheme.BlueTimecode,
+                            fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        if (isEditing) {
+                            BasicTextField(
+                                value = editingText,
+                                onValueChange = { editingText = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = PrTheme.TextPrimary, fontSize = 10.sp),
+                                cursorBrush = SolidColor(PrTheme.BlueBright),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .background(PrTheme.BgInput, RoundedCornerShape(2.dp))
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                                    .onFocusChanged { f ->
+                                        onTextFocusChanged(f.isFocused)
+                                        if (!f.isFocused && editingIndex == idx) {
+                                            vm.updateMarkerLabel(idx, editingText)
+                                            editingIndex = null
+                                        }
+                                    }
+                            )
+                        } else {
+                            Text(
+                                marker.label,
+                                color = PrTheme.TextPrimary,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        editingIndex = idx
+                                        editingText = marker.label
+                                    }
+                            )
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .height(16.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(if (isChapter) PrTheme.RenderGreen.copy(alpha = 0.25f) else PrTheme.BgControl)
+                                .border(
+                                    0.75.dp,
+                                    if (isChapter) PrTheme.RenderGreen else PrTheme.Border,
+                                    RoundedCornerShape(3.dp)
+                                )
+                                .clickable { onToggleChapterMarker(idx) }
+                                .padding(horizontal = 4.dp)
+                        ) {
+                            Text(
+                                "CH",
+                                color = if (isChapter) PrTheme.RenderGreen else PrTheme.TextMuted,
+                                fontSize = 7.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                        PrIconTap(PrIcon.TRASH, tint = PrTheme.TextMuted, size = 10.dp) {
+                            vm.deleteMarker(idx)
+                        }
+                    }
+
+                    // Inline marker note row
+                    if (isEditingNote) {
                         BasicTextField(
-                            value = editingText,
-                            onValueChange = { editingText = it },
+                            value = editingNoteText,
+                            onValueChange = { editingNoteText = it },
                             singleLine = true,
-                            textStyle = TextStyle(color = PrTheme.TextPrimary, fontSize = 10.sp),
+                            textStyle = TextStyle(color = PrTheme.TextSecondary, fontSize = 9.sp),
                             cursorBrush = SolidColor(PrTheme.BlueBright),
                             modifier = Modifier
-                                .weight(1f)
-                                .background(PrTheme.BgInput, RoundedCornerShape(2.dp))
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                                .fillMaxWidth()
+                                .background(PrTheme.BgInput, RoundedCornerShape(3.dp))
+                                .border(PrTheme.Hairline, PrTheme.BorderFocus, RoundedCornerShape(3.dp))
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
                                 .onFocusChanged { f ->
                                     onTextFocusChanged(f.isFocused)
-                                    if (!f.isFocused && editingIndex == idx) {
-                                        vm.updateMarkerLabel(idx, editingText)
-                                        editingIndex = null
+                                    if (!f.isFocused && editingNoteIndex == idx) {
+                                        onMarkerNoteChange(idx, editingNoteText)
+                                        editingNoteIndex = null
                                     }
                                 }
                         )
                     } else {
                         Text(
-                            marker.label,
-                            color = PrTheme.TextPrimary,
-                            fontSize = 10.sp,
+                            if (note.isNotBlank()) note else "Add note...",
+                            color = if (note.isNotBlank()) PrTheme.TextSecondary else PrTheme.TextDim,
+                            fontSize = 8.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
-                                .weight(1f)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(2.dp))
                                 .clickable {
-                                    editingIndex = idx
-                                    editingText = marker.label
+                                    editingNoteIndex = idx
+                                    editingNoteText = note
                                 }
+                                .padding(horizontal = 16.dp, vertical = 1.dp)
                         )
-                    }
-                    PrIconTap(PrIcon.TRASH, tint = PrTheme.TextMuted, size = 10.dp) {
-                        vm.deleteMarker(idx)
                     }
                 }
             }
@@ -471,6 +552,179 @@ fun PrSpeedDurationDialog(
                 PrCompactButton("Apply", accent = true) {
                     vm.setClipSpeed(clip.id, speedPct / 100.0)
                     onDismiss()
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Searchable Keyboard & Workflow Shortcuts Dialog
+// (Placed here so PremierePanels.kt stays untouched; final-integrator swaps call site)
+// ---------------------------------------------------------------------------
+
+@Composable
+fun PrSearchableShortcutsDialog(
+    onDismiss: () -> Unit,
+    extraGroups: List<PremiereShortcutReference.Group> = emptyList()
+) {
+    var query by remember { mutableStateOf("") }
+    val allGroups = remember(extraGroups) { PremiereShortcutReference.groups + extraGroups }
+    val trimmed = query.trim().lowercase()
+    val filteredGroups = remember(allGroups, trimmed) {
+        if (trimmed.isEmpty()) {
+            allGroups
+        } else {
+            allGroups.mapNotNull { grp ->
+                val matchesTitle = grp.title.lowercase().contains(trimmed)
+                val entries = if (matchesTitle) {
+                    grp.entries
+                } else {
+                    grp.entries.filter {
+                        it.action.lowercase().contains(trimmed) ||
+                            it.keys.lowercase().contains(trimmed)
+                    }
+                }
+                if (entries.isEmpty()) null else grp.copy(entries = entries)
+            }
+        }
+    }
+    val totalCount = remember(filteredGroups) { filteredGroups.sumOf { it.entries.size } }
+
+    Dialog(onDismissRequest = onDismiss) {
+        val shape = RoundedCornerShape(PrTheme.RadiusMenu)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(PrTheme.BgMenuFrosted)
+                .border(PrTheme.Hairline, PrTheme.MenuBorder, shape)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                EdLogoBadge(size = 18.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "Shortcuts",
+                    color = PrTheme.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    "$totalCount",
+                    color = PrTheme.TextDim,
+                    fontSize = 9.5.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "Close",
+                    color = PrTheme.BlueTimecode,
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(PrTheme.RadiusControl))
+                        .clickable(onClick = onDismiss)
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                )
+            }
+
+            // Live search filter box
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(PrTheme.RadiusControl))
+                    .background(PrTheme.BgInput)
+                    .border(PrTheme.Hairline, PrTheme.Border, RoundedCornerShape(PrTheme.RadiusControl))
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                PrGlyph(PrIcon.SEARCH, tint = PrTheme.TextMuted, size = 12.dp)
+                Box(modifier = Modifier.weight(1f)) {
+                    if (query.isEmpty()) {
+                        Text(
+                            "Filter shortcuts or keys...",
+                            color = PrTheme.TextDim,
+                            fontSize = 10.5.sp
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = PrTheme.TextPrimary, fontSize = 10.5.sp),
+                        cursorBrush = SolidColor(PrTheme.BlueBright),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    Text(
+                        "Clear",
+                        color = PrTheme.TextMuted,
+                        fontSize = 9.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .clickable { query = "" }
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
+            }
+
+            Box(Modifier.fillMaxWidth().height(PrTheme.Hairline).background(PrTheme.MenuBorder))
+
+            if (filteredGroups.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(120.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("No matching shortcuts", color = PrTheme.TextMuted, fontSize = 10.5.sp)
+                }
+            } else {
+                Column(
+                    modifier = Modifier.height(340.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    filteredGroups.forEach { grp ->
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                grp.title.uppercase(),
+                                color = PrTheme.BlueTimecode,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.6.sp
+                            )
+                            grp.entries.forEach { entry ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        entry.action,
+                                        color = PrTheme.TextSecondary,
+                                        fontSize = 10.5.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(PrTheme.BgControl)
+                                            .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(4.dp))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            formatShortcutHint(entry.keys),
+                                            color = PrTheme.TextPrimary,
+                                            fontSize = 9.5.sp,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
