@@ -33,7 +33,7 @@ jobs:
         run: ./gradlew --no-daemon testDebugUnitTest
 
       - name: Assemble debug APK
-        run: ./gradlew --no-daemon assembleDebug
+        run: ./gradlew --no-daemon -PversionCode=${{ github.run_number }} assembleDebug
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -50,7 +50,7 @@ jobs:
           if-no-files-found: error
 
       - name: Assemble fast APK
-        run: ./gradlew --no-daemon assembleFast
+        run: ./gradlew --no-daemon -PversionCode=${{ github.run_number }} assembleFast
 
       - uses: actions/upload-artifact@v4
         with:

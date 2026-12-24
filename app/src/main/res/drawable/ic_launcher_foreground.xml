@@ -6,8 +6,8 @@
     android:viewportHeight="108">
     <!-- Subtle inner border frame -->
     <path
-        android:pathData="M24,18h60a6,6 0 0 1 6,6v60a6,6 0 0 1 -6,6h-60a6,6 0 0 1 -6,-6v-60a6,6 0 0 1 6,-6z"
-        android:strokeWidth="3.5"
+        android:pathData="M22,10h64a12,12 0 0 1 12,12v64a12,12 0 0 1 -12,12h-64a12,12 0 0 1 -12,-12v-64a12,12 0 0 1 12,-12z"
+        android:strokeWidth="4.5"
         android:strokeColor="#D6DAE0"
         android:fillColor="#00000000" />
     <!-- Bold geometric "E" -->

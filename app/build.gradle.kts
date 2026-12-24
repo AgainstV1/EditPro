@@ -11,14 +11,27 @@ android {
         applicationId = "com.editpro"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        // CI passes -PversionCode=<run number> so each build installs over the last one.
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+        versionName = "0.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    // One fixed key for every build, so an APK installs straight over the previous one.
+    // Generated once and committed; the app is personal and the repo is public.
+    signingConfigs {
+        create("editpro") {
+            storeFile = rootProject.file("signing/editpro-release.p12")
+            storePassword = "editpro-release-key"
+            keyAlias = "editpro"
+            keyPassword = "editpro-release-key"
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("editpro")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -27,7 +40,7 @@ android {
     buildTypes {
         create("fast") {
             initWith(getByName("release"))
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("editpro")
             applicationIdSuffix = ".fast"
             matchingFallbacks += "release"
         }
