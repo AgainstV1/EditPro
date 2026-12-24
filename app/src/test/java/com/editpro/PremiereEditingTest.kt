@@ -471,4 +471,13 @@ class PremiereEditingTest {
         assertNull(mapPremiereShortcut("]", textFieldFocused = true))
         assertNull(mapPremiereShortcut("f9", textFieldFocused = true))
     }
+
+    @Test
+    fun `maps marker navigation and speed duration shortcuts`() {
+        assertEquals(PremiereCommand.NextMarker, mapPremiereShortcut("m", shift = true))
+        assertEquals(PremiereCommand.PrevMarker, mapPremiereShortcut("m", ctrl = true, shift = true))
+        assertEquals(PremiereCommand.SpeedDuration, mapPremiereShortcut("r", ctrl = true))
+        assertNull(mapPremiereShortcut("m", shift = true, textFieldFocused = true))
+        assertNull(mapPremiereShortcut("r", ctrl = true, textFieldFocused = true))
+    }
 }

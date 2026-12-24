@@ -390,7 +390,7 @@ fun PrTimelinePanel(
             Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 // Left column: Blue Timecode + Toolbar + Track Headers
                 Column(modifier = Modifier.width(headerWidth).fillMaxHeight().background(PrTheme.BgTrackHeader)) {
-                    // Timecode readout cell
+                    // Timecode readout cell (isolated playhead subscription for 90Hz)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -398,10 +398,10 @@ fun PrTimelinePanel(
                             .padding(horizontal = 6.dp),
                         contentAlignment = Alignment.CenterStart
                     ) {
-                        Text(
-                            formatSmpte(state.playheadSec, state.exportSettings.fps),
-                            style = if (compact) PrTheme.TimecodeMedium else PrTheme.TimecodeLarge,
-                            maxLines = 1
+                        PrLiveTimecode(
+                            playheadFlow = vm.playhead,
+                            fps = state.exportSettings.fps,
+                            compact = compact
                         )
                     }
                     // Timeline quick tools row
@@ -639,7 +639,7 @@ fun PrTimelinePanel(
                                             lineTo(0f, size.height * 0.6f)
                                             close()
                                         }
-                                        drawPath(p, Color(0xFF43C57E))
+                                        drawPath(p, markerColorFor(state, marker.time))
                                     }
                                 }
                             }
@@ -961,37 +961,13 @@ fun PrTimelinePanel(
                         }
                     }
 
-                    // Blue Vertical Playhead + Classic Flat-Top Pentagon Handle (GPU-composited translationX for 90Hz)
-                    val playheadPx = with(density) { (state.playheadSec * pxPerSec).dp.toPx() - hScroll.value }
-                    val pentagonPath = remember { Path() }
-                    val headTopPx = if (compact) 34f else 36f
-                    val headWPx = with(density) { 12.dp.toPx() }
-                    val headHPx = with(density) { 13.dp.toPx() }
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .width(14.dp)
-                            .graphicsLayer {
-                                translationX = playheadPx - size.width / 2f
-                            }
-                    ) {
-                        val cx = size.width / 2f
-                        drawRect(Color(0x88000000), Offset(cx - 1.5f, 0f), Size(3f, size.height))
-                        drawRect(PrTheme.BlueBright, Offset(cx - 0.5f, 0f), Size(1.2f, size.height))
-                        val left = cx - headWPx / 2f
-                        val right = cx + headWPx / 2f
-                        val midY = headTopPx + headHPx * 0.58f
-                        val botY = headTopPx + headHPx
-                        pentagonPath.reset()
-                        pentagonPath.moveTo(left, headTopPx)
-                        pentagonPath.lineTo(right, headTopPx)
-                        pentagonPath.lineTo(right, midY)
-                        pentagonPath.lineTo(cx, botY)
-                        pentagonPath.lineTo(left, midY)
-                        pentagonPath.close()
-                        drawPath(pentagonPath, PrTheme.BlueTimecode)
-                        drawPath(pentagonPath, Color(0x66000000), style = Stroke(width = 1f))
-                    }
+                    // Blue Vertical Playhead + Classic Flat-Top Pentagon Handle (isolated 90Hz GPU layer)
+                    PrLivePlayheadOverlay(
+                        playheadFlow = vm.playhead,
+                        pxPerSec = pxPerSec,
+                        hScrollValue = hScroll.value,
+                        compact = compact
+                    )
                 }
             }
 
@@ -1898,5 +1874,60 @@ private fun PrMeterChannelBar(fraction: Float, modifier: Modifier = Modifier) {
             topLeft = Offset(0f, top),
             size = Size(size.width, barH)
         )
+    }
+}
+
+@Composable
+internal fun PrLiveTimecode(
+    playheadFlow: kotlinx.coroutines.flow.StateFlow<Double>,
+    fps: Int,
+    compact: Boolean
+) {
+    val sec by playheadFlow.collectAsState()
+    Text(
+        formatSmpte(sec, fps),
+        style = if (compact) PrTheme.TimecodeMedium else PrTheme.TimecodeLarge,
+        maxLines = 1
+    )
+}
+
+@Composable
+private fun PrLivePlayheadOverlay(
+    playheadFlow: kotlinx.coroutines.flow.StateFlow<Double>,
+    pxPerSec: Float,
+    hScrollValue: Int,
+    compact: Boolean
+) {
+    val sec by playheadFlow.collectAsState()
+    val density = LocalDensity.current
+    val playheadPx = with(density) { (sec * pxPerSec).dp.toPx() - hScrollValue }
+    val pentagonPath = remember { Path() }
+    val headTopPx = if (compact) 34f else 36f
+    val headWPx = with(density) { 12.dp.toPx() }
+    val headHPx = with(density) { 13.dp.toPx() }
+    Canvas(
+        modifier = Modifier
+            .fillMaxHeight()
+            .width(14.dp)
+            .graphicsLayer {
+                translationX = playheadPx - size.width / 2f
+            }
+    ) {
+        val cx = size.width / 2f
+        drawRect(Color(0x88000000), Offset(cx - 1.5f, 0f), Size(3f, size.height))
+        drawRect(PrTheme.BlueBright, Offset(cx - 0.5f, 0f), Size(1.2f, size.height))
+        val left = cx - headWPx / 2f
+        val right = cx + headWPx / 2f
+        val midY = headTopPx + headHPx * 0.58f
+        val botY = headTopPx + headHPx
+        pentagonPath.reset()
+        pentagonPath.moveTo(left, headTopPx)
+        pentagonPath.lineTo(right, headTopPx)
+        pentagonPath.lineTo(right, midY)
+        pentagonPath.lineTo(cx, botY)
+        pentagonPath.lineTo(left, midY)
+        pentagonPath.close()
+        drawPath(pentagonPath, PrTheme.BlueTimecode)
+        drawPath(pentagonPath, Color(0x66000000), style = Stroke(width = 1f))
     }
 }

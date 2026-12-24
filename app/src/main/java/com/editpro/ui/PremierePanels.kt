@@ -1290,6 +1290,7 @@ private fun PrEffectListItem(name: String, meta: String, active: Boolean, onClic
 fun PrLumetriPanel(
     state: EditorUiState,
     vm: EditorViewModel,
+    scopesData: com.editpro.gpu.LumetriScopesMath.ScopeData = com.editpro.gpu.LumetriScopesMath.ScopeData.EMPTY,
     onTextFocusChanged: (Boolean) -> Unit = {}
 ) {
     val clip = state.selectedClip
@@ -1306,9 +1307,10 @@ fun PrLumetriPanel(
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        // Premiere Lumetri target chip
+        // Premiere Lumetri target chip + Compare + Scopes toggle
         Row(
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(PrTheme.RadiusControl))
@@ -1317,17 +1319,27 @@ fun PrLumetriPanel(
                 .padding(horizontal = 7.dp, vertical = 4.dp)
         ) {
             Text(
-                text = clip?.let { "Sequence · ${it.label}" } ?: "No clip selected",
+                text = clip?.let { it.label } ?: "No clip",
                 color = PrTheme.TextPrimary,
                 fontSize = 10.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            PrToggleChip("Cmp", state.compareEnabled) { vm.toggleCompare() }
+            PrToggleChip("Scopes", state.scopesEnabled) { vm.toggleScopes() }
             PrIconTap(PrIcon.RESET, tint = PrTheme.TextMuted, size = 11.dp) {
                 vm.resetClipColor()
                 vm.setLook(null)
             }
+        }
+
+        if (state.scopesEnabled) {
+            PrLumetriScopesCard(
+                scopesData = scopesData,
+                mode = state.scopesMode,
+                onModeChange = { vm.setScopesMode(it) }
+            )
         }
 
         // Creative Look Dropdown (wired to real EffectLibrary JSON looks!)
@@ -2019,12 +2031,12 @@ private fun PrParamRow(
 }
 
 @Composable
-private fun PrParamRow(label: String, value: String, slider: @Composable () -> Unit) {
+internal fun PrParamRow(label: String, value: String, slider: @Composable () -> Unit) {
     PrParamRow(label = label, hotText = { Text(value, style = PrTheme.ValueReadout) }, slider = slider)
 }
 
 @Composable
-private fun PrSlimSlider(value: Float, range: ClosedFloatingPointRange<Float>, onValueChange: (Float) -> Unit) {
+internal fun PrSlimSlider(value: Float, range: ClosedFloatingPointRange<Float>, onValueChange: (Float) -> Unit) {
     Slider(
         value = value.coerceIn(range.start, range.endInclusive),
         onValueChange = onValueChange,

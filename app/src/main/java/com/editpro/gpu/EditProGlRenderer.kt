@@ -197,7 +197,7 @@ class EditProGlRenderer {
                 val dx = transition.num("dx", -1.0).toFloat()
                 val dy = transition.num("dy", 0.0).toFloat()
                 if (outgoing != null) drawClip(viewportW, viewportH, outgoing, tx = dx * p, ty = dy * p, grade = grade, useSecondaryTexture = false)
-                if (incoming != null) drawClip(viewportW, viewportH, incoming, tx = dx * (1f - p), ty = dy * (1f - p), grade = grade, useSecondaryTexture = true)
+                if (incoming != null) drawClip(viewportW, viewportH, incoming, tx = -dx * (1f - p), ty = -dy * (1f - p), grade = grade, useSecondaryTexture = true)
             }
             TransitionKind.ZOOM -> {
                 val from = transition.num("fromScale", 0.72).toFloat()
