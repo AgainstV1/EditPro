@@ -90,7 +90,7 @@ fun GpuPreviewView(
         compareEnabled,
         compareSplitX,
         scopesEnabled,
-        state.playheadSec
+        if (playheadFlow == null) state.playheadSec else 0.0
     ) {
         val tSec = playheadFlow?.value ?: state.playheadSec
         controller.submitRequest(
@@ -170,9 +170,21 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
     private var surfaceW = 1
     private var surfaceH = 1
 
+    private data class PrefetchRequest(
+        val state: EditorUiState,
+        val futureSec: Double,
+        val previewScale: Float
+    )
+
+    private val released = AtomicBoolean(false)
+
     // Single-slot conflated decode request so rapid 90Hz playhead ticks never cancel in-flight decodes
     private val pendingRequest = AtomicReference<PrepareRequest?>(null)
     private val decodeScheduled = AtomicBoolean(false)
+
+    // Single-slot coalesced prefetch so playback never builds an unbounded backlog of stale decodes
+    private val pendingPrefetch = AtomicReference<PrefetchRequest?>(null)
+    private val prefetchScheduled = AtomicBoolean(false)
 
     // Single-slot coalesced latest frame so rapid scrubbing drops stale frames instead of queueing
     private val pendingFrame = AtomicReference<PreparedFrame?>(null)
@@ -180,20 +192,37 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
     @Volatile
     private var lastSubmittedFrame: PreparedFrame = PreparedFrame.Empty
 
-    // Persistent retriever cache (never recreate MediaMetadataRetriever per frame)
+    // Persistent retriever & decoder caches (never recreate per frame)
     private val retrievers = mutableMapOf<String, MediaMetadataRetriever>()
     private val decoders = mutableMapOf<String, VideoFrameDecoder>()
-    private val imageCache = mutableMapOf<String, Bitmap>()
+    private val failedDecoders = mutableSetOf<String>()
     private val colorCache = mutableMapOf<String, FloatArray>()
 
-    // Byte-bounded LRU cache for decoded video preview frames (~24 MB budget)
-    private val maxCacheBytes = 24L * 1024L * 1024L
+    // Reusable pixel buffer for Lumetri scopes sampling (avoids per-update IntArray allocation)
+    private val scopePixels = IntArray(96 * 54)
+
+    // Adaptive heap-based byte budgets for decoded video frames and downsampled still images
+    private val heapBytes = Runtime.getRuntime().maxMemory().coerceAtLeast(64L * 1024L * 1024L)
+    private val maxCacheBytes = (heapBytes / 8L).coerceIn(16L * 1024L * 1024L, 64L * 1024L * 1024L)
+    private val maxImageCacheBytes = (heapBytes / 10L).coerceIn(12L * 1024L * 1024L, 48L * 1024L * 1024L)
+
     private var cachedBytes = 0L
     private val videoFrameCache = object : LinkedHashMap<String, Bitmap>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean {
             if (eldest != null && cachedBytes > maxCacheBytes && size > 4) {
                 cachedBytes -= eldest.value.allocationByteCount.toLong()
                 // Do not aggressively recycle synchronously while GL may still be reading it
+                return true
+            }
+            return false
+        }
+    }
+
+    private var cachedImageBytes = 0L
+    private val imageCache = object : LinkedHashMap<String, Bitmap>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean {
+            if (eldest != null && cachedImageBytes > maxImageCacheBytes && size > 2) {
+                cachedImageBytes -= eldest.value.allocationByteCount.toLong()
                 return true
             }
             return false
@@ -253,6 +282,7 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
         scopesEnabled: Boolean,
         onScopesUpdated: (LumetriScopesMath.ScopeData) -> Unit
     ) {
+        if (released.get()) return
         compareEnabledFlag = compareEnabled
         compareSplitXFlag = compareSplitX
         pendingRequest.set(
@@ -274,40 +304,45 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
     }
 
     private fun scheduleDecode() {
+        if (released.get()) return
         if (!decodeScheduled.compareAndSet(false, true)) return
-        decodeExecutor.execute {
-            try {
-                while (true) {
-                    val req = pendingRequest.getAndSet(null) ?: break
-                    val frame = runCatching {
-                        prepareFrame(
-                            req.state,
-                            req.playheadSec,
-                            req.activeLook,
-                            req.activeTransition,
-                            req.activeSimpleTransition,
-                            req.previewScale
-                        )
-                    }.getOrDefault(PreparedFrame.Empty)
-                    renderFrame(frame)
-                    if (req.scopesEnabled) {
-                        val nowMs = System.currentTimeMillis()
-                        if (nowMs - lastScopesMs >= 120L) {
-                            lastScopesMs = nowMs
-                            sampleScopes(frame, req.onScopesUpdated)
+        try {
+            decodeExecutor.execute {
+                try {
+                    while (!released.get()) {
+                        val req = pendingRequest.getAndSet(null) ?: break
+                        val frame = runCatching {
+                            prepareFrame(
+                                req.state,
+                                req.playheadSec,
+                                req.activeLook,
+                                req.activeTransition,
+                                req.activeSimpleTransition,
+                                req.previewScale
+                            )
+                        }.getOrDefault(PreparedFrame.Empty)
+                        renderFrame(frame)
+                        if (req.scopesEnabled) {
+                            val nowMs = System.currentTimeMillis()
+                            if (nowMs - lastScopesMs >= 120L) {
+                                lastScopesMs = nowMs
+                                sampleScopes(frame, req.onScopesUpdated)
+                            }
+                        }
+                        if (req.state.isPlaying && req.playbackRate != 0.0 && pendingRequest.get() == null) {
+                            val step = (if (req.playbackRate > 0) 0.066 else -0.066) * abs(req.playbackRate).coerceIn(1.0, 2.0)
+                            schedulePrefetch(req.state, req.playheadSec + step, req.previewScale)
                         }
                     }
-                    if (req.state.isPlaying && req.playbackRate != 0.0) {
-                        val step = (if (req.playbackRate > 0) 0.066 else -0.066) * abs(req.playbackRate).coerceIn(1.0, 2.0)
-                        schedulePrefetch(req.state, req.playheadSec + step, req.previewScale)
+                } finally {
+                    decodeScheduled.set(false)
+                    if (!released.get() && pendingRequest.get() != null) {
+                        scheduleDecode()
                     }
                 }
-            } finally {
-                decodeScheduled.set(false)
-                if (pendingRequest.get() != null) {
-                    scheduleDecode()
-                }
             }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            decodeScheduled.set(false)
         }
     }
 
@@ -324,9 +359,8 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
             val tw = 96
             val th = 54
             val scaled = Bitmap.createScaledBitmap(safe, tw, th, false)
-            val pixels = IntArray(tw * th)
-            scaled.getPixels(pixels, 0, tw, 0, 0, tw, th)
-            val data = LumetriScopesMath.analyzeArgb(pixels, tw, th)
+            scaled.getPixels(scopePixels, 0, tw, 0, 0, tw, th)
+            val data = LumetriScopesMath.analyzeArgb(scopePixels, tw, th)
             if (scaled !== safe) scaled.recycle()
             if (safe !== bmp) safe.recycle()
             onScopesUpdated(data)
@@ -438,15 +472,36 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
     }
 
     fun schedulePrefetch(state: EditorUiState, futureSec: Double, previewScale: Float) {
-        if (futureSec < 0.0 || futureSec > state.durationSec) return
-        val maxW = targetDecodeWidth(previewScale)
-        prefetchExecutor.execute {
-            runCatching {
-                val started = state.resolvedClips
-                val visual = TimelineEngine.activeVisualLayers(started, futureSec, state.trackStates).lastOrNull()
-                    ?: return@execute
-                loadPreviewBitmap(visual, futureSec, state.assetsById, maxW, exactFrame = false)
+        if (released.get() || futureSec < 0.0 || futureSec > state.durationSec) return
+        pendingPrefetch.set(PrefetchRequest(state, futureSec, previewScale))
+        if (!prefetchScheduled.compareAndSet(false, true)) return
+        try {
+            prefetchExecutor.execute {
+                try {
+                    while (!released.get()) {
+                        val req = pendingPrefetch.getAndSet(null) ?: break
+                        // Never race active playback/scrubbing decodes on the same VideoFrameDecoder
+                        if (decodeScheduled.get() || pendingRequest.get() != null) break
+                        runCatching {
+                            val maxW = targetDecodeWidth(req.previewScale)
+                            val visual = TimelineEngine.activeVisualLayers(
+                                req.state.resolvedClips,
+                                req.futureSec,
+                                req.state.trackStates
+                            ).lastOrNull() ?: return@runCatching
+                            loadPreviewBitmap(visual, req.futureSec, req.state.assetsById, maxW, exactFrame = false, isPrefetch = true)
+                        }
+                    }
+                } finally {
+                    prefetchScheduled.set(false)
+                    if (!released.get() && pendingPrefetch.get() != null && !decodeScheduled.get()) {
+                        val next = pendingPrefetch.getAndSet(null)
+                        if (next != null) schedulePrefetch(next.state, next.futureSec, next.previewScale)
+                    }
+                }
             }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            prefetchScheduled.set(false)
         }
     }
 
@@ -456,73 +511,139 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
         else -> 1280
     }
 
+    private fun decodeSampledImage(path: String, maxDim: Int): Bitmap? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            val srcW = bounds.outWidth
+            val srcH = bounds.outHeight
+            if (srcW <= 0 || srcH <= 0) return null
+            var sample = 1
+            while (srcW / sample > maxDim * 2 || srcH / sample > maxDim * 2) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            BitmapFactory.decodeFile(path, opts)
+        } catch (_: OutOfMemoryError) {
+            evictCaches()
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun evictCaches() {
+        synchronized(videoFrameCache) {
+            videoFrameCache.clear()
+            cachedBytes = 0L
+        }
+        synchronized(imageCache) {
+            imageCache.clear()
+            cachedImageBytes = 0L
+        }
+    }
+
     private fun loadPreviewBitmap(
         rc: ResolvedClip,
         tSec: Double,
         assetsById: Map<String, MediaAsset>,
         maxWidth: Int,
-        exactFrame: Boolean = false
+        exactFrame: Boolean = false,
+        isPrefetch: Boolean = false
     ): Bitmap? {
         val asset = rc.clip.assetId?.let { assetsById[it] } ?: return null
         val path = asset.localPath ?: return null
         if (!File(path).exists()) return null
-        return when (asset.kind) {
-            AssetKind.IMAGE -> synchronized(imageCache) {
-                imageCache.getOrPut(asset.id) {
-                    BitmapFactory.decodeFile(path) ?: return null
-                }
-            }
-            AssetKind.VIDEO -> {
-                val localT = (tSec - rc.start).coerceAtLeast(0.0)
-                val targetUs = max(0L, ((rc.clip.trimIn + localT * rc.clip.speed) * 1_000_000.0).toLong())
-                // ~90 fps buckets. The old 33 ms bucket capped the preview at 30 fps, so a 90 Hz
-                // panel could never show more than 30 distinct frames per second.
-                val bucketUs = (targetUs / 11_000L) * 11_000L
-
-                // Sequential MediaCodec decode first: MediaMetadataRetriever snaps to keyframes
-                // (visible jumps) or re-seeks per frame (too slow). Retriever stays as fallback.
-                val codecFrame = runCatching {
-                    synchronized(decoders) { decoders.getOrPut(asset.id) { VideoFrameDecoder(path) } }
-                        .frameAt(bucketUs, maxWidth)
-                }.getOrNull()
-                if (codecFrame != null) return codecFrame
-
-                val modeTag = if (exactFrame) "E" else "S"
-                val cacheKey = "${asset.id}:$bucketUs:$maxWidth:$modeTag"
-
-                synchronized(videoFrameCache) {
-                    videoFrameCache[cacheKey]?.takeUnless { it.isRecycled }?.let { return it }
-                    // Also reuse exact frame if already cached when asking for sync
-                    if (!exactFrame) {
-                        videoFrameCache["${asset.id}:$bucketUs:$maxWidth:E"]?.takeUnless { it.isRecycled }?.let { return it }
+        return try {
+            when (asset.kind) {
+                AssetKind.IMAGE -> {
+                    val imgKey = "${asset.id}:$maxWidth"
+                    synchronized(imageCache) {
+                        imageCache[imgKey]?.takeUnless { it.isRecycled }?.let { return it }
                     }
-                }
-
-                val decoded = synchronized(retrievers) {
-                    val ret = retrievers.getOrPut(asset.id) {
-                        MediaMetadataRetriever().apply { setDataSource(path) }
+                    val decoded = decodeSampledImage(path, maxWidth) ?: return null
+                    synchronized(imageCache) {
+                        val prev = imageCache.put(imgKey, decoded)
+                        if (prev != null) cachedImageBytes -= prev.allocationByteCount.toLong()
+                        cachedImageBytes += decoded.allocationByteCount.toLong()
                     }
-                    val opt = if (exactFrame) MediaMetadataRetriever.OPTION_CLOSEST else MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-                    runCatching {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && maxWidth < 1280) {
-                            val maxH = (maxWidth * 9f / 16f).roundToInt().coerceAtLeast(180)
-                            ret.getScaledFrameAtTime(bucketUs, opt, maxWidth, maxH)
-                        } else {
-                            ret.getFrameAtTime(bucketUs, opt)
+                    decoded
+                }
+                AssetKind.VIDEO -> {
+                    val localT = (tSec - rc.start).coerceAtLeast(0.0)
+                    val targetUs = max(0L, ((rc.clip.trimIn + localT * rc.clip.speed) * 1_000_000.0).toLong())
+                    // ~90 fps buckets so high-refresh panels receive smooth frame cadence
+                    val bucketUs = (targetUs / 11_000L) * 11_000L
+                    val modeTag = if (exactFrame) "E" else "S"
+                    val cacheKey = "${asset.id}:$bucketUs:$maxWidth:$modeTag"
+
+                    synchronized(videoFrameCache) {
+                        videoFrameCache[cacheKey]?.takeUnless { it.isRecycled }?.let { return it }
+                        if (!exactFrame) {
+                            videoFrameCache["${asset.id}:$bucketUs:$maxWidth:E"]?.takeUnless { it.isRecycled }?.let { return it }
                         }
-                    }.getOrNull() ?: if (exactFrame) {
-                        runCatching { ret.getFrameAtTime(bucketUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) }.getOrNull()
-                    } else null
-                } ?: return null
+                    }
 
-                synchronized(videoFrameCache) {
-                    val prev = videoFrameCache.put(cacheKey, decoded)
-                    if (prev != null) cachedBytes -= prev.allocationByteCount.toLong()
-                    cachedBytes += decoded.allocationByteCount.toLong()
+                    // Sequential MediaCodec decode first unless circuit breaker already tripped for this asset.
+                    val codecUnavailable = synchronized(failedDecoders) { asset.id in failedDecoders }
+                    if (!codecUnavailable) {
+                        val decoder = synchronized(decoders) {
+                            decoders.getOrPut(asset.id) { VideoFrameDecoder(path) }
+                        }
+                        val waitMs = when {
+                            isPrefetch -> 120L
+                            exactFrame -> 550L
+                            else -> 160L
+                        }
+                        val codecFrame = runCatching {
+                            decoder.frameAt(bucketUs, maxWidth, waitMs)
+                        }.getOrNull()
+                        if (decoder.isUnavailable) {
+                            synchronized(failedDecoders) { failedDecoders.add(asset.id) }
+                            synchronized(decoders) { decoders.remove(asset.id)?.release() }
+                        }
+                        if (codecFrame != null && !codecFrame.isRecycled) {
+                            synchronized(videoFrameCache) {
+                                val prev = videoFrameCache.put(cacheKey, codecFrame)
+                                if (prev != null) cachedBytes -= prev.allocationByteCount.toLong()
+                                cachedBytes += codecFrame.allocationByteCount.toLong()
+                            }
+                            return codecFrame
+                        }
+                    }
+
+                    val decoded = synchronized(retrievers) {
+                        val ret = retrievers.getOrPut(asset.id) {
+                            MediaMetadataRetriever().apply { setDataSource(path) }
+                        }
+                        val opt = if (exactFrame) MediaMetadataRetriever.OPTION_CLOSEST else MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                        runCatching {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && maxWidth < 1280) {
+                                val maxH = (maxWidth * 9f / 16f).roundToInt().coerceAtLeast(180)
+                                ret.getScaledFrameAtTime(bucketUs, opt, maxWidth, maxH)
+                            } else {
+                                ret.getFrameAtTime(bucketUs, opt)
+                            }
+                        }.getOrNull() ?: if (exactFrame) {
+                            runCatching { ret.getFrameAtTime(bucketUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) }.getOrNull()
+                        } else null
+                    } ?: return null
+
+                    synchronized(videoFrameCache) {
+                        val prev = videoFrameCache.put(cacheKey, decoded)
+                        if (prev != null) cachedBytes -= prev.allocationByteCount.toLong()
+                        cachedBytes += decoded.allocationByteCount.toLong()
+                    }
+                    decoded
                 }
-                decoded
+                else -> null
             }
-            else -> null
+        } catch (_: OutOfMemoryError) {
+            evictCaches()
+            null
         }
     }
 
@@ -656,36 +777,43 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
     }
 
     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+        if (released.get()) return
         surfaceW = max(1, width)
         surfaceH = max(1, height)
-        glExecutor.execute {
-            runCatching {
-                val core = EglCore(recordable = false)
-                val surf = core.createWindowSurface(surface)
-                core.makeCurrent(surf)
-                val r = EditProGlRenderer().apply { init() }
-                eglCore = core
-                eglSurface = surf
-                renderer = r
+        runCatching {
+            glExecutor.execute {
+                if (released.get()) return@execute
+                runCatching {
+                    val core = EglCore(recordable = false)
+                    val surf = core.createWindowSurface(surface)
+                    core.makeCurrent(surf)
+                    val r = EditProGlRenderer().apply { init() }
+                    eglCore = core
+                    eglSurface = surf
+                    renderer = r
+                }
+                drawNow(lastSubmittedFrame)
             }
-            drawNow(lastSubmittedFrame)
         }
     }
 
     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+        if (released.get()) return
         surfaceW = max(1, width)
         surfaceH = max(1, height)
         renderFrame(lastSubmittedFrame)
     }
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-        glExecutor.execute {
-            renderer?.release()
-            renderer = null
-            eglCore?.releaseSurface(eglSurface)
-            eglSurface = null
-            eglCore?.release()
-            eglCore = null
+        runCatching {
+            glExecutor.execute {
+                renderer?.release()
+                renderer = null
+                eglCore?.releaseSurface(eglSurface)
+                eglSurface = null
+                eglCore?.release()
+                eglCore = null
+            }
         }
         return true
     }
@@ -693,35 +821,42 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
     override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
 
     fun release() {
+        if (!released.compareAndSet(false, true)) return
         pendingRequest.set(null)
+        pendingPrefetch.set(null)
         decodeExecutor.shutdownNow()
         prefetchExecutor.shutdownNow()
-        glExecutor.execute {
-            pendingFrame.set(null)
-            renderer?.release()
-            renderer = null
-            eglCore?.releaseSurface(eglSurface)
-            eglSurface = null
-            eglCore?.release()
-            eglCore = null
-            synchronized(decoders) {
-                decoders.values.forEach { runCatching { it.release() } }
-                decoders.clear()
-            }
-            synchronized(retrievers) {
-                retrievers.values.forEach { runCatching { it.release() } }
-                retrievers.clear()
-            }
-            synchronized(imageCache) {
-                imageCache.values.forEach { runCatching { it.recycle() } }
-                imageCache.clear()
-            }
-            synchronized(colorCache) {
-                colorCache.clear()
-            }
-            synchronized(videoFrameCache) {
-                videoFrameCache.clear()
-                cachedBytes = 0L
+        runCatching {
+            glExecutor.execute {
+                pendingFrame.set(null)
+                renderer?.release()
+                renderer = null
+                eglCore?.releaseSurface(eglSurface)
+                eglSurface = null
+                eglCore?.release()
+                eglCore = null
+                synchronized(decoders) {
+                    decoders.values.forEach { runCatching { it.release() } }
+                    decoders.clear()
+                }
+                synchronized(failedDecoders) {
+                    failedDecoders.clear()
+                }
+                synchronized(retrievers) {
+                    retrievers.values.forEach { runCatching { it.release() } }
+                    retrievers.clear()
+                }
+                synchronized(imageCache) {
+                    imageCache.clear()
+                    cachedImageBytes = 0L
+                }
+                synchronized(colorCache) {
+                    colorCache.clear()
+                }
+                synchronized(videoFrameCache) {
+                    videoFrameCache.clear()
+                    cachedBytes = 0L
+                }
             }
         }
         glExecutor.shutdown()
