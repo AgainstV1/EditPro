@@ -58,6 +58,10 @@ class VideoFrameDecoder(private val path: String) {
     private var lastDecodedPtsUs = Long.MIN_VALUE
     private var lastOutput: Bitmap? = null
     private var lastMaxWidth = 0
+    /** True when the last [frameAt] result was an in-between frame still short of the target. */
+    @Volatile
+    var lastWasPartial: Boolean = false
+        private set
     private var width = 0
     private var height = 0
     private var consecutiveNullImages = 0
@@ -108,8 +112,14 @@ class VideoFrameDecoder(private val path: String) {
      * Returns the frame at [timeUs], or null. Sequential calls walk forward; a backwards or far
      * jump seeks to the preceding keyframe first. Bound by [maxWaitMs] so long GOPs never hang.
      */
-    fun frameAt(timeUs: Long, maxWidth: Int, maxWaitMs: Long = DEFAULT_MAX_WAIT_MS): Bitmap? {
+    fun frameAt(
+        timeUs: Long,
+        maxWidth: Int,
+        maxWaitMs: Long = DEFAULT_MAX_WAIT_MS,
+        allowPartial: Boolean = false
+    ): Bitmap? {
         synchronized(lock) {
+            lastWasPartial = false
             if (!ensureStarted()) return null
             val ex = extractor ?: return null
             val dec = codec ?: return null
@@ -129,7 +139,7 @@ class VideoFrameDecoder(private val path: String) {
 
             return try {
                 val anchorUs = if (lastDecodedPtsUs != Long.MIN_VALUE) lastDecodedPtsUs else lastRequestedUs
-                val needsSeek = anchorUs == Long.MIN_VALUE || maxWidth != lastMaxWidth ||
+                val needsSeek = anchorUs == Long.MIN_VALUE ||
                     timeUs < anchorUs - FRAME_TOLERANCE_US ||
                     timeUs - anchorUs > FORWARD_SEEK_THRESHOLD_US
                 if (needsSeek) {
@@ -138,20 +148,27 @@ class VideoFrameDecoder(private val path: String) {
                     lastDecodedPtsUs = Long.MIN_VALUE
                     // Remember the seek target so a timed-out call resumes instead of seeking again.
                     lastRequestedUs = timeUs
-                    lastMaxWidth = maxWidth
                     lastOutput = null
                 }
 
                 val deadlineNs = System.nanoTime() + maxWaitMs.coerceIn(40L, 1_500L) * 1_000_000L
                 var result: Bitmap? = null
+                var partial = false
+                // After a jump, show the first decoded (key) frame at once, then progress frames.
+                var showNow = needsSeek
+                val progressNs = System.nanoTime() + PROGRESS_FRAME_NS
                 var inputDone = false
                 var attempts = 0
 
                 while (attempts < MAX_DECODE_ATTEMPTS && result == null && System.nanoTime() < deadlineNs) {
                     attempts++
-                    if (!inputDone) {
-                        val inIndex = dec.dequeueInputBuffer(DEQUEUE_TIMEOUT_US)
-                        if (inIndex >= 0) {
+                    // Fill every free input buffer so catch-up decodes faster.
+                    var fed = 0
+                    while (!inputDone && fed < MAX_INPUTS_PER_PASS) {
+                        val inIndex = dec.dequeueInputBuffer(0L)
+                        if (inIndex < 0) break
+                        fed++
+                        run {
                             val buf = dec.getInputBuffer(inIndex)
                             if (buf != null) {
                                 buf.clear()
@@ -183,11 +200,14 @@ class VideoFrameDecoder(private val path: String) {
                             val pts = bufferInfo.presentationTimeUs
                             if (bufferInfo.size > 0) {
                                 lastDecodedPtsUs = pts
-                                if (pts >= timeUs - FRAME_TOLERANCE_US) {
+                                val reached = pts >= timeUs - FRAME_TOLERANCE_US
+                                if (reached || (allowPartial && (showNow || System.nanoTime() >= progressNs))) {
                                     val image: Image? = runCatching { dec.getOutputImage(outIndex) }.getOrNull()
                                     if (image != null) {
                                         consecutiveNullImages = 0
                                         result = toBitmap(image, maxWidth)
+                                        partial = !reached
+                                        showNow = false
                                     } else {
                                         consecutiveNullImages++
                                         if (consecutiveNullImages >= MAX_NULL_IMAGES) {
@@ -209,7 +229,10 @@ class VideoFrameDecoder(private val path: String) {
                     lastRequestedUs = timeUs
                     // Do NOT call recycle() on the previous bitmap here: the GL thread may still
                     // be uploading or drawing it. GC safely reclaims it once unreferenced.
-                    lastOutput = result
+                    // Partial frames are never held: the next call must keep decoding.
+                    lastOutput = if (partial) null else result
+                    lastMaxWidth = maxWidth
+                    lastWasPartial = partial
                 }
                 result
             } catch (_: OutOfMemoryError) {
@@ -312,6 +335,8 @@ class VideoFrameDecoder(private val path: String) {
         private const val DEQUEUE_TIMEOUT_US = 2_000L
         private const val MAX_DECODE_ATTEMPTS = 240
         private const val MAX_NULL_IMAGES = 8
+        private const val MAX_INPUTS_PER_PASS = 4
+        private const val PROGRESS_FRAME_NS = 90_000_000L
         private const val DEFAULT_MAX_WAIT_MS = 220L
     }
 }

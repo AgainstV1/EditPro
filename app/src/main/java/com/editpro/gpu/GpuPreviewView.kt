@@ -580,9 +580,9 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                     val cacheKey = "${asset.id}:$bucketUs:$maxWidth:$modeTag"
 
                     synchronized(videoFrameCache) {
-                        videoFrameCache[cacheKey]?.takeUnless { it.isRecycled }?.let { return it }
+                        videoFrameCache[cacheKey]?.takeUnless { it.isRecycled }?.let { lastShown[asset.id] = it; return it }
                         if (!exactFrame) {
-                            videoFrameCache["${asset.id}:$bucketUs:$maxWidth:E"]?.takeUnless { it.isRecycled }?.let { return it }
+                            videoFrameCache["${asset.id}:$bucketUs:$maxWidth:E"]?.takeUnless { it.isRecycled }?.let { lastShown[asset.id] = it; return it }
                         }
                     }
 
@@ -598,13 +598,18 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                             else -> 160L
                         }
                         val codecFrame = runCatching {
-                            decoder.frameAt(bucketUs, maxWidth, waitMs)
+                            decoder.frameAt(bucketUs, maxWidth, waitMs, allowPartial = !exactFrame)
                         }.getOrNull()
                         if (decoder.isUnavailable) {
                             synchronized(failedDecoders) { failedDecoders.add(asset.id) }
                             synchronized(decoders) { decoders.remove(asset.id)?.release() }
                         }
                         if (codecFrame != null && !codecFrame.isRecycled) {
+                            // An in-between frame: show it, but do not cache it as this timestamp.
+                            if (decoder.lastWasPartial) {
+                                lastShown[asset.id] = codecFrame
+                                return codecFrame
+                            }
                             synchronized(videoFrameCache) {
                                 val prev = videoFrameCache.put(cacheKey, codecFrame)
                                 if (prev != null) cachedBytes -= prev.allocationByteCount.toLong()
