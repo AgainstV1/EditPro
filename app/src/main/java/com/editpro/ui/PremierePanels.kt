@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -785,30 +786,30 @@ fun PrEffectControlsPanel(
                 .background(PrTheme.BgPanelDeep)
                 .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
                 .pointerInput(clip.id, dur) {
-                    val hitRadiusPx = with(density) { 10.dp.toPx() }
+                    val hitRadiusPx = with(density) { 12.dp.toPx() }
                     detectTapGestures { pos ->
                         val w = size.width.coerceAtLeast(1).toFloat()
                         val latest = vm.ui.value.selectedClip ?: return@detectTapGestures
-                        val hit = latest.keyframes.minByOrNull { kf ->
-                            abs(((kf.time / dur) * w).toFloat().coerceIn(4f, w - 4f) - pos.x)
-                        }?.takeIf { kf ->
-                            abs(((kf.time / dur) * w).toFloat().coerceIn(4f, w - 4f) - pos.x) <= hitRadiusPx
+                        val hit = latest.keyframes.withIndex().minByOrNull { (_, kf) ->
+                            abs(((kf.time / dur) * w).toFloat().coerceIn(5f, w - 5f) - pos.x)
+                        }?.takeIf { (_, kf) ->
+                            abs(((kf.time / dur) * w).toFloat().coerceIn(5f, w - 5f) - pos.x) <= hitRadiusPx
                         }
-                        if (hit != null) vm.seek(clip.startAt + hit.time)
+                        if (hit != null) vm.selectKeyframe(clip.id, "motion", hit.index)
                         else vm.seek(clip.startAt + (pos.x / w).coerceIn(0f, 1f) * dur)
                     }
                 }
                 .pointerInput(clip.id, dur) {
-                    val hitRadiusPx = with(density) { 10.dp.toPx() }
+                    val hitRadiusPx = with(density) { 12.dp.toPx() }
                     detectDragGestures(
                         onDragStart = { pos ->
                             val w = size.width.coerceAtLeast(1).toFloat()
                             val latestClip = vm.ui.value.selectedClip
                             val hitIdx = latestClip?.keyframes?.withIndex()?.minByOrNull { (_, kf) ->
-                                val kx = ((kf.time / dur) * w).toFloat().coerceIn(4f, w - 4f)
+                                val kx = ((kf.time / dur) * w).toFloat().coerceIn(5f, w - 5f)
                                 abs(kx - pos.x)
                             }?.takeIf { (_, kf) ->
-                                val kx = ((kf.time / dur) * w).toFloat().coerceIn(4f, w - 4f)
+                                val kx = ((kf.time / dur) * w).toFloat().coerceIn(5f, w - 5f)
                                 abs(kx - pos.x) <= hitRadiusPx
                             }?.index
 
@@ -816,9 +817,7 @@ fun PrEffectControlsPanel(
                                 vm.snap()
                                 draggingKfIndex = hitIdx
                                 draggedKfTime = latestClip.keyframes[hitIdx].time
-                                // Move the playhead onto the diamond so the property edits that
-                                // follow apply to this keyframe and not to its neighbour.
-                                vm.seek(clip.startAt + draggedKfTime)
+                                vm.selectKeyframe(clip.id, "motion", hitIdx)
                             } else {
                                 draggingKfIndex = null
                                 val frac = (pos.x / w).coerceIn(0f, 1f)
@@ -858,11 +857,17 @@ fun PrEffectControlsPanel(
                 drawLine(PrTheme.BlueBright, Offset(phX, 0f), Offset(phX, h), strokeWidth = 2f)
                 // Keyframe diamonds
                 clip.keyframes.forEachIndexed { idx, kf ->
-                    val x = ((kf.time / dur) * w).toFloat().coerceIn(5f, w - 5f)
+                    val x = ((kf.time / dur) * w).toFloat().coerceIn(7f, w - 7f)
                     val cy = h / 2f
                     val isDragged = idx == draggingKfIndex
+                    val isSelected = idx == state.selectedKeyframeIndex && state.selectedKeyframeKind == "motion"
                     val isCurrent = abs(kf.time - localT) <= PremiereEditOps.KEYFRAME_SNAP_TOLERANCE_SEC
-                    val r = if (isDragged) 6.5f else if (isCurrent) 5.5f else 4.5f
+                    val r = when {
+                        isDragged -> 7.5f * density.density * 0.7f
+                        isSelected -> 7f * density.density * 0.7f
+                        isCurrent -> 6.2f * density.density * 0.7f
+                        else -> 5.4f * density.density * 0.7f
+                    }
                     val p = Path().apply {
                         moveTo(x, cy - r)
                         lineTo(x + r, cy)
@@ -871,8 +876,12 @@ fun PrEffectControlsPanel(
                         close()
                     }
                     drawPath(p, if (isDragged) Color.White else PrTheme.BlueTimecode)
-                    if (isCurrent || isDragged) {
-                        drawPath(p, if (isDragged) PrTheme.BlueTimecode else Color.White, style = Stroke(width = 1.4f))
+                    if (isSelected || isDragged || isCurrent) {
+                        drawPath(
+                            p,
+                            color = if (isSelected || isDragged) Color(0xFF3A3A3D) else Color(0xFF2B2B2E),
+                            style = Stroke(width = if (isSelected || isDragged) 2.2f * density.density else 1.4f * density.density)
+                        )
                     }
                 }
             }
@@ -1812,8 +1821,13 @@ private fun PrColorWheel(
 // ---------------------------------------------------------------------------
 
 @Composable
-fun PrAudioPanel(state: EditorUiState, vm: EditorViewModel) {
+fun PrAudioPanel(
+    state: EditorUiState,
+    vm: EditorViewModel,
+    onOpenKeyframesPanel: () -> Unit = {}
+) {
     val clip = state.selectedClip
+    val playheadSec by vm.playhead.collectAsState()
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1837,6 +1851,107 @@ fun PrAudioPanel(state: EditorUiState, vm: EditorViewModel) {
                     PrToggleChip("S", ts.solo, activeColor = PrTheme.Warning) { vm.toggleTrackSolo(track) }
                     Spacer(Modifier.weight(1f))
                     Text(if (ts.muted) "Muted" else if (ts.solo) "Solo" else "Live", color = PrTheme.TextDim, fontSize = 9.sp)
+                }
+            }
+        }
+
+        if (clip != null) {
+            val dur = max(0.1, TimelineEngine.clipDuration(clip, state.assetsById))
+            val localT = (playheadSec - clip.startAt).coerceIn(0.0, dur)
+            val volPct = (clip.volume * TimelineEngine.automationGain(clip, localT)).coerceIn(0.0, 200.0)
+            val hasVolKf = clip.volumeKeyframes.isNotEmpty()
+            val sortedVolPts = remember(clip.volumeKeyframes) { clip.volumeKeyframes.sortedBy { it.time } }
+
+            PrAccordionSection(title = "Volume & Keyframes · ${clip.label}", defaultOpen = true) {
+                PrVolumeKeyframeLane(
+                    clip = clip,
+                    dur = dur,
+                    localT = localT,
+                    selectedVolIdx = state.selectedVolumeKeyframeIndex.takeIf { state.selectedKeyframeKind == "volume" },
+                    fps = state.exportSettings.fps,
+                    vm = vm
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    PrCompactButton("◀", onClick = { vm.jumpVolumeKeyframe(-1) })
+                    PrCompactButton(if (hasVolKf) "◆ KF" else "+ KF", accent = hasVolKf, onClick = { vm.toggleVolumeKeyframeAtPlayhead() })
+                    PrCompactButton("▶", onClick = { vm.jumpVolumeKeyframe(1) })
+                    if (hasVolKf) {
+                        PrCompactButton("Clear", onClick = { vm.clearAllVolumeKeyframes() })
+                    }
+                    Spacer(Modifier.weight(1f))
+                    PrCompactButton("Graph", onClick = onOpenKeyframesPanel)
+                }
+                PrStopwatchRow(
+                    label = "Volume",
+                    active = hasVolKf,
+                    onToggleStopwatch = { vm.toggleVolumeKeyframeAtPlayhead() },
+                    hotText = {
+                        Text(
+                            "${volPct.roundToInt()}%",
+                            color = if (hasVolKf) PrTheme.ClipAudio1Wave else PrTheme.TextPrimary,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                ) {
+                    PrSlimSlider(volPct.toFloat(), 0f..200f) { v -> vm.updateAnimatedVolume(v.toDouble()) }
+                }
+                if (sortedVolPts.isNotEmpty()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    ) {
+                        sortedVolPts.forEachIndexed { idx, pt ->
+                            val isSel = state.selectedKeyframeKind == "volume" && state.selectedVolumeKeyframeIndex == idx
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(if (isSel) PrTheme.BgControl else PrTheme.BgPanelDeep)
+                                    .border(
+                                        if (isSel) 1.5.dp else 0.75.dp,
+                                        if (isSel) Color(0xFF3A3A3D) else PrTheme.BorderHairline,
+                                        RoundedCornerShape(4.dp)
+                                    )
+                                    .clickable { vm.selectKeyframe(clip.id, "volume", idx) }
+                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    "%.1fs · %d%%".format(pt.time, pt.value.roundToInt()),
+                                    color = if (isSel) PrTheme.ClipAudio1Wave else PrTheme.TextPrimary,
+                                    fontSize = 8.5.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                Text(
+                                    "×",
+                                    color = PrTheme.TextMuted,
+                                    fontSize = 9.sp,
+                                    modifier = Modifier
+                                        .clickable { vm.deleteVolumeKeyframeAt(idx) }
+                                        .padding(start = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                val panLabel = when {
+                    clip.audioPan < -2.0 -> "L ${(-clip.audioPan).roundToInt()}"
+                    clip.audioPan > 2.0 -> "R ${clip.audioPan.roundToInt()}"
+                    else -> "Center"
+                }
+                PrParamRow("Pan", panLabel) {
+                    PrSlimSlider(clip.audioPan.toFloat(), -100f..100f) { v -> vm.updateSelected { it.copy(audioPan = v.toDouble()) } }
+                }
+                PrParamRow("Fade In", "%.1fs".format(clip.fadeInAudio)) {
+                    PrSlimSlider(clip.fadeInAudio.toFloat(), 0f..5f) { v -> vm.updateSelected { it.copy(fadeInAudio = v.toDouble()) } }
+                }
+                PrParamRow("Fade Out", "%.1fs".format(clip.fadeOutAudio)) {
+                    PrSlimSlider(clip.fadeOutAudio.toFloat(), 0f..5f) { v -> vm.updateSelected { it.copy(fadeOutAudio = v.toDouble()) } }
                 }
             }
         }
@@ -1866,27 +1981,338 @@ fun PrAudioPanel(state: EditorUiState, vm: EditorViewModel) {
                 onA2PanChange = { pan -> vm.updateAudioMix { it.copy(trackPanByKey = it.trackPanByKey + (a2Key to pan)) } }
             )
         }
+    }
+}
 
-        if (clip != null) {
-            PrAccordionSection(title = "Clip Gain, Pan & Fades · ${clip.label}", defaultOpen = true) {
-                PrParamRow("Volume", "${clip.volume.roundToInt()}%") {
-                    PrSlimSlider(clip.volume.toFloat(), 0f..200f) { v -> vm.updateSelected { it.copy(volume = v.toDouble()) } }
-                }
-                val panLabel = when {
-                    clip.audioPan < -2.0 -> "L ${(-clip.audioPan).roundToInt()}"
-                    clip.audioPan > 2.0 -> "R ${clip.audioPan.roundToInt()}"
-                    else -> "Center"
-                }
-                PrParamRow("Pan", panLabel) {
-                    PrSlimSlider(clip.audioPan.toFloat(), -100f..100f) { v -> vm.updateSelected { it.copy(audioPan = v.toDouble()) } }
-                }
-                PrParamRow("Fade In", "%.1fs".format(clip.fadeInAudio)) {
-                    PrSlimSlider(clip.fadeInAudio.toFloat(), 0f..5f) { v -> vm.updateSelected { it.copy(fadeInAudio = v.toDouble()) } }
-                }
-                PrParamRow("Fade Out", "%.1fs".format(clip.fadeOutAudio)) {
-                    PrSlimSlider(clip.fadeOutAudio.toFloat(), 0f..5f) { v -> vm.updateSelected { it.copy(fadeOutAudio = v.toDouble()) } }
+@Composable
+private fun PrVolumeKeyframeLane(
+    clip: com.editpro.model.TimelineClip,
+    dur: Double,
+    localT: Double,
+    selectedVolIdx: Int?,
+    fps: Int,
+    vm: EditorViewModel
+) {
+    val density = LocalDensity.current
+    var draggingIdx by remember { mutableStateOf<Int?>(null) }
+    var draggedTime by remember { mutableDoubleStateOf(0.0) }
+    val sortedPts = remember(clip.volumeKeyframes) { clip.volumeKeyframes.sortedBy { it.time } }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .clip(RoundedCornerShape(PrTheme.RadiusControl))
+            .background(PrTheme.BgPanelDeep)
+            .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
+            .pointerInput(clip.id, dur) {
+                val hitRadiusPx = with(density) { 14.dp.toPx() }
+                detectTapGestures { pos ->
+                    val w = size.width.coerceAtLeast(1).toFloat()
+                    val latest = vm.ui.value.selectedClip ?: return@detectTapGestures
+                    val pts = latest.volumeKeyframes.sortedBy { it.time }
+                    val hit = pts.withIndex().minByOrNull { (_, pt) ->
+                        abs(((pt.time / dur) * w).toFloat().coerceIn(7f, w - 7f) - pos.x)
+                    }?.takeIf { (_, pt) ->
+                        abs(((pt.time / dur) * w).toFloat().coerceIn(7f, w - 7f) - pos.x) <= hitRadiusPx
+                    }
+                    if (hit != null) vm.selectKeyframe(clip.id, "volume", hit.index)
+                    else vm.seek(clip.startAt + (pos.x / w).coerceIn(0f, 1f) * dur)
                 }
             }
+            .pointerInput(clip.id, dur) {
+                val hitRadiusPx = with(density) { 14.dp.toPx() }
+                detectDragGestures(
+                    onDragStart = { pos ->
+                        val w = size.width.coerceAtLeast(1).toFloat()
+                        val latest = vm.ui.value.selectedClip
+                        val pts = latest?.volumeKeyframes?.sortedBy { it.time }.orEmpty()
+                        val hitIdx = pts.withIndex().minByOrNull { (_, pt) ->
+                            abs(((pt.time / dur) * w).toFloat().coerceIn(7f, w - 7f) - pos.x)
+                        }?.takeIf { (_, pt) ->
+                            abs(((pt.time / dur) * w).toFloat().coerceIn(7f, w - 7f) - pos.x) <= hitRadiusPx
+                        }?.index
+                        if (hitIdx != null) {
+                            vm.snap()
+                            draggingIdx = hitIdx
+                            draggedTime = pts[hitIdx].time
+                            vm.selectKeyframe(clip.id, "volume", hitIdx)
+                        } else {
+                            draggingIdx = null
+                            vm.seek(clip.startAt + (pos.x / w).coerceIn(0f, 1f) * dur)
+                        }
+                    },
+                    onDrag = { change, _ ->
+                        change.consume()
+                        val w = size.width.coerceAtLeast(1).toFloat()
+                        val h = size.height.coerceAtLeast(1).toFloat()
+                        val newLocalT = (change.position.x / w).coerceIn(0f, 1f) * dur
+                        val active = draggingIdx
+                        if (active != null) {
+                            vm.retimeVolumeKeyframe(active, newLocalT)
+                            val newVol = ((1f - (change.position.y / h)).coerceIn(0f, 1f) * 200f).toDouble()
+                            vm.updateAnimatedVolume(newVol)
+                            draggedTime = newLocalT
+                            draggingIdx = vm.ui.value.selectedVolumeKeyframeIndex
+                        } else {
+                            vm.seek(clip.startAt + newLocalT)
+                        }
+                    },
+                    onDragEnd = { draggingIdx = null },
+                    onDragCancel = { draggingIdx = null }
+                )
+            }
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            // 100% unity line
+            val unityY = h * 0.5f
+            drawLine(PrTheme.BorderSubtle, Offset(0f, unityY), Offset(w, unityY), strokeWidth = 1f)
+            // Volume envelope polyline
+            if (sortedPts.isNotEmpty()) {
+                val path = Path()
+                val firstY = h - (sortedPts.first().value.toFloat() / 200f).coerceIn(0f, 1f) * (h - 10f) - 5f
+                path.moveTo(0f, firstY)
+                sortedPts.forEach { pt ->
+                    val px = ((pt.time / dur) * w).toFloat().coerceIn(7f, w - 7f)
+                    val py = h - (pt.value.toFloat() / 200f).coerceIn(0f, 1f) * (h - 10f) - 5f
+                    path.lineTo(px, py)
+                }
+                val lastY = h - (sortedPts.last().value.toFloat() / 200f).coerceIn(0f, 1f) * (h - 10f) - 5f
+                path.lineTo(w, lastY)
+                drawPath(path, PrTheme.ClipAudio1Wave.copy(alpha = 0.85f), style = Stroke(width = 2f))
+            }
+            // Playhead line
+            val phX = ((localT / dur) * w).toFloat().coerceIn(0f, w)
+            drawLine(PrTheme.BlueBright, Offset(phX, 0f), Offset(phX, h), strokeWidth = 1.8f)
+            // Volume diamonds
+            sortedPts.forEachIndexed { idx, pt ->
+                val px = ((pt.time / dur) * w).toFloat().coerceIn(7f, w - 7f)
+                val py = h - (pt.value.toFloat() / 200f).coerceIn(0f, 1f) * (h - 10f) - 5f
+                val isSel = idx == selectedVolIdx || idx == draggingIdx
+                val r = (if (isSel) 7.5f else 5.8f) * density.density * 0.75f
+                val dPath = Path().apply {
+                    moveTo(px, py - r)
+                    lineTo(px + r, py)
+                    lineTo(px, py + r)
+                    lineTo(px - r, py)
+                    close()
+                }
+                drawPath(dPath, if (isSel) Color(0xFF9BFFCE) else PrTheme.ClipAudio1Wave)
+                drawPath(
+                    dPath,
+                    color = if (isSel) Color(0xFF3A3A3D) else Color(0xFF1A2820),
+                    style = Stroke(width = if (isSel) 2.2f * density.density else 1f * density.density)
+                )
+            }
+        }
+        Text(
+            if (draggingIdx != null) formatSmpte(draggedTime, fps).takeLast(8) else "${sortedPts.size} vol kf",
+            color = PrTheme.TextDim,
+            fontSize = 7.5.sp,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.align(Alignment.TopEnd).padding(end = 5.dp, top = 2.dp)
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unified Right-Panel Keyframe Inspector (Motion + Effect/Color + Volume + Graph)
+// ---------------------------------------------------------------------------
+
+@Composable
+fun PrKeyframesPanel(
+    state: EditorUiState,
+    vm: EditorViewModel,
+    onTextFocusChanged: (Boolean) -> Unit
+) {
+    val clip = state.selectedClip
+    val playheadSec by vm.playhead.collectAsState()
+    if (clip == null) {
+        Box(modifier = Modifier.fillMaxSize().padding(14.dp), contentAlignment = Alignment.Center) {
+            Text("Select a clip or keyframe", color = PrTheme.TextDim, fontSize = 10.sp)
+        }
+        return
+    }
+    val dur = max(0.1, TimelineEngine.clipDuration(clip, state.assetsById))
+    val localT = (playheadSec - clip.startAt).coerceIn(0.0, dur)
+    val anim = TimelineEngine.animatedProps(clip, localT)
+    val filters = anim.filters
+    val volPct = (clip.volume * TimelineEngine.automationGain(clip, localT)).coerceIn(0.0, 200.0)
+    val hasMotionKf = clip.keyframes.isNotEmpty()
+    val hasVolKf = clip.volumeKeyframes.isNotEmpty()
+    val isVolMode = state.selectedKeyframeKind == "volume" || (clip.track.isAudio && state.selectedKeyframeKind != "motion")
+    val activeIdx = if (isVolMode) state.selectedVolumeKeyframeIndex else state.selectedKeyframeIndex
+    val activeCount = if (isVolMode) clip.volumeKeyframes.size else clip.keyframes.size
+
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // Header + selected keyframe pill
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(4.dp))
+                .background(PrTheme.BgPanelElevated)
+                .border(
+                    if (activeIdx != null) 1.5.dp else PrTheme.Hairline,
+                    if (activeIdx != null) Color(0xFF3A3A3D) else PrTheme.BorderHairline,
+                    RoundedCornerShape(4.dp)
+                )
+                .padding(horizontal = 7.dp, vertical = 5.dp)
+        ) {
+            Text(clip.label, color = PrTheme.TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(
+                if (activeIdx != null) "KF #${activeIdx + 1}/$activeCount" else "$activeCount kf",
+                color = if (isVolMode) PrTheme.ClipAudio1Wave else PrTheme.BlueTimecode,
+                fontSize = 9.sp,
+                fontFamily = FontFamily.Monospace
+            )
+            PrCompactButton("◀", onClick = { if (isVolMode) vm.jumpVolumeKeyframe(-1) else vm.jumpKeyframe(-1) })
+            PrCompactButton(
+                "◆",
+                accent = true,
+                onClick = { if (isVolMode) vm.toggleVolumeKeyframeAtPlayhead() else vm.toggleMotionKeyframeAtPlayhead() }
+            )
+            PrCompactButton("▶", onClick = { if (isVolMode) vm.jumpVolumeKeyframe(1) else vm.jumpKeyframe(1) })
+        }
+
+        // Mode switcher: Volume vs Motion / FX
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+            PrToggleChip("Volume ($activeCount)".takeIf { isVolMode } ?: "Volume (${clip.volumeKeyframes.size})", isVolMode, activeColor = PrTheme.ClipAudio1Wave) {
+                vm.setSelectedKeyframeKind("volume")
+            }
+            PrToggleChip("Motion / FX (${clip.keyframes.size})", !isVolMode, activeColor = PrTheme.BlueBright) {
+                vm.setSelectedKeyframeKind("motion")
+            }
+        }
+
+        // Volume Keyframes section (always accessible)
+        PrAccordionSection(title = "Volume Keyframes", defaultOpen = isVolMode || clip.track.isAudio) {
+            PrVolumeKeyframeLane(
+                clip = clip,
+                dur = dur,
+                localT = localT,
+                selectedVolIdx = state.selectedVolumeKeyframeIndex.takeIf { state.selectedKeyframeKind == "volume" },
+                fps = state.exportSettings.fps,
+                vm = vm
+            )
+            PrStopwatchRow(
+                label = "Volume",
+                active = hasVolKf,
+                onToggleStopwatch = { vm.toggleVolumeKeyframeAtPlayhead() },
+                hotText = {
+                    Text(
+                        "${volPct.roundToInt()}%",
+                        color = if (hasVolKf) PrTheme.ClipAudio1Wave else PrTheme.TextPrimary,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            ) {
+                PrSlimSlider(volPct.toFloat(), 0f..200f) { v -> vm.updateAnimatedVolume(v.toDouble()) }
+            }
+            if (clip.volumeKeyframes.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                ) {
+                    clip.volumeKeyframes.sortedBy { it.time }.forEachIndexed { idx, pt ->
+                        val isSel = state.selectedKeyframeKind == "volume" && state.selectedVolumeKeyframeIndex == idx
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (isSel) PrTheme.BgControl else PrTheme.BgPanelDeep)
+                                .border(
+                                    if (isSel) 1.5.dp else 0.75.dp,
+                                    if (isSel) Color(0xFF3A3A3D) else PrTheme.BorderHairline,
+                                    RoundedCornerShape(4.dp)
+                                )
+                                .clickable { vm.selectKeyframe(clip.id, "volume", idx) }
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                        ) {
+                            Text("%.1fs · %d%%".format(pt.time, pt.value.roundToInt()), color = if (isSel) PrTheme.ClipAudio1Wave else PrTheme.TextPrimary, fontSize = 8.5.sp, fontFamily = FontFamily.Monospace)
+                            Text("×", color = PrTheme.TextMuted, fontSize = 9.sp, modifier = Modifier.clickable { vm.deleteVolumeKeyframeAt(idx) }.padding(start = 2.dp))
+                        }
+                    }
+                }
+                PrCompactButton("Clear Volume KF", onClick = { vm.clearAllVolumeKeyframes() })
+            }
+        }
+
+        // Motion Properties (editable on selected keyframe)
+        if (!clip.track.isAudio) {
+            PrAccordionSection(title = "Motion", defaultOpen = !isVolMode) {
+                val toggle = { vm.toggleMotionKeyframeAtPlayhead() }
+                PrStopwatchRow("Scale", hasMotionKf, toggle, hotText = { Text("${anim.scale.roundToInt()}%", color = PrTheme.TextPrimary, fontSize = 10.sp, fontFamily = FontFamily.Monospace) }) {
+                    PrSlimSlider(anim.scale.toFloat(), 10f..300f) { v -> vm.updateAnimatedProperty({ it.copy(scale = v.toDouble()) }, { it.copy(scale = v.toDouble()) }) }
+                }
+                PrStopwatchRow("Position X", hasMotionKf, toggle, hotText = { Text("${anim.x.roundToInt()}", color = PrTheme.TextPrimary, fontSize = 10.sp, fontFamily = FontFamily.Monospace) }) {
+                    PrSlimSlider(anim.x.toFloat(), -100f..100f) { v -> vm.updateAnimatedProperty({ it.copy(x = v.toDouble()) }, { it.copy(x = v.toDouble()) }) }
+                }
+                PrStopwatchRow("Position Y", hasMotionKf, toggle, hotText = { Text("${anim.y.roundToInt()}", color = PrTheme.TextPrimary, fontSize = 10.sp, fontFamily = FontFamily.Monospace) }) {
+                    PrSlimSlider(anim.y.toFloat(), -100f..100f) { v -> vm.updateAnimatedProperty({ it.copy(y = v.toDouble()) }, { it.copy(y = v.toDouble()) }) }
+                }
+                PrStopwatchRow("Rotation", hasMotionKf, toggle, hotText = { Text("${anim.rotation.roundToInt()}°", color = PrTheme.TextPrimary, fontSize = 10.sp, fontFamily = FontFamily.Monospace) }) {
+                    PrSlimSlider(anim.rotation.toFloat(), -180f..180f) { v -> vm.updateAnimatedProperty({ it.copy(rotation = v.toDouble()) }, { it.copy(rotation = v.toDouble()) }) }
+                }
+                PrStopwatchRow("Opacity", hasMotionKf, toggle, hotText = { Text("${anim.opacity.roundToInt()}%", color = PrTheme.TextPrimary, fontSize = 10.sp, fontFamily = FontFamily.Monospace) }) {
+                    PrSlimSlider(anim.opacity.toFloat(), 0f..100f) { v -> vm.updateAnimatedProperty({ it.copy(opacity = v.toDouble()) }, { it.copy(opacity = v.toDouble()) }) }
+                }
+            }
+
+            // Effects / Color Properties (editable on selected keyframe)
+            PrAccordionSection(title = "Effects & Color", defaultOpen = !isVolMode) {
+                PrLumetriParamRow("Brightness", filters.brightness.toFloat(), 20f..200f, 100f, { "${it.roundToInt()}%" }, vm, onTextFocusChanged) { d ->
+                    vm.updateAnimatedProperty({ it.copy(filters = it.filters.copy(brightness = d)) }, { it.copy(filters = it.filters.copy(brightness = d)) })
+                }
+                PrLumetriParamRow("Contrast", filters.contrast.toFloat(), 20f..200f, 100f, { "${it.roundToInt()}%" }, vm, onTextFocusChanged) { d ->
+                    vm.updateAnimatedProperty({ it.copy(filters = it.filters.copy(contrast = d)) }, { it.copy(filters = it.filters.copy(contrast = d)) })
+                }
+                PrLumetriParamRow("Saturation", filters.saturation.toFloat(), 0f..220f, 100f, { "${it.roundToInt()}%" }, vm, onTextFocusChanged) { d ->
+                    vm.updateAnimatedProperty({ it.copy(filters = it.filters.copy(saturation = d)) }, { it.copy(filters = it.filters.copy(saturation = d)) })
+                }
+                PrLumetriParamRow("Temp", filters.temperature.toFloat(), -100f..100f, 0f, { "${it.roundToInt()}" }, vm, onTextFocusChanged) { d ->
+                    vm.updateAnimatedProperty({ it.copy(filters = it.filters.copy(temperature = d)) }, { it.copy(filters = it.filters.copy(temperature = d)) })
+                }
+                PrLumetriParamRow("Vignette", filters.vignette.toFloat(), 0f..100f, 0f, { "${it.roundToInt()}%" }, vm, onTextFocusChanged) { d ->
+                    vm.updateAnimatedProperty({ it.copy(filters = it.filters.copy(vignette = d)) }, { it.copy(filters = it.filters.copy(vignette = d)) })
+                }
+                PrLumetriParamRow("Grain", filters.grain.toFloat(), 0f..100f, 0f, { "${it.roundToInt()}%" }, vm, onTextFocusChanged) { d ->
+                    vm.updateAnimatedProperty({ it.copy(filters = it.filters.copy(grain = d)) }, { it.copy(filters = it.filters.copy(grain = d)) })
+                }
+                PrLumetriParamRow("Sharpen", filters.sharpen.toFloat(), 0f..100f, 0f, { "${it.roundToInt()}%" }, vm, onTextFocusChanged) { d ->
+                    vm.updateAnimatedProperty({ it.copy(filters = it.filters.copy(sharpen = d)) }, { it.copy(filters = it.filters.copy(sharpen = d)) })
+                }
+                PrLumetriParamRow("Hue", filters.hue.toFloat(), -180f..180f, 0f, { "${it.roundToInt()}°" }, vm, onTextFocusChanged) { d ->
+                    vm.updateAnimatedProperty({ it.copy(filters = it.filters.copy(hue = d)) }, { it.copy(filters = it.filters.copy(hue = d)) })
+                }
+            }
+        }
+
+        // Graph & Curve Editor (always visible in Keyframes tab)
+        PrAccordionSection(title = "Graph Editor & Easing", defaultOpen = true) {
+            PrKeyframeCurveEditor(
+                clip = clip,
+                localTimeSec = localT,
+                hasClipboard = state.clipboardKeyframes.isNotEmpty(),
+                onApplyEasing = { vm.applyEasingPreset(it) },
+                onUpdateBezier = { x1, y1, x2, y2 -> vm.updateBezierHandles(x1, y1, x2, y2) },
+                onCopyKeyframes = { vm.copySelectedKeyframes() },
+                onPasteKeyframes = { vm.pasteKeyframesAtPlayhead() },
+                onClearKeyframes = { if (isVolMode) vm.clearAllVolumeKeyframes() else vm.clearAllKeyframes() },
+                onApplyToTrack = { vm.batchApplyPresetToTrack() },
+                onStepPrev = { if (isVolMode) vm.jumpVolumeKeyframe(-1) else vm.jumpKeyframe(-1) },
+                onStepNext = { if (isVolMode) vm.jumpVolumeKeyframe(1) else vm.jumpKeyframe(1) },
+                onToggleAtPlayhead = { if (isVolMode) vm.toggleVolumeKeyframeAtPlayhead() else vm.toggleMotionKeyframeAtPlayhead() },
+                onDeleteAtIndex = { idx -> if (isVolMode) vm.deleteVolumeKeyframeAt(idx) else vm.deleteSelectedKeyframeAt(idx) }
+            )
         }
     }
 }

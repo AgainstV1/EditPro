@@ -442,7 +442,7 @@ fun EditorScreen(
                             PrPanelFrame(
                                 focused = focusedPanel == PremierePanel.INSPECTOR,
                                 onFocus = { focusedPanel = PremierePanel.INSPECTOR },
-                                tabs = listOf("Lumetri Color", "Effects", "Audio", "Export"),
+                                tabs = listOf("Lumetri Color", "Effects", "Audio", "Export", "Keyframes"),
                                 selectedTab = rightTopTab,
                                 onSelectTab = { rightTopTab = it },
                                 modifier = Modifier.weight(rightDockFraction.coerceIn(0.18f, 0.38f)).fillMaxHeight()
@@ -450,8 +450,9 @@ fun EditorScreen(
                                 when (rightTopTab) {
                                     0 -> PrLumetriPanel(state, vm, scopesData = scopesData, onTextFocusChanged = { textFieldFocused = it })
                                     1 -> PrEffectsPanel(state, vm, { h, n -> vm.addSolidColor(h, n) }) { textFieldFocused = it }
-                                    2 -> PrAudioPanel(state, vm)
-                                    else -> PrExportPanel(state, vm)
+                                    2 -> PrAudioPanel(state, vm, onOpenKeyframesPanel = { rightTopTab = 4 })
+                                    3 -> PrExportPanel(state, vm)
+                                    else -> PrKeyframesPanel(state, vm, onTextFocusChanged = { textFieldFocused = it })
                                 }
                             }
                         }
@@ -505,6 +506,10 @@ fun EditorScreen(
                                 compact = false,
                                 showAudioMeters = true,
                                 dragController = dragController,
+                                onKeyframeSelected = {
+                                    rightTopTab = 4
+                                    focusedPanel = PremierePanel.INSPECTOR
+                                },
                                 modifier = Modifier.weight(0.75f).fillMaxHeight()
                             )
                         }
@@ -588,6 +593,10 @@ fun EditorScreen(
                             compact = false,
                             showAudioMeters = true,
                             dragController = dragController,
+                            onKeyframeSelected = {
+                                compactBottomTab = 1
+                                focusedPanel = PremierePanel.INSPECTOR
+                            },
                             modifier = Modifier.weight((1f - topSplitFraction).coerceIn(0.32f, 0.64f)).fillMaxWidth()
                         )
                     }
@@ -625,17 +634,21 @@ fun EditorScreen(
                             compact = true,
                             showAudioMeters = false,
                             dragController = dragController,
+                            onKeyframeSelected = {
+                                compactBottomTab = 8
+                                focusedPanel = PremierePanel.INSPECTOR
+                            },
                             modifier = Modifier.weight(0.30f).fillMaxWidth()
                         )
                         PrPanelFrame(
                             focused = focusedPanel == PremierePanel.INSPECTOR,
                             onFocus = { focusedPanel = PremierePanel.INSPECTOR },
-                            tabs = listOf("Project", "Motion", "Lumetri", "Effects", "Markers", "History", "Audio", "Export"),
-                            selectedTab = compactBottomTab.coerceIn(0, 7),
+                            tabs = listOf("Project", "Motion", "Lumetri", "Effects", "Markers", "History", "Audio", "Export", "Keyframes"),
+                            selectedTab = compactBottomTab.coerceIn(0, 8),
                             onSelectTab = { compactBottomTab = it },
                             modifier = Modifier.weight(0.32f).fillMaxWidth()
                         ) {
-                            when (compactBottomTab.coerceIn(0, 7)) {
+                            when (compactBottomTab.coerceIn(0, 8)) {
                                 0 -> PrProjectBinPanel(
                                     state = state,
                                     onImport = onImport,
@@ -662,8 +675,9 @@ fun EditorScreen(
                                     onExportChapters = { vm.openDocExportSheet(true) }
                                 ) { textFieldFocused = it }
                                 5 -> PrHistoryPanel(state, vm)
-                                6 -> PrAudioPanel(state, vm)
-                                else -> PrExportPanel(state, vm)
+                                6 -> PrAudioPanel(state, vm, onOpenKeyframesPanel = { compactBottomTab = 8 })
+                                7 -> PrExportPanel(state, vm)
+                                else -> PrKeyframesPanel(state, vm, onTextFocusChanged = { textFieldFocused = it })
                             }
                         }
                     }

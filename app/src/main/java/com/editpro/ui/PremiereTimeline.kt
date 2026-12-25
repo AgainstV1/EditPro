@@ -56,11 +56,13 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.isAltPressed
 import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
@@ -277,6 +279,7 @@ fun PrTimelinePanel(
     compact: Boolean,
     showAudioMeters: Boolean,
     dragController: BinDragController? = null,
+    onKeyframeSelected: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
@@ -476,16 +479,29 @@ fun PrTimelinePanel(
                         .pointerInput(pxPerSec) {
                             awaitPointerEventScope {
                                 while (true) {
-                                    val event = awaitPointerEvent()
+                                    // Intercept in Initial pass so child verticalScroll NEVER also fires
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
                                     if (event.type == PointerEventType.Scroll) {
                                         val delta = event.changes.firstOrNull()?.scrollDelta ?: Offset.Zero
-                                        if (event.keyboardModifiers.isAltPressed || event.keyboardModifiers.isCtrlPressed) {
-                                            val factor = if (delta.y < 0f) 1.15f else 0.87f
-                                            onZoomChange((pxPerSec * factor).coerceIn(10f, 220f))
-                                        } else {
-                                            val shiftPx = ((if (delta.x != 0f) delta.x else delta.y) * 56f).roundToInt()
-                                            scope.launch {
-                                                hScroll.scrollTo((hScroll.value + shiftPx).coerceIn(0, hScroll.maxValue))
+                                        val mods = event.keyboardModifiers
+                                        when {
+                                            mods.isAltPressed || mods.isCtrlPressed -> {
+                                                val factor = if (delta.y < 0f) 1.15f else 0.87f
+                                                onZoomChange((pxPerSec * factor).coerceIn(10f, 220f))
+                                            }
+                                            mods.isShiftPressed -> {
+                                                val raw = if (delta.y != 0f) delta.y else delta.x
+                                                val shiftPx = (raw * 48f).roundToInt()
+                                                scope.launch {
+                                                    vScroll.scrollTo((vScroll.value + shiftPx).coerceIn(0, vScroll.maxValue))
+                                                }
+                                            }
+                                            else -> {
+                                                val raw = if (delta.x != 0f) delta.x else delta.y
+                                                val shiftPx = (raw * 56f).roundToInt()
+                                                scope.launch {
+                                                    hScroll.scrollTo((hScroll.value + shiftPx).coerceIn(0, hScroll.maxValue))
+                                                }
                                             }
                                         }
                                         event.changes.forEach { it.consume() }
@@ -764,6 +780,7 @@ fun PrTimelinePanel(
                                                 vm = vm,
                                                 onSnapFlash = { clipDragSnapSec = it },
                                                 onFocus = onFocus,
+                                                onKeyframeSelected = onKeyframeSelected,
                                                 onHaptic = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
                                             )
                                         }
@@ -1168,6 +1185,7 @@ private fun PrTimelineClipBlock(
     vm: EditorViewModel,
     onSnapFlash: (Double?) -> Unit,
     onFocus: () -> Unit,
+    onKeyframeSelected: () -> Unit = {},
     onHaptic: () -> Unit
 ) {
     val clip = rc.clip
@@ -1476,28 +1494,99 @@ private fun PrTimelineClipBlock(
                 }
             }
 
-            // Keyframe diamonds along bottom edge of selected clips
-            if (selected && clip.keyframes.isNotEmpty() && wDp > 28.dp) {
+            // Bigger, clickable keyframe diamonds (Motion/FX in cyan, Volume in green)
+            val sortedMotionKfs = remember(clip.keyframes) { clip.keyframes.sortedBy { it.time } }
+            val sortedVolKfs = remember(clip.volumeKeyframes) { clip.volumeKeyframes.sortedBy { it.time } }
+            val hasAnyKf = sortedMotionKfs.isNotEmpty() || sortedVolKfs.isNotEmpty()
+            if (hasAnyKf && wDp > 26.dp) {
                 val clipDur = max(0.1, rc.duration)
-                Canvas(
-                    Modifier
+                val padPx = with(density) { 6.dp.toPx() }
+                val laneH = if (selected) 20.dp else 14.dp
+                Box(
+                    modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .height(8.dp)
+                        .height(laneH)
                         .padding(horizontal = 4.dp)
-                ) {
-                    val cy = size.height - 3.5f
-                    clip.keyframes.forEach { kf ->
-                        val kx = ((kf.time / clipDur) * size.width).toFloat().coerceIn(3f, size.width - 3f)
-                        val r = 2.8f * density.density * 0.7f
-                        val p = Path().apply {
-                            moveTo(kx, cy - r)
-                            lineTo(kx + r, cy)
-                            lineTo(kx, cy + r)
-                            lineTo(kx - r, cy)
-                            close()
+                        .pointerInput(clip.id, clipDur, sortedMotionKfs, sortedVolKfs) {
+                            val hitPx = with(density) { 14.dp.toPx() }
+                            detectTapGestures { pos ->
+                                val w = (size.width - padPx * 2f).coerceAtLeast(1f)
+                                var bestKind = "motion"
+                                var bestIdx = -1
+                                var bestDist = Float.MAX_VALUE
+                                sortedMotionKfs.forEachIndexed { idx, kf ->
+                                    val kx = padPx + ((kf.time / clipDur).toFloat().coerceIn(0f, 1f) * w)
+                                    val d = abs(kx - pos.x)
+                                    if (d < bestDist) { bestDist = d; bestKind = "motion"; bestIdx = idx }
+                                }
+                                sortedVolKfs.forEachIndexed { idx, pt ->
+                                    val kx = padPx + ((pt.time / clipDur).toFloat().coerceIn(0f, 1f) * w)
+                                    val d = abs(kx - pos.x)
+                                    if (d < bestDist) { bestDist = d; bestKind = "volume"; bestIdx = idx }
+                                }
+                                if (bestIdx >= 0 && bestDist <= hitPx) {
+                                    vm.selectKeyframe(clip.id, bestKind, bestIdx)
+                                    onFocus()
+                                    onKeyframeSelected()
+                                } else {
+                                    vm.select(clip.id)
+                                    onFocus()
+                                }
+                            }
                         }
-                        drawPath(p, Color(0xFF7CE8FF))
+                ) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val w = (size.width - padPx * 2f).coerceAtLeast(1f)
+                        val cy = size.height - with(density) { (if (selected) 8.dp else 6.dp).toPx() }
+                        // Subtle volume automation line for audio/video clips with volume keyframes
+                        if (sortedVolKfs.size >= 2) {
+                            val linePath = Path()
+                            sortedVolKfs.forEachIndexed { i, pt ->
+                                val kx = padPx + ((pt.time / clipDur).toFloat().coerceIn(0f, 1f) * w)
+                                val ky = size.height - 2f - (pt.value.toFloat() / 200f).coerceIn(0f, 1f) * (size.height - 4f)
+                                if (i == 0) linePath.moveTo(kx, ky) else linePath.lineTo(kx, ky)
+                            }
+                            drawPath(linePath, PrTheme.ClipAudio1Wave.copy(alpha = 0.7f), style = Stroke(width = 1.5f * density.density))
+                        }
+                        // Draw motion/FX diamonds
+                        sortedMotionKfs.forEachIndexed { idx, kf ->
+                            val kx = padPx + ((kf.time / clipDur).toFloat().coerceIn(0f, 1f) * w)
+                            val isSel = selected && state.selectedKeyframeKind == "motion" && state.selectedKeyframeIndex == idx
+                            val r = with(density) { (if (isSel) 7.dp else if (selected) 5.8.dp else 4.5.dp).toPx() }
+                            val p = Path().apply {
+                                moveTo(kx, cy - r)
+                                lineTo(kx + r, cy)
+                                lineTo(kx, cy + r)
+                                lineTo(kx - r, cy)
+                                close()
+                            }
+                            drawPath(p, if (isSel) Color(0xFFB8F3FF) else Color(0xFF7CE8FF))
+                            drawPath(
+                                p,
+                                color = if (isSel) Color(0xFF3A3A3D) else Color(0xCC1A1A1D),
+                                style = Stroke(width = with(density) { (if (isSel) 2.4.dp else 1.1.dp).toPx() })
+                            )
+                        }
+                        // Draw volume diamonds
+                        sortedVolKfs.forEachIndexed { idx, pt ->
+                            val kx = padPx + ((pt.time / clipDur).toFloat().coerceIn(0f, 1f) * w)
+                            val isSel = selected && state.selectedKeyframeKind == "volume" && state.selectedVolumeKeyframeIndex == idx
+                            val r = with(density) { (if (isSel) 7.dp else if (selected) 5.8.dp else 4.5.dp).toPx() }
+                            val p = Path().apply {
+                                moveTo(kx, cy - r)
+                                lineTo(kx + r, cy)
+                                lineTo(kx, cy + r)
+                                lineTo(kx - r, cy)
+                                close()
+                            }
+                            drawPath(p, if (isSel) Color(0xFF9BFFCE) else PrTheme.ClipAudio1Wave)
+                            drawPath(
+                                p,
+                                color = if (isSel) Color(0xFF3A3A3D) else Color(0xCC1A1A1D),
+                                style = Stroke(width = with(density) { (if (isSel) 2.4.dp else 1.1.dp).toPx() })
+                            )
+                        }
                     }
                 }
             }
@@ -1612,7 +1701,7 @@ private fun PrTimelineClipBlock(
                 onDismissRequest = { menuOpen = false },
                 width = 236.dp
             ) {
-                PrSquircleMenuItem("Split", "Ctrl+K", enabled = !isLocked) {
+                PrSquircleMenuItem("Split", "S / Ctrl+K", enabled = !isLocked) {
                     menuOpen = false; vm.splitAtPlayhead()
                 }
                 PrSquircleMenuItem("Add Marker", "M") {

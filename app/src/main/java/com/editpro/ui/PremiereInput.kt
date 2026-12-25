@@ -163,6 +163,7 @@ fun mapPremiereShortcut(
             "4" -> PremiereCommand.SelectWorkspace(PremiereWorkspace.AUDIO)
             "5" -> PremiereCommand.SelectWorkspace(PremiereWorkspace.EXPORT)
             "k" -> PremiereCommand.ToggleKeyframe
+            "s" -> PremiereCommand.ToggleSnap
             "j" -> PremiereCommand.JCut
             "l" -> PremiereCommand.LCut
             else -> null
@@ -227,7 +228,7 @@ fun mapPremiereShortcut(
         k == "i" -> PremiereCommand.MarkIn
         k == "o" -> PremiereCommand.MarkOut
         k == "m" -> PremiereCommand.AddMarker
-        k == "s" -> PremiereCommand.ToggleSnap
+        k == "s" -> PremiereCommand.AddEdit
         k == "g" -> PremiereCommand.ToggleGuides
         k == "q" -> PremiereCommand.TrimHeadToPlayhead
         k == "w" -> PremiereCommand.TrimTailToPlayhead
@@ -285,7 +286,7 @@ object PremiereShortcutReference {
         Group(
             "Trim & Edit",
             listOf(
-                Entry("Ctrl + K", "Add Edit (Split at Playhead)"),
+                Entry("S / Ctrl + K", "Add Edit (Split at Playhead)"),
                 Entry("Ctrl + Shift + K", "Add Edit on All Tracks"),
                 Entry("Alt + J", "J-Cut (Audio Pre-Lap)"),
                 Entry("Alt + L", "L-Cut (Audio Trail)"),
@@ -318,11 +319,11 @@ object PremiereShortcutReference {
                 Entry("I / O", "Mark In / Mark Out (Export Range)"),
                 Entry("Shift + I / O", "Go to In / Out Point"),
                 Entry("Ctrl + Shift + X", "Clear In & Out"),
-                Entry("S", "Toggle Magnetic Snap"),
+                Entry("Alt + S", "Toggle Magnetic Snap"),
                 Entry("= / + / Ctrl + =", "Zoom In Timeline (incl. NumPad +)"),
                 Entry("- / _ / Ctrl + -", "Zoom Out Timeline (incl. NumPad -)"),
                 Entry("\\ / Shift + Z", "Zoom Fit Sequence"),
-                Entry("Mouse Wheel", "Scroll Timeline (Alt+Wheel = Zoom)"),
+                Entry("Mouse Wheel", "Scroll Timeline (Shift = Layers, Alt/Ctrl = Zoom)"),
                 Entry("Right-Click Clip", "Open Context Menu"),
                 Entry("Alt + 1..4 / Ctrl + M", "Switch Workspace / Export")
             )
