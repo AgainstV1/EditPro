@@ -171,25 +171,38 @@ class VideoFrameDecoder(private val path: String) {
                         }
                         else -> if (outIndex >= 0) {
                             val pts = bufferInfo.presentationTimeUs
-                            if (bufferInfo.size > 0) {
-                                lastDecodedPtsUs = pts
-                                if (pts >= timeUs - FRAME_TOLERANCE_US) {
-                                    val image: Image? = runCatching { dec.getOutputImage(outIndex) }.getOrNull()
-                                    if (image != null) {
-                                        consecutiveNullImages = 0
-                                        result = toBitmap(image, maxWidth)
-                                    } else {
-                                        consecutiveNullImages++
-                                        if (consecutiveNullImages >= MAX_NULL_IMAGES) {
-                                            dec.releaseOutputBuffer(outIndex, false)
-                                            isUnavailable = true
-                                            releaseUnlocked()
-                                            return null
+                            var disableDecoder = false
+                            try {
+                                if (bufferInfo.size > 0) {
+                                    lastDecodedPtsUs = pts
+                                    if (pts >= timeUs - FRAME_TOLERANCE_US) {
+                                        val image: Image? = runCatching { dec.getOutputImage(outIndex) }.getOrNull()
+                                        if (image != null) {
+                                            try {
+                                                consecutiveNullImages = 0
+                                                result = toBitmap(image, maxWidth)
+                                            } finally {
+                                                // MediaCodec has a small output-image pool. Closing the
+                                                // Image is required even after releaseOutputBuffer or the
+                                                // decoder can stall once that pool is exhausted.
+                                                image.close()
+                                            }
+                                        } else {
+                                            consecutiveNullImages++
+                                            if (consecutiveNullImages >= MAX_NULL_IMAGES) {
+                                                isUnavailable = true
+                                                disableDecoder = true
+                                            }
                                         }
                                     }
                                 }
+                            } finally {
+                                runCatching { dec.releaseOutputBuffer(outIndex, false) }
                             }
-                            dec.releaseOutputBuffer(outIndex, false)
+                            if (disableDecoder) {
+                                releaseUnlocked()
+                                return null
+                            }
                             if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
                         }
                     }
