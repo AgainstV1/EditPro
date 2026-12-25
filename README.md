@@ -1,20 +1,90 @@
+<img src="docs/icon.svg" width="96" alt="EditPro">
+
 # EditPro
 
-A tablet video editor built for keyboard and mouse first.
+![build](https://img.shields.io/github/actions/workflow/status/AgainstV1/EditPro/build.yml?branch=main&label=build)
+![license](https://img.shields.io/github/license/AgainstV1/EditPro)
+![android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)
+![release](https://img.shields.io/github/v/release/AgainstV1/EditPro)
 
-**Status: early.** Only the effect format and its loader exist so far.
+**A video editor for Android tablets that works like a desktop editor — with a keyboard and a mouse.**
 
-## Effects are JSON
+Most phone editors assume a thumb. EditPro assumes a desk: a real timeline, right-click menus,
+single-key shortcuts, and a preview that keeps up.
 
-Transitions and looks are plain JSON files in `app/src/main/assets/effects/`. Any agent or person
-can write one; the app validates it and either loads it or reports exactly what is wrong.
+---
 
-A transition picks one of the shapes the renderer knows (`plane`, `cube`, `fold`, `page`, `shards`)
-and animates it with a camera move. A look is a grade. JSON cannot introduce new geometry — that
-would mean running arbitrary code from a file.
+## Install
 
-**Making one?** Read [AGENTS.md](AGENTS.md) — it is the complete specification, written for a
-language model, including every validation message the app can produce.
+1. Open **[Releases](../../releases/latest)** and download `EditPro-fast.apk`.
+2. Tap it on your tablet. Android will ask to allow installs from this source — say yes.
+3. Done.
 
-See any file under `app/src/main/assets/effects/` for the shape, and
-`app/src/test/java/com/editpro/effects/EffectParserTest.kt` for every rule that is enforced.
+To update later, download the new APK and tap it. It installs straight over the old one — no
+uninstalling, no losing projects.
+
+**Needs:** Android 8.0 or newer. Best on a tablet in landscape with a keyboard and mouse.
+
+---
+
+## What it does
+
+**Cutting**
+- Import video, photos and music from your device
+- Trim, split, ripple delete, slip and roll
+- Drag clips along three tracks — video, text, audio
+- Speed control, undo and redo with named history
+
+**Motion**
+- Keyframes for position, scale, rotation and opacity
+- A curve editor, so movement can start fast and settle slowly
+- Ready-made presets — slow zoom, shake, fade in, fade out and more
+
+**Transitions**
+- 40+ ready transitions, from a plain cross-dissolve to a cube spin or a glitch cut
+- Drag one onto a cut, or apply a preset to a single clip
+
+**Text and titles**
+- Titles, lower thirds, chapter cards and captions
+- Custom fonts — drop in your own `.ttf` files
+
+**Sound**
+- Music and voice tracks with volume keyframes
+- Duck the music under speech automatically
+- Match loudness so your video isn't quiet on one platform and loud on another
+
+**Look**
+- Colour grading with a live waveform and histogram
+- 20 ready looks, plus brightness, contrast, saturation and more
+- A before/after wipe to check your grade
+
+**Export**
+- 480p, 720p, 1080p or 2K — up to 60 fps
+- Saves straight to your Photos app
+
+---
+
+## Made to be quick
+
+- **Keyboard first.** `S` splits, `Space` plays, `Ctrl+Z` undoes, `Ctrl+R` changes speed. Press `?` for the full list.
+- **Mouse friendly.** Right-click a clip for its menu, scroll to move the timeline, `Ctrl`+scroll to zoom.
+- **Touch still works.** Tap, drag, long-press — the same actions, no keyboard needed.
+
+---
+
+## MotionPro
+
+EditPro has a companion app, **[MotionPro](../../../MotionPro)** — a small studio for building your
+own transitions and effects. Design one there, hit **Send to EditPro**, and it shows up in your
+editor. Both apps are free and open source.
+
+---
+
+## Built with
+
+Kotlin and Jetpack Compose, rendering on the GPU and exporting through Android's own video encoder.
+No ads, no tracking, no internet permission.
+
+## Licence
+
+MIT — see [LICENSE](LICENSE).

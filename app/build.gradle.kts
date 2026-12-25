@@ -13,7 +13,7 @@ android {
         targetSdk = 34
         // CI passes -PversionCode=<run number> so each build installs over the last one.
         versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
-        versionName = "0.2.0"
+        versionName = "0.3.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
