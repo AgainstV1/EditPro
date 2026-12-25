@@ -196,7 +196,17 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
     private val retrievers = mutableMapOf<String, MediaMetadataRetriever>()
     private val decoders = mutableMapOf<String, VideoFrameDecoder>()
     private val failedDecoders = mutableSetOf<String>()
+    private val failedOesAssets = mutableSetOf<String>()
     private val colorCache = mutableMapOf<String, FloatArray>()
+
+    // Zero-copy hardware video preview pipeline (GL-thread owned texture & SurfaceTexture)
+    private var oesTexId: Int = 0
+    private var oesSurfaceTexture: SurfaceTexture? = null
+    private var oesDecoder: SurfaceVideoDecoder? = null
+    private val oesStMatrix = FloatArray(16)
+    private val oesComposedMatrix = FloatArray(16)
+    @Volatile
+    private var oesSupportedFlag: Boolean = false
 
     // Reusable pixel buffer for Lumetri scopes sampling (avoids per-update IntArray allocation)
     private val scopePixels = IntArray(96 * 54)
@@ -244,6 +254,14 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
 
     sealed interface PreparedFrame {
         data object Empty : PreparedFrame
+        data class OesVideo(
+            val assetId: String,
+            val path: String,
+            val targetUs: Long,
+            val isPlaying: Boolean,
+            val playbackRate: Double,
+            val layer: LayerDraw
+        ) : PreparedFrame
         data class MultiLayer(val layers: List<LayerDraw>) : PreparedFrame
         data class Transition(
             val effect: EffectDefinition,
@@ -329,7 +347,9 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                                 sampleScopes(frame, req.onScopesUpdated)
                             }
                         }
-                        if (req.state.isPlaying && req.playbackRate != 0.0 && pendingRequest.get() == null) {
+                        if (req.state.isPlaying && req.playbackRate != 0.0 &&
+                            frame !is PreparedFrame.OesVideo && pendingRequest.get() == null
+                        ) {
                             val step = (if (req.playbackRate > 0) 0.066 else -0.066) * abs(req.playbackRate).coerceIn(1.0, 2.0)
                             schedulePrefetch(req.state, req.playheadSec + step, req.previewScale)
                         }
@@ -348,6 +368,7 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
 
     private fun sampleScopes(frame: PreparedFrame, onScopesUpdated: (LumetriScopesMath.ScopeData) -> Unit) {
         val bmp = when (frame) {
+            is PreparedFrame.OesVideo -> null
             is PreparedFrame.MultiLayer -> frame.layers.lastOrNull { it.bitmap != null }?.bitmap
             is PreparedFrame.Transition -> frame.incoming ?: frame.outgoing
             is PreparedFrame.SimpleTransitionFrame -> frame.incoming ?: frame.outgoing
@@ -464,6 +485,38 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                     val g = GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity)
                     return PreparedFrame.SimpleTransitionFrame(simple, p, outBmp, null, g, emptyList())
                 }
+            }
+        }
+
+        // Zero-copy hardware video fast path: bypasses CPU YUV->RGB conversion and Bitmap uploads completely!
+        if (oesSupportedFlag && allActive.size == 1 && !state.scopesEnabled) {
+            val solo = allActive.first()
+            val asset = solo.clip.assetId?.let { assetsById[it] }
+            val path = asset?.localPath
+            val oesFailed = asset != null && synchronized(failedOesAssets) { asset.id in failedOesAssets }
+            if (asset != null && asset.kind == AssetKind.VIDEO && path != null && !oesFailed && File(path).exists()) {
+                val anim = TimelineEngine.animatedProps(solo.clip, (tSec - solo.start).coerceAtLeast(0.0))
+                val sc = (anim.scale / 100.0).toFloat()
+                val localT = (tSec - solo.start).coerceAtLeast(0.0)
+                val targetUs = max(0L, ((solo.clip.trimIn + localT * solo.clip.speed) * 1_000_000.0).toLong())
+                val layer = LayerDraw(
+                    bitmap = null,
+                    flatRgba = null,
+                    tx = (anim.x / 100.0).toFloat(),
+                    ty = (anim.y / 100.0).toFloat(),
+                    rotZDeg = anim.rotation.toFloat(),
+                    scaleX = sc * if (solo.clip.flipH) -1f else 1f,
+                    scaleY = sc * if (solo.clip.flipV) -1f else 1f,
+                    grade = GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity)
+                )
+                return PreparedFrame.OesVideo(
+                    assetId = asset.id,
+                    path = path,
+                    targetUs = targetUs,
+                    isPlaying = state.isPlaying,
+                    playbackRate = state.playbackRate,
+                    layer = layer
+                )
             }
         }
 
@@ -670,6 +723,49 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
         }
     }
 
+    private fun ensureOesDecoder(frame: PreparedFrame.OesVideo): SurfaceVideoDecoder? {
+        val current = oesDecoder
+        if (current != null && current.assetId == frame.assetId && !current.isFailed) {
+            return current
+        }
+        releaseOesDecoder()
+        if (oesTexId == 0) {
+            oesTexId = ShaderProgram.createExternalTexture()
+        }
+        if (oesSurfaceTexture == null) {
+            oesSurfaceTexture = SurfaceTexture(oesTexId)
+        }
+        val st = oesSurfaceTexture ?: return null
+        val decoder = SurfaceVideoDecoder(
+            assetId = frame.assetId,
+            path = frame.path,
+            surfaceTexture = st,
+            onFrameAvailable = {
+                if (!released.get()) {
+                    renderFrame(lastSubmittedFrame)
+                }
+            }
+        )
+        oesDecoder = decoder
+        decoder.start(frame.targetUs, frame.isPlaying, frame.playbackRate)
+        return decoder
+    }
+
+    private fun releaseOesDecoder() {
+        oesDecoder?.release()
+        oesDecoder = null
+    }
+
+    private fun releaseOesAll() {
+        releaseOesDecoder()
+        runCatching { oesSurfaceTexture?.release() }
+        oesSurfaceTexture = null
+        if (oesTexId != 0) {
+            runCatching { GLES20.glDeleteTextures(1, intArrayOf(oesTexId), 0) }
+            oesTexId = 0
+        }
+    }
+
     private fun drawNow(frame: PreparedFrame) {
         val core = eglCore ?: return
         val surf = eglSurface ?: return
@@ -677,6 +773,23 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
         runCatching {
             core.makeCurrent(surf)
             GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
+
+            var activeOesTex = 0
+            var oesRotation = 0f
+            if (frame is PreparedFrame.OesVideo) {
+                val dec = ensureOesDecoder(frame)
+                if (dec != null) {
+                    dec.updateTarget(frame.targetUs, frame.isPlaying, frame.playbackRate)
+                    if (dec.isFailed) {
+                        synchronized(failedOesAssets) { failedOesAssets.add(frame.assetId) }
+                        releaseOesDecoder()
+                    } else if (dec.updateTexImageIfReady(oesStMatrix, oesComposedMatrix)) {
+                        activeOesTex = oesTexId
+                        oesRotation = dec.rotationDegrees.toFloat()
+                    }
+                }
+            }
+
             r.clear(surfaceW, surfaceH)
             val doCompare = compareEnabledFlag && surfaceW > 4
             val splitPx = (surfaceW * compareSplitXFlag.coerceIn(0.05f, 0.95f)).roundToInt()
@@ -684,6 +797,28 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
             fun drawScene(ungraded: Boolean) {
                 when (frame) {
                     is PreparedFrame.Empty -> Unit
+                    is PreparedFrame.OesVideo -> {
+                        if (activeOesTex != 0) {
+                            val layer = frame.layer
+                            val g = if (ungraded) GpuMath.GradeUniforms(opacity = layer.grade.opacity) else layer.grade
+                            r.drawClip(
+                                viewportW = surfaceW,
+                                viewportH = surfaceH,
+                                bitmap = null,
+                                externalTextureId = activeOesTex,
+                                flatColorRgba = null,
+                                tx = layer.tx,
+                                ty = layer.ty,
+                                rotZDeg = layer.rotZDeg + oesRotation,
+                                scaleX = layer.scaleX,
+                                scaleY = layer.scaleY,
+                                grade = g,
+                                animation = layer.animation,
+                                animProgress = layer.animProgress,
+                                texMatrix = oesComposedMatrix
+                            )
+                        }
+                    }
                     is PreparedFrame.MultiLayer -> {
                         for (layer in frame.layers) {
                             val g = if (ungraded) GpuMath.GradeUniforms(opacity = layer.grade.opacity) else layer.grade
@@ -791,6 +926,7 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                     eglCore = core
                     eglSurface = surf
                     renderer = r
+                    oesSupportedFlag = r.hasOesSupport
                 }
                 drawNow(lastSubmittedFrame)
             }
@@ -805,8 +941,10 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
     }
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        oesSupportedFlag = false
         runCatching {
             glExecutor.execute {
+                releaseOesAll()
                 renderer?.release()
                 renderer = null
                 eglCore?.releaseSurface(eglSurface)
@@ -822,6 +960,7 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
 
     fun release() {
         if (!released.compareAndSet(false, true)) return
+        oesSupportedFlag = false
         pendingRequest.set(null)
         pendingPrefetch.set(null)
         decodeExecutor.shutdownNow()
@@ -829,6 +968,7 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
         runCatching {
             glExecutor.execute {
                 pendingFrame.set(null)
+                releaseOesAll()
                 renderer?.release()
                 renderer = null
                 eglCore?.releaseSurface(eglSurface)
@@ -841,6 +981,9 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                 }
                 synchronized(failedDecoders) {
                     failedDecoders.clear()
+                }
+                synchronized(failedOesAssets) {
+                    failedOesAssets.clear()
                 }
                 synchronized(retrievers) {
                     retrievers.values.forEach { runCatching { it.release() } }

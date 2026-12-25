@@ -26,6 +26,7 @@ class EditProGlRenderer {
 
     private var program2d: ShaderProgram? = null
     private var programOes: ShaderProgram? = null
+    val hasOesSupport: Boolean get() = programOes != null
     private var fxShader: FxShader? = null
     private var texPrimary: Int = 0
     private var texSecondary: Int = 0
@@ -92,7 +93,8 @@ class EditProGlRenderer {
         grade: GpuMath.GradeUniforms = GpuMath.GradeUniforms(),
         animation: EffectDefinition? = null,
         animProgress: Float = 0f,
-        useSecondaryTexture: Boolean = false
+        useSecondaryTexture: Boolean = false,
+        texMatrix: FloatArray? = null
     ) {
         // Never draw an uninitialized black texture when frame decode returned null.
         if (flatColorRgba == null && externalTextureId == 0 && (bitmap == null || bitmap.isRecycled)) {
@@ -143,6 +145,8 @@ class EditProGlRenderer {
         val mvp = GpuMath.multiply(proj, GpuMath.multiply(view, model))
 
         GLES20.glUniformMatrix4fv(program.uMvpMatrix, 1, false, mvp, 0)
+        val activeTexMat = if (useOes && texMatrix != null && texMatrix.size >= 16) texMatrix else IDENTITY_MATRIX
+        GLES20.glUniformMatrix4fv(program.uTexMatrix, 1, false, activeTexMat, 0)
         program.applyGrade(grade)
         program.setTexelSize(1f / max(1, viewportW), 1f / max(1, viewportH))
         GLES20.glUniform1f(program.uUseLighting, if (is3d) 1f else 0f)
@@ -312,6 +316,7 @@ class EditProGlRenderer {
         val mvp = GpuMath.multiply(proj, view)
 
         GLES20.glUniformMatrix4fv(program.uMvpMatrix, 1, false, mvp, 0)
+        GLES20.glUniformMatrix4fv(program.uTexMatrix, 1, false, IDENTITY_MATRIX, 0)
         program.applyGrade(grade)
         program.setTexelSize(1f / max(1, viewportW), 1f / max(1, viewportH))
         GLES20.glUniform1f(program.uUseLighting, 1f)
@@ -400,5 +405,14 @@ class EditProGlRenderer {
         program2d = null
         programOes?.release()
         programOes = null
+    }
+
+    companion object {
+        val IDENTITY_MATRIX = floatArrayOf(
+            1f, 0f, 0f, 0f,
+            0f, 1f, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            0f, 0f, 0f, 1f
+        )
     }
 }

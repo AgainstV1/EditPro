@@ -555,15 +555,20 @@ fun PrTimelinePanel(
                             Canvas(Modifier.fillMaxSize()) {
                                 val h = size.height
                                 val pxSec = pxPerSec * density.density
-                                // Minor & major tick marks
+                                // Minor & major tick marks (culled to visible horizontal viewport)
                                 val stepSec = when {
                                     pxPerSec >= 100f -> 0.5
                                     pxPerSec >= 50f -> 1.0
                                     pxPerSec >= 22f -> 2.0
+                                    totalSec > 300.0 && pxPerSec < 12f -> 10.0
                                     else -> 5.0
                                 }
-                                val count = ceil(totalSec / stepSec).toInt()
-                                for (i in 0..count) {
+                                val visStartPx = (hScroll.value - 200f).coerceAtLeast(0f)
+                                val visEndPx = hScroll.value + 3200f
+                                val firstIdx = kotlin.math.floor(visStartPx / (stepSec * pxSec)).toInt().coerceAtLeast(0)
+                                val lastIdx = ceil(size.width.coerceAtMost(visEndPx) / (stepSec * pxSec)).toInt()
+                                    .coerceAtMost(ceil(totalSec / stepSec).toInt())
+                                for (i in firstIdx..lastIdx) {
                                     val t = i * stepSec
                                     val x = (t * pxSec).toFloat()
                                     drawLine(PrTheme.BorderStrong, Offset(x, h - 10f), Offset(x, h - 3f), strokeWidth = 1.2f)

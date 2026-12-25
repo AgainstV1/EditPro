@@ -1,6 +1,7 @@
 package com.editpro
 
 import com.editpro.audio.AudioMixMath
+import com.editpro.gpu.OesVideoMath
 import com.editpro.gpu.YuvConverter
 import com.editpro.model.AssetKind
 import com.editpro.model.MediaAsset
@@ -147,5 +148,68 @@ class StableProTest {
         assertSame(state.assetsById, state.assetsById)
         assertSame(state.resolvedClips, state.resolvedClips)
         assertEquals(480.0, state.resolvedClips.first().duration, 1e-6)
+    }
+
+    @Test
+    fun `composeOesTexMatrix flips top-down UVs for SurfaceTexture`() {
+        val identity = floatArrayOf(
+            1f, 0f, 0f, 0f,
+            0f, 1f, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            0f, 0f, 0f, 1f
+        )
+        val out = FloatArray(16)
+        OesVideoMath.composeOesTexMatrix(identity, out)
+
+        // (u=0, v=0) top-left -> (0, 1)
+        val u0 = out[0] * 0f + out[4] * 0f + out[12]
+        val v0 = out[1] * 0f + out[5] * 0f + out[13]
+        assertEquals(0f, u0, 1e-5f)
+        assertEquals(1f, v0, 1e-5f)
+
+        // (u=1, v=1) bottom-right -> (1, 0)
+        val u1 = out[0] * 1f + out[4] * 1f + out[12]
+        val v1 = out[1] * 1f + out[5] * 1f + out[13]
+        assertEquals(1f, u1, 1e-5f)
+        assertEquals(0f, v1, 1e-5f)
+    }
+
+    @Test
+    fun `decideSeekAction streams forward without seeking and seeks on jumps`() {
+        // First frame seeks immediately
+        assertEquals(
+            OesVideoMath.SeekAction.FAST_SYNC_SEEK,
+            OesVideoMath.decideSeekAction(100_000L, Long.MIN_VALUE, isPlaying = true, playbackRate = 1.0)
+        )
+        assertEquals(
+            OesVideoMath.SeekAction.PRECISE_SEEK,
+            OesVideoMath.decideSeekAction(100_000L, Long.MIN_VALUE, isPlaying = false, playbackRate = 1.0)
+        )
+        // Normal forward playback stays sequential (no seek thrash!)
+        assertEquals(
+            OesVideoMath.SeekAction.NONE,
+            OesVideoMath.decideSeekAction(300_000L, 266_000L, isPlaying = true, playbackRate = 1.0)
+        )
+        // Large forward or backward jump seeks immediately
+        assertEquals(
+            OesVideoMath.SeekAction.FAST_SYNC_SEEK,
+            OesVideoMath.decideSeekAction(300_000_000L, 266_000L, isPlaying = true, playbackRate = 1.0)
+        )
+        assertEquals(
+            OesVideoMath.SeekAction.FAST_SYNC_SEEK,
+            OesVideoMath.decideSeekAction(100_000L, 500_000L, isPlaying = true, playbackRate = 1.0)
+        )
+    }
+
+    @Test
+    fun `shouldDropFrame and waitDelayMs pace playback smoothly`() {
+        // Frame 100ms behind target during forward play is dropped to catch up
+        assertTrue(OesVideoMath.shouldDropFrame(1_000_000L, 1_100_000L, isPlaying = true, playbackRate = 1.0))
+        // Frame slightly behind (20ms) is rendered normally
+        assertFalse(OesVideoMath.shouldDropFrame(1_080_000L, 1_100_000L, isPlaying = true, playbackRate = 1.0))
+        // Frame 16ms ahead waits ~16ms (clamped to <= 25ms)
+        assertEquals(16L, OesVideoMath.waitDelayMs(1_016_000L, 1_000_000L, isPlaying = true, playbackRate = 1.0))
+        assertEquals(25L, OesVideoMath.waitDelayMs(2_000_000L, 1_000_000L, isPlaying = true, playbackRate = 1.0))
+        assertEquals(0L, OesVideoMath.waitDelayMs(1_016_000L, 1_000_000L, isPlaying = false, playbackRate = 1.0))
     }
 }

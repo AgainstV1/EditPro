@@ -17,6 +17,7 @@ class ShaderProgram(private val externalOes: Boolean = false) {
     val aTexCoord: Int
     val aNormal: Int
     val uMvpMatrix: Int
+    val uTexMatrix: Int
     val uTexture: Int
     val uBrightness: Int
     val uContrast: Int
@@ -69,6 +70,7 @@ class ShaderProgram(private val externalOes: Boolean = false) {
         aTexCoord = GLES20.glGetAttribLocation(prog, "aTexCoord")
         aNormal = GLES20.glGetAttribLocation(prog, "aNormal")
         uMvpMatrix = GLES20.glGetUniformLocation(prog, "uMvpMatrix")
+        uTexMatrix = GLES20.glGetUniformLocation(prog, "uTexMatrix")
         uTexture = GLES20.glGetUniformLocation(prog, "uTexture")
         uBrightness = GLES20.glGetUniformLocation(prog, "uBrightness")
         uContrast = GLES20.glGetUniformLocation(prog, "uContrast")
@@ -129,11 +131,12 @@ class ShaderProgram(private val externalOes: Boolean = false) {
             attribute vec2 aTexCoord;
             attribute vec3 aNormal;
             uniform mat4 uMvpMatrix;
+            uniform mat4 uTexMatrix;
             varying vec2 vTexCoord;
             varying vec3 vNormal;
             void main() {
                 gl_Position = uMvpMatrix * vec4(aPosition, 1.0);
-                vTexCoord = aTexCoord;
+                vTexCoord = (uTexMatrix * vec4(aTexCoord, 0.0, 1.0)).xy;
                 vNormal = aNormal;
             }
         """
