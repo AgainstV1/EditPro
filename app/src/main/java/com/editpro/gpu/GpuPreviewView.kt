@@ -196,6 +196,7 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
     private val retrievers = mutableMapOf<String, MediaMetadataRetriever>()
     private val decoders = mutableMapOf<String, VideoFrameDecoder>()
     private val failedDecoders = mutableSetOf<String>()
+    private val lastShown = java.util.concurrent.ConcurrentHashMap<String, Bitmap>()
     private val colorCache = mutableMapOf<String, FloatArray>()
 
     // Reusable pixel buffer for Lumetri scopes sampling (avoids per-update IntArray allocation)
@@ -329,10 +330,6 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                                 sampleScopes(frame, req.onScopesUpdated)
                             }
                         }
-                        if (req.state.isPlaying && req.playbackRate != 0.0 && pendingRequest.get() == null) {
-                            val step = (if (req.playbackRate > 0) 0.066 else -0.066) * abs(req.playbackRate).coerceIn(1.0, 2.0)
-                            schedulePrefetch(req.state, req.playheadSec + step, req.previewScale)
-                        }
                     }
                 } finally {
                     decodeScheduled.set(false)
@@ -410,7 +407,9 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
     ): PreparedFrame {
         val started = state.resolvedClips
         val assetsById = state.assetsById
-        val maxW = targetDecodeWidth(previewScale)
+        // Frames are converted on the CPU, so use a smaller size while playing; full size when paused.
+        val fullW = targetDecodeWidth(previewScale)
+        val maxW = if (state.isPlaying) minOf(fullW, 640) else fullW
         val exact = !state.isPlaying
 
         val allActive = TimelineEngine.activeVisualLayers(started, tSec, state.trackStates)
@@ -611,7 +610,12 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                                 if (prev != null) cachedBytes -= prev.allocationByteCount.toLong()
                                 cachedBytes += codecFrame.allocationByteCount.toLong()
                             }
+                            lastShown[asset.id] = codecFrame
                             return codecFrame
+                        }
+                        // Late during playback: hold the previous picture, not black or a keyframe jump.
+                        if (!exactFrame && !decoder.isUnavailable) {
+                            lastShown[asset.id]?.let { return it }
                         }
                     }
 
@@ -839,6 +843,7 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                     decoders.values.forEach { runCatching { it.release() } }
                     decoders.clear()
                 }
+                lastShown.clear()
                 synchronized(failedDecoders) {
                     failedDecoders.clear()
                 }

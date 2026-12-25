@@ -57,6 +57,7 @@ class VideoFrameDecoder(private val path: String) {
     private var lastRequestedUs = Long.MIN_VALUE
     private var lastDecodedPtsUs = Long.MIN_VALUE
     private var lastOutput: Bitmap? = null
+    private var lastMaxWidth = 0
     private var width = 0
     private var height = 0
     private var consecutiveNullImages = 0
@@ -115,21 +116,30 @@ class VideoFrameDecoder(private val path: String) {
 
             // Reuse the last frame when we are inside the same ~11 ms bucket.
             val cached = lastOutput
-            if (cached != null && !cached.isRecycled &&
-                lastRequestedUs != Long.MIN_VALUE && abs(timeUs - lastRequestedUs) < FRAME_BUCKET_US
+            // Also hold it while time moves forward but has not passed this frame yet. Without this,
+            // each call consumed a new frame, ran ahead of the playhead, then seeked back.
+            if (cached != null && !cached.isRecycled && maxWidth == lastMaxWidth &&
+                lastRequestedUs != Long.MIN_VALUE &&
+                (abs(timeUs - lastRequestedUs) < FRAME_BUCKET_US ||
+                    (timeUs >= lastRequestedUs && timeUs <= lastDecodedPtsUs + FRAME_TOLERANCE_US))
             ) {
+                lastRequestedUs = timeUs
                 return cached
             }
 
             return try {
                 val anchorUs = if (lastDecodedPtsUs != Long.MIN_VALUE) lastDecodedPtsUs else lastRequestedUs
-                val needsSeek = anchorUs == Long.MIN_VALUE ||
+                val needsSeek = anchorUs == Long.MIN_VALUE || maxWidth != lastMaxWidth ||
                     timeUs < anchorUs - FRAME_TOLERANCE_US ||
                     timeUs - anchorUs > FORWARD_SEEK_THRESHOLD_US
                 if (needsSeek) {
                     ex.seekTo(timeUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                     dec.flush()
                     lastDecodedPtsUs = Long.MIN_VALUE
+                    // Remember the seek target so a timed-out call resumes instead of seeking again.
+                    lastRequestedUs = timeUs
+                    lastMaxWidth = maxWidth
+                    lastOutput = null
                 }
 
                 val deadlineNs = System.nanoTime() + maxWaitMs.coerceIn(40L, 1_500L) * 1_000_000L
@@ -298,7 +308,7 @@ class VideoFrameDecoder(private val path: String) {
     companion object {
         private const val FRAME_BUCKET_US = 11_000L
         private const val FRAME_TOLERANCE_US = 16_000L
-        private const val FORWARD_SEEK_THRESHOLD_US = 450_000L
+        private const val FORWARD_SEEK_THRESHOLD_US = 3_000_000L
         private const val DEQUEUE_TIMEOUT_US = 2_000L
         private const val MAX_DECODE_ATTEMPTS = 240
         private const val MAX_NULL_IMAGES = 8
