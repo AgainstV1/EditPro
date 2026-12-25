@@ -115,7 +115,11 @@ data class EditorUiState(
     val showDocExportSheet: Boolean = false,
     val onlyChapterMarkers: Boolean = false,
     val srtShiftSec: Double = 0.0,
-    val lastLoudnessReadout: String = ""
+    val lastLoudnessReadout: String = "",
+    // Selected keyframe state (for timeline diamond highlight + right-panel inspector)
+    val selectedKeyframeKind: String = "motion", // "motion" | "volume"
+    val selectedKeyframeIndex: Int? = null,
+    val selectedVolumeKeyframeIndex: Int? = null
 ) {
     val assetsById: Map<String, MediaAsset> get() = assets.associateBy { it.id }
     val resolvedClips: List<ResolvedClip> get() = TimelineEngine.starts(clips, assetsById)
@@ -610,7 +614,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             scopesEnabled = cur.scopesEnabled,
             scopesMode = cur.scopesMode,
             compareEnabled = cur.compareEnabled,
-            compareSplitX = cur.compareSplitX
+            compareSplitX = cur.compareSplitX,
+            selectedKeyframeKind = cur.selectedKeyframeKind,
+            selectedKeyframeIndex = cur.selectedKeyframeIndex?.takeIf { idx ->
+                target.selectedClip?.keyframes?.indices?.contains(idx) == true
+            },
+            selectedVolumeKeyframeIndex = cur.selectedVolumeKeyframeIndex?.takeIf { idx ->
+                target.selectedClip?.volumeKeyframes?.indices?.contains(idx) == true
+            }
         )
         recalc()
     }
@@ -1005,7 +1016,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     // -------------------------------------------------------------- selection
 
     fun select(id: String?) {
-        _ui.value = _ui.value.copy(selectedClipId = id)
+        val s = _ui.value
+        if (id == s.selectedClipId) return
+        val newClip = s.clips.find { it.id == id }
+        val defaultKind = if (newClip?.track?.isAudio == true) "volume" else "motion"
+        _ui.value = s.copy(
+            selectedClipId = id,
+            selectedKeyframeKind = defaultKind,
+            selectedKeyframeIndex = null,
+            selectedVolumeKeyframeIndex = null
+        )
     }
 
     fun updateSelected(mutate: (TimelineClip) -> TimelineClip) {
@@ -1149,7 +1169,45 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         toast("Reset Lumetri Color")
     }
 
+    fun selectKeyframe(clipId: String, kind: String, index: Int) {
+        val s = _ui.value
+        val clip = s.clips.find { it.id == clipId } ?: return
+        val resolvedKind = if (kind == "volume") "volume" else "motion"
+        val targetLocal = if (resolvedKind == "volume") {
+            val pts = clip.volumeKeyframes.sortedBy { it.time }
+            pts.getOrNull(index)?.time ?: return
+        } else {
+            val kfs = clip.keyframes.sortedBy { it.time }
+            kfs.getOrNull(index)?.time ?: return
+        }
+        val targetSec = clip.startAt + targetLocal
+        _playhead.value = targetSec
+        _ui.value = s.copy(
+            selectedClipId = clipId,
+            playheadSec = targetSec,
+            selectedKeyframeKind = resolvedKind,
+            selectedKeyframeIndex = if (resolvedKind == "motion") index else null,
+            selectedVolumeKeyframeIndex = if (resolvedKind == "volume") index else null
+        )
+    }
+
+    fun setSelectedKeyframeKind(kind: String) {
+        _ui.value = _ui.value.copy(
+            selectedKeyframeKind = if (kind == "volume") "volume" else "motion"
+        )
+    }
+
     fun toggleKeyframeAtPlayhead() {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (clip.track.isAudio) {
+            toggleVolumeKeyframeAtPlayhead()
+            return
+        }
+        toggleMotionKeyframeAtPlayhead()
+    }
+
+    fun toggleMotionKeyframeAtPlayhead() {
         val s = _ui.value
         val clip = s.selectedClip ?: return
         if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
@@ -1158,7 +1216,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val existingIdx = PremiereEditOps.nearestKeyframeIndex(clip.keyframes, localT)
         snap(if (existingIdx >= 0) "Remove Keyframe" else "Add Keyframe")
         if (existingIdx >= 0) {
-            updateSelected { c -> c.copy(keyframes = c.keyframes.filterIndexed { i, _ -> i != existingIdx }) }
+            val nextKfs = clip.keyframes.filterIndexed { i, _ -> i != existingIdx }
+            updateSelected { c -> c.copy(keyframes = nextKfs) }
+            _ui.value = _ui.value.copy(selectedKeyframeIndex = null, selectedKeyframeKind = "motion")
             toast("Keyframe removed")
         } else {
             val anim = TimelineEngine.animatedProps(clip, localT)
@@ -1171,23 +1231,172 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 y = anim.y,
                 filters = anim.filters
             )
-            updateSelected { c -> c.copy(keyframes = (c.keyframes + kf).sortedBy { it.time }) }
+            val sorted = (clip.keyframes + kf).sortedBy { it.time }
+            val newIdx = sorted.indexOfFirst { abs(it.time - localT) < 1e-6 }.takeIf { it >= 0 }
+            updateSelected { c -> c.copy(keyframes = sorted) }
+            _ui.value = _ui.value.copy(
+                selectedKeyframeKind = "motion",
+                selectedKeyframeIndex = newIdx,
+                selectedVolumeKeyframeIndex = null
+            )
             toast("Keyframe added")
         }
+    }
+
+    fun toggleVolumeKeyframeAtPlayhead() {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
+        val dur = TimelineEngine.clipDuration(clip, s.assetsById)
+        val localT = (_playhead.value - clip.startAt).coerceIn(0.0, max(0.0, dur))
+        val sortedPts = clip.volumeKeyframes.sortedBy { it.time }
+        val existingIdx = sortedPts.indexOfFirst { abs(it.time - localT) <= PremiereEditOps.KEYFRAME_SNAP_TOLERANCE_SEC }
+        snap(if (existingIdx >= 0) "Remove Volume Keyframe" else "Add Volume Keyframe")
+        if (existingIdx >= 0) {
+            val remaining = sortedPts.filterIndexed { i, _ -> i != existingIdx }
+            val bakedVol = if (remaining.isEmpty()) {
+                (clip.volume * TimelineEngine.automationGain(clip, localT)).coerceIn(0.0, 200.0)
+            } else clip.volume
+            updateSelected { c -> c.copy(volumeKeyframes = remaining, volume = bakedVol) }
+            _ui.value = _ui.value.copy(selectedVolumeKeyframeIndex = null, selectedKeyframeKind = "volume")
+            toast("Volume keyframe removed")
+        } else {
+            val effectivePct = (clip.volume * TimelineEngine.automationGain(clip, localT)).coerceIn(0.0, 200.0)
+            val newPt = com.editpro.model.VolumePoint(time = localT, value = effectivePct)
+            val updated = (sortedPts + newPt).sortedBy { it.time }
+            val newIdx = updated.indexOfFirst { abs(it.time - localT) < 1e-6 }.takeIf { it >= 0 }
+            // Normalize base clip.volume to 100% when automation starts so keyframe % == audible %
+            updateSelected { c -> c.copy(volume = 100.0, volumeKeyframes = updated) }
+            _ui.value = _ui.value.copy(
+                selectedKeyframeKind = "volume",
+                selectedVolumeKeyframeIndex = newIdx,
+                selectedKeyframeIndex = null
+            )
+            toast("Volume keyframe added")
+        }
+    }
+
+    fun updateAnimatedVolume(volumePct: Double) {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (s.trackStates[clip.track]?.locked == true) return
+        val clamped = volumePct.coerceIn(0.0, 200.0)
+        if (clip.volumeKeyframes.isEmpty()) {
+            updateSelected { it.copy(volume = clamped) }
+            return
+        }
+        val dur = TimelineEngine.clipDuration(clip, s.assetsById)
+        val sortedPts = clip.volumeKeyframes.sortedBy { it.time }
+        val localT = (_playhead.value - clip.startAt).coerceIn(0.0, max(0.0, dur))
+        val targetIdx = s.selectedVolumeKeyframeIndex?.takeIf {
+            it in sortedPts.indices && abs(sortedPts[it].time - localT) <= PremiereEditOps.KEYFRAME_SNAP_TOLERANCE_SEC
+        } ?: sortedPts.indexOfFirst { abs(it.time - localT) <= PremiereEditOps.KEYFRAME_SNAP_TOLERANCE_SEC }
+
+        val updated: List<com.editpro.model.VolumePoint>
+        val selectedIdx: Int?
+        if (targetIdx >= 0) {
+            updated = sortedPts.mapIndexed { i, pt -> if (i == targetIdx) pt.copy(value = clamped) else pt }
+            selectedIdx = targetIdx
+        } else {
+            updated = (sortedPts + com.editpro.model.VolumePoint(time = localT, value = clamped)).sortedBy { it.time }
+            selectedIdx = updated.indexOfFirst { abs(it.time - localT) < 1e-6 }.takeIf { it >= 0 }
+        }
+        updateSelected { it.copy(volume = 100.0, volumeKeyframes = updated) }
+        _ui.value = _ui.value.copy(
+            selectedKeyframeKind = "volume",
+            selectedVolumeKeyframeIndex = selectedIdx
+        )
+    }
+
+    fun retimeVolumeKeyframe(index: Int, newLocalTimeSec: Double) {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (s.trackStates[clip.track]?.locked == true) return
+        val sortedPts = clip.volumeKeyframes.sortedBy { it.time }
+        if (index !in sortedPts.indices) return
+        val dur = TimelineEngine.clipDuration(clip, s.assetsById)
+        val clampedT = newLocalTimeSec.coerceIn(0.0, max(0.0, dur))
+        val moved = sortedPts[index].copy(time = clampedT)
+        val updated = sortedPts.toMutableList().apply { this[index] = moved }.sortedBy { it.time }
+        val nextIdx = updated.indexOfFirst { it === moved }.takeIf { it >= 0 }
+            ?: updated.indexOfFirst { abs(it.time - clampedT) < 1e-6 }.takeIf { it >= 0 }
+        updateSelected { it.copy(volume = 100.0, volumeKeyframes = updated) }
+        _ui.value = _ui.value.copy(selectedVolumeKeyframeIndex = nextIdx)
+    }
+
+    fun deleteVolumeKeyframeAt(index: Int) {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
+        val sortedPts = clip.volumeKeyframes.sortedBy { it.time }
+        if (index !in sortedPts.indices) return
+        snap("Delete Volume Keyframe")
+        val remaining = sortedPts.filterIndexed { i, _ -> i != index }
+        val bakedVol = if (remaining.isEmpty()) {
+            (clip.volume * TimelineEngine.automationGain(clip, (_playhead.value - clip.startAt).coerceAtLeast(0.0))).coerceIn(0.0, 200.0)
+        } else clip.volume
+        updateSelected { it.copy(volumeKeyframes = remaining, volume = bakedVol) }
+        _ui.value = _ui.value.copy(selectedVolumeKeyframeIndex = null)
+        toast("Volume keyframe deleted")
+    }
+
+    fun clearAllVolumeKeyframes() {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
+        if (clip.volumeKeyframes.isEmpty()) return
+        snap("Clear Volume Keyframes")
+        val localT = (_playhead.value - clip.startAt).coerceAtLeast(0.0)
+        val bakedVol = (clip.volume * TimelineEngine.automationGain(clip, localT)).coerceIn(0.0, 200.0)
+        updateSelected { it.copy(volume = bakedVol, volumeKeyframes = emptyList()) }
+        _ui.value = _ui.value.copy(selectedVolumeKeyframeIndex = null)
+        toast("Volume keyframes cleared")
+    }
+
+    fun jumpVolumeKeyframe(direction: Int) {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        val sortedPts = clip.volumeKeyframes.sortedBy { it.time }
+        if (sortedPts.isEmpty()) return
+        val localT = _playhead.value - clip.startAt
+        val targetIdx = if (direction < 0) {
+            sortedPts.indexOfLast { it.time < localT - 0.02 }.takeIf { it >= 0 } ?: 0
+        } else {
+            sortedPts.indexOfFirst { it.time > localT + 0.02 }.takeIf { it >= 0 } ?: sortedPts.lastIndex
+        }
+        val targetSec = clip.startAt + sortedPts[targetIdx].time
+        _playhead.value = targetSec
+        _ui.value = _ui.value.copy(
+            playheadSec = targetSec,
+            selectedKeyframeKind = "volume",
+            selectedVolumeKeyframeIndex = targetIdx,
+            selectedKeyframeIndex = null
+        )
     }
 
     fun jumpKeyframe(direction: Int) {
         val s = _ui.value
         val clip = s.selectedClip ?: return
-        if (clip.keyframes.isEmpty()) return
-        val localT = _playhead.value - clip.startAt
-        val sorted = clip.keyframes.map { it.time }.sorted()
-        val targetLocal = if (direction < 0) {
-            sorted.lastOrNull { it < localT - 0.02 } ?: sorted.first()
-        } else {
-            sorted.firstOrNull { it > localT + 0.02 } ?: sorted.last()
+        if (clip.track.isAudio || (s.selectedKeyframeKind == "volume" && clip.volumeKeyframes.isNotEmpty())) {
+            jumpVolumeKeyframe(direction)
+            return
         }
-        seek(clip.startAt + targetLocal)
+        val sortedKfs = clip.keyframes.sortedBy { it.time }
+        if (sortedKfs.isEmpty()) return
+        val localT = _playhead.value - clip.startAt
+        val targetIdx = if (direction < 0) {
+            sortedKfs.indexOfLast { it.time < localT - 0.02 }.takeIf { it >= 0 } ?: 0
+        } else {
+            sortedKfs.indexOfFirst { it.time > localT + 0.02 }.takeIf { it >= 0 } ?: sortedKfs.lastIndex
+        }
+        val targetSec = clip.startAt + sortedKfs[targetIdx].time
+        _playhead.value = targetSec
+        _ui.value = _ui.value.copy(
+            playheadSec = targetSec,
+            selectedKeyframeKind = "motion",
+            selectedKeyframeIndex = targetIdx,
+            selectedVolumeKeyframeIndex = null
+        )
     }
 
     fun moveClip(id: String, track: TimelineTrack, startAt: Double, scalePxPerSec: Double = 42.0) {
