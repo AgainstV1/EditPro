@@ -64,9 +64,11 @@ class LiveAudioEngine {
     private val decodeInFlight = HashSet<String>()
     private val noAudioAssets = HashSet<String>()
 
-    // Byte-bounded LRU cache for decoded PCM (~64 MB budget)
-    private val maxCacheBytes = 64L * 1024L * 1024L
-    private val maxSingleAssetBytes = 24L * 1024L * 1024L // ~68s of 44.1kHz stereo 16-bit PCM per clip
+    // Adaptive heap-based LRU cache for decoded PCM windows (24 MB–64 MB total, ~16 MB per window)
+    private val heapBytes = Runtime.getRuntime().maxMemory().coerceAtLeast(64L * 1024L * 1024L)
+    private val maxCacheBytes = (heapBytes / 8L).coerceIn(24L * 1024L * 1024L, 64L * 1024L * 1024L)
+    private val maxSingleAssetBytes = 16L * 1024L * 1024L // ~45s of 44.1kHz stereo 16-bit PCM per window
+    private val eofWindowAssets = HashSet<String>()
     private var cachedBytes = 0L
     private val pcmCache = object : LinkedHashMap<String, AudioMixMath.DecodedPcm>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AudioMixMath.DecodedPcm>?): Boolean {
@@ -185,31 +187,48 @@ class LiveAudioEngine {
         pendingSeekFlush = true
     }
 
-    fun prefetchAsset(asset: MediaAsset) {
+    fun prefetchAsset(asset: MediaAsset, startSec: Double = 0.0, forceRefresh: Boolean = false) {
         if (released.get()) return
         if (asset.kind != AssetKind.AUDIO && asset.kind != AssetKind.VIDEO) return
         val path = asset.localPath ?: return
         if (path.isBlank()) return
+        val clampedStart = max(0.0, startSec)
 
         synchronized(pcmCache) {
-            if (pcmCache.containsKey(asset.id) || asset.id in noAudioAssets || asset.id in decodeInFlight) {
-                return
-            }
+            if (asset.id in noAudioAssets || asset.id in decodeInFlight) return
+            if (!forceRefresh && pcmCache.containsKey(asset.id)) return
             decodeInFlight.add(asset.id)
         }
 
-        decodeExecutor.execute {
-            val decoded = runCatching { decodeAudioToPcm(path, maxSingleAssetBytes) }.getOrNull()
-            synchronized(pcmCache) {
-                decodeInFlight.remove(asset.id)
-                if (decoded == null || decoded.frameCount == 0) {
-                    noAudioAssets.add(asset.id)
-                } else {
-                    val prev = pcmCache.put(asset.id, decoded)
-                    if (prev != null) cachedBytes -= prev.byteSize
-                    cachedBytes += decoded.byteSize
+        runCatching {
+            decodeExecutor.execute {
+                val (decoded, reachedEof) = try {
+                    decodeAudioWindowToPcm(path, maxSingleAssetBytes, clampedStart)
+                } catch (_: OutOfMemoryError) {
+                    synchronized(pcmCache) {
+                        pcmCache.clear()
+                        cachedBytes = 0L
+                    }
+                    null to false
+                } catch (_: Throwable) {
+                    null to false
+                }
+                synchronized(pcmCache) {
+                    decodeInFlight.remove(asset.id)
+                    if (decoded == null || decoded.frameCount == 0) {
+                        if (clampedStart <= 0.01) {
+                            noAudioAssets.add(asset.id)
+                        }
+                    } else {
+                        val prev = pcmCache.put(asset.id, decoded)
+                        if (prev != null) cachedBytes -= prev.byteSize
+                        cachedBytes += decoded.byteSize
+                        if (reachedEof) eofWindowAssets.add(asset.id) else eofWindowAssets.remove(asset.id)
+                    }
                 }
             }
+        }.onFailure {
+            synchronized(pcmCache) { decodeInFlight.remove(asset.id) }
         }
     }
 
@@ -218,6 +237,8 @@ class LiveAudioEngine {
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
             val blockFrames = 1024
             val pcmBlock = ShortArray(blockFrames * AudioMixMath.CHANNELS)
+            val scratchL = FloatArray(blockFrames)
+            val scratchR = FloatArray(blockFrames)
             var track: AudioTrack? = null
             var wasPlaying = false
 
@@ -269,6 +290,31 @@ class LiveAudioEngine {
 
                     val mix = mixSettingsRef.get()
                     val startSec = audioCursorSec
+
+                    // Sliding-window prefetch: ensure active long clips stay decoded past the 45s mark.
+                    for (rc in snap.clips) {
+                        if (startSec < rc.start - 1.0 || startSec > rc.end + 1.0) continue
+                        val asset = rc.clip.assetId?.let { snap.assetsById[it] } ?: continue
+                        if (!AudioMixMath.hasPreviewAudio(rc.clip.track, asset)) continue
+                        val localT = (startSec - rc.start).coerceAtLeast(0.0)
+                        val srcSec = rc.clip.trimIn + localT * rc.clip.speed
+                        val existing = cacheSnapshot[asset.id]
+                        val needsRefresh = if (existing == null) {
+                            true
+                        } else if (srcSec < existing.startSec) {
+                            true
+                        } else {
+                            val nearEnd = srcSec > existing.endSec - 8.0
+                            val pastEnd = srcSec >= existing.endSec
+                            val atEof = synchronized(pcmCache) { asset.id in eofWindowAssets }
+                            (nearEnd || pastEnd) && !atEof
+                        }
+                        if (needsRefresh) {
+                            val windowStart = (srcSec - 4.0).coerceAtLeast(0.0)
+                            prefetchAsset(asset, startSec = windowStart, forceRefresh = existing != null)
+                        }
+                    }
+
                     val mixed = AudioMixMath.mixBlock(
                         clips = snap.clips,
                         assetsById = snap.assetsById,
@@ -286,7 +332,9 @@ class LiveAudioEngine {
                         duckFadeSec = mix.duckFadeMs / 1000f,
                         voiceWindows = voiceWindowsRef.get(),
                         voiceTrack = mix.voiceTrack,
-                        equalPowerFades = mix.equalPowerFades
+                        equalPowerFades = mix.equalPowerFades,
+                        scratchL = scratchL,
+                        scratchR = scratchR
                     )
 
                     if (mixed) {
@@ -439,19 +487,30 @@ class LiveAudioEngine {
         }
     }
 
-    private fun decodeAudioToPcm(path: String, maxBytes: Long): AudioMixMath.DecodedPcm? {
-        if (!File(path).exists()) return null
+    private fun decodeAudioWindowToPcm(
+        path: String,
+        maxBytes: Long,
+        startSec: Double
+    ): Pair<AudioMixMath.DecodedPcm?, Boolean> {
+        if (!File(path).exists()) return null to true
         val extractor = MediaExtractor()
         return try {
             extractor.setDataSource(path)
-            decodeExtractor(extractor, maxBytes)
+            decodeExtractorWindow(extractor, maxBytes, startSec)
         } catch (_: Exception) {
             runCatching { extractor.release() }
-            null
+            null to false
         }
     }
 
-    private fun decodeExtractor(extractor: MediaExtractor, maxBytes: Long): AudioMixMath.DecodedPcm? {
+    private fun decodeExtractor(extractor: MediaExtractor, maxBytes: Long): AudioMixMath.DecodedPcm? =
+        decodeExtractorWindow(extractor, maxBytes, 0.0).first
+
+    private fun decodeExtractorWindow(
+        extractor: MediaExtractor,
+        maxBytes: Long,
+        requestedStartSec: Double
+    ): Pair<AudioMixMath.DecodedPcm?, Boolean> {
         var codec: MediaCodec? = null
         try {
             var trackIndex = -1
@@ -465,10 +524,13 @@ class LiveAudioEngine {
                     break
                 }
             }
-            if (trackIndex < 0 || format == null) return null
-            val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
+            if (trackIndex < 0 || format == null) return null to true
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: return null to true
 
             extractor.selectTrack(trackIndex)
+            if (requestedStartSec > 0.01) {
+                extractor.seekTo((requestedStartSec * 1_000_000.0).toLong(), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
             codec.start()
@@ -481,10 +543,11 @@ class LiveAudioEngine {
             val info = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
+            var firstPtsUs = Long.MIN_VALUE
 
             while (!outputDone && !released.get() && totalShorts < maxShorts) {
                 if (!inputDone) {
-                    val inIdx = codec.dequeueInputBuffer(10_000L)
+                    val inIdx = codec.dequeueInputBuffer(5_000L)
                     if (inIdx >= 0) {
                         val buffer = codec.getInputBuffer(inIdx)
                         val size = if (buffer != null) extractor.readSampleData(buffer, 0) else -1
@@ -498,7 +561,7 @@ class LiveAudioEngine {
                     }
                 }
 
-                val outIdx = codec.dequeueOutputBuffer(info, 10_000L)
+                val outIdx = codec.dequeueOutputBuffer(info, 5_000L)
                 when {
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         val of = codec.outputFormat
@@ -507,6 +570,9 @@ class LiveAudioEngine {
                     }
                     outIdx >= 0 -> {
                         if (info.size > 0) {
+                            if (firstPtsUs == Long.MIN_VALUE && info.presentationTimeUs >= 0L) {
+                                firstPtsUs = info.presentationTimeUs
+                            }
                             val outBuf = codec.getOutputBuffer(outIdx)
                             if (outBuf != null) {
                                 outBuf.position(info.offset)
@@ -528,20 +594,22 @@ class LiveAudioEngine {
                 }
             }
 
-            if (chunks.isEmpty()) return null
+            if (chunks.isEmpty()) return null to outputDone
             val pcm = ShortArray(totalShorts.toInt())
             var offset = 0
             for (chunk in chunks) {
                 chunk.copyInto(pcm, offset)
                 offset += chunk.size
             }
+            val actualStartSec = if (firstPtsUs != Long.MIN_VALUE) firstPtsUs / 1_000_000.0 else requestedStartSec
             return AudioMixMath.DecodedPcm(
                 pcm = pcm,
                 sampleRate = sampleRate.coerceAtLeast(8000),
-                channels = channels.coerceIn(1, 2)
-            )
+                channels = channels.coerceIn(1, 2),
+                startSec = max(0.0, actualStartSec)
+            ) to outputDone
         } catch (_: Exception) {
-            return null
+            return null to false
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
@@ -555,6 +623,7 @@ class LiveAudioEngine {
         decodeExecutor.shutdownNow()
         synchronized(pcmCache) {
             pcmCache.clear()
+            eofWindowAssets.clear()
             cachedBytes = 0L
         }
     }

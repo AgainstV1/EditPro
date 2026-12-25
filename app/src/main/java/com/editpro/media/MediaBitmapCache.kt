@@ -18,10 +18,14 @@ import kotlin.math.roundToInt
  */
 object MediaBitmapCache {
 
-    private const val MAX_CACHE_ENTRIES = 64
+    // Adaptive heap-based byte budget (12 MB–48 MB) instead of an unbounded entry count.
+    private val maxCacheBytes: Int = (Runtime.getRuntime().maxMemory() / 10L)
+        .coerceIn(12L * 1024L * 1024L, 48L * 1024L * 1024L)
+        .toInt()
 
-    private val cache = object : LruCache<String, ImageBitmap>(MAX_CACHE_ENTRIES) {
-        override fun sizeOf(key: String, value: ImageBitmap): Int = 1
+    private val cache = object : LruCache<String, ImageBitmap>(maxCacheBytes) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int =
+            (value.width.toLong() * value.height.toLong() * 4L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
     }
 
     fun getCached(key: String): ImageBitmap? = synchronized(cache) { cache.get(key) }

@@ -28,14 +28,18 @@ object AudioMixMath {
     const val MIN_DB = -60f
     const val CLIP_THRESHOLD = 32_760
 
-    /** Decoded interleaved 16-bit signed PCM buffer for one media asset. */
+    /** Decoded interleaved 16-bit signed PCM buffer for one media asset (or a time window of it). */
     class DecodedPcm(
         val pcm: ShortArray,
         val sampleRate: Int,
-        val channels: Int
+        val channels: Int,
+        val startSec: Double = 0.0
     ) {
         val frameCount: Int get() = if (channels > 0) pcm.size / channels else 0
         val byteSize: Long get() = pcm.size.toLong() * 2L
+        val durationSec: Double get() = if (sampleRate > 0) frameCount.toDouble() / sampleRate else 0.0
+        val endSec: Double get() = startSec + durationSec
+        fun covers(srcSec: Double): Boolean = srcSec >= startSec && srcSec < endSec
     }
 
     /** Real-time stereo peak levels computed directly from mixed PCM samples written to AudioTrack. */
@@ -142,15 +146,23 @@ object AudioMixMath {
         duckFadeSec: Float = DocumentaryAudioTools.DEFAULT_DUCK_FADE_SEC,
         voiceWindows: List<Pair<Double, Double>> = emptyList(),
         voiceTrack: TimelineTrack = TimelineTrack.AUDIO,
-        equalPowerFades: Boolean = false
+        equalPowerFades: Boolean = false,
+        scratchL: FloatArray? = null,
+        scratchR: FloatArray? = null
     ): Boolean {
         val needed = frameCount * CHANNELS
         if (frameCount <= 0 || outPcm.size < needed || playbackRate == 0.0 || !startTimelineSec.isFinite()) {
             return false
         }
 
-        val accL = FloatArray(frameCount)
-        val accR = FloatArray(frameCount)
+        val accL = if (scratchL != null && scratchL.size >= frameCount) {
+            scratchL.fill(0f, 0, frameCount)
+            scratchL
+        } else FloatArray(frameCount)
+        val accR = if (scratchR != null && scratchR.size >= frameCount) {
+            scratchR.fill(0f, 0, frameCount)
+            scratchR
+        } else FloatArray(frameCount)
         var mixedAny = false
 
         val dt = playbackRate / sampleRate.coerceAtLeast(8000).toDouble()
@@ -203,8 +215,8 @@ object AudioMixMath {
                 if (localT < 0.0 || localT > rc.duration) continue
 
                 val srcSec = clip.trimIn + localT * clip.speed
-                if (srcSec < 0.0) continue
-                val srcFrameF = srcSec * srcRate
+                if (srcSec < decoded.startSec) continue
+                val srcFrameF = (srcSec - decoded.startSec) * srcRate
                 val i0 = floor(srcFrameF).toInt()
                 if (i0 < 0 || i0 > maxSrcFrame) continue
                 val i1 = min(i0 + 1, maxSrcFrame)

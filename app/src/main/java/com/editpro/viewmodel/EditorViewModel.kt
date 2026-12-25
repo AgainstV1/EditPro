@@ -117,8 +117,12 @@ data class EditorUiState(
     val srtShiftSec: Double = 0.0,
     val lastLoudnessReadout: String = ""
 ) {
-    val assetsById: Map<String, MediaAsset> get() = assets.associateBy { it.id }
-    val resolvedClips: List<ResolvedClip> get() = TimelineEngine.starts(clips, assetsById)
+    val assetsById: Map<String, MediaAsset> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        assets.associateBy { it.id }
+    }
+    val resolvedClips: List<ResolvedClip> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        TimelineEngine.starts(clips, assetsById)
+    }
     val selectedClip: TimelineClip? get() = clips.find { it.id == selectedClipId }
     val playheadResolved: List<ResolvedClip>
         get() = resolvedClips.filter { playheadSec >= it.start && playheadSec <= it.end }
@@ -176,19 +180,19 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             customFonts = loadedFonts
         )
         viewModelScope.launch {
-            var lastClips: List<ResolvedClip>? = null
-            var lastAssets: Map<String, MediaAsset>? = null
+            var lastClips: List<TimelineClip>? = null
+            var lastAssets: List<MediaAsset>? = null
             var lastTracks: Map<TimelineTrack, TrackState>? = null
             var lastRate = 1.0
             var lastMix: AudioMixMeta? = null
             _ui.collect { s ->
-                if (s.resolvedClips !== lastClips ||
-                    s.assetsById !== lastAssets ||
+                if (s.clips !== lastClips ||
+                    s.assets !== lastAssets ||
                     s.trackStates !== lastTracks ||
                     s.playbackRate != lastRate
                 ) {
-                    lastClips = s.resolvedClips
-                    lastAssets = s.assetsById
+                    lastClips = s.clips
+                    lastAssets = s.assets
                     lastTracks = s.trackStates
                     lastRate = s.playbackRate
                     liveAudioEngine.updateState(
