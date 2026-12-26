@@ -67,6 +67,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -126,6 +128,7 @@ fun PrPanelFrame(
     tabs: List<String>,
     selectedTab: Int,
     onSelectTab: (Int) -> Unit,
+    onReselectActiveTab: (() -> Unit)? = null,
     trailing: @Composable (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
@@ -163,7 +166,11 @@ fun PrPanelFrame(
                             .background(if (active) PrTheme.BgPanel else Color.Transparent)
                             .clickable {
                                 onFocus()
-                                onSelectTab(idx)
+                                if (active && onReselectActiveTab != null) {
+                                    onReselectActiveTab()
+                                } else {
+                                    onSelectTab(idx)
+                                }
                             }
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
@@ -1125,13 +1132,44 @@ fun PrEffectControlsPanel(
                         .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
                         .padding(6.dp)
                 ) {
+                    val titleFocusRequester = remember { FocusRequester() }
+                    var textFieldValue by remember(clip.id) {
+                        mutableStateOf(TextFieldValue(text = clip.text, selection = TextRange(clip.text.length)))
+                    }
+                    // Keep TextFieldValue synced if clip.text changes externally (e.g. template pick / undo)
+                    LaunchedEffect(clip.id, clip.text) {
+                        if (textFieldValue.text != clip.text) {
+                            textFieldValue = textFieldValue.copy(
+                                text = clip.text,
+                                selection = TextRange(0, clip.text.length)
+                            )
+                        }
+                    }
+                    // Auto-focus and select the default title word whenever a new text clip is created
+                    LaunchedEffect(state.textEditRequestToken, clip.id) {
+                        if (state.textEditRequestToken > 0 && state.selectedClipId == clip.id) {
+                            textFieldValue = TextFieldValue(
+                                text = clip.text,
+                                selection = TextRange(0, clip.text.length)
+                            )
+                            kotlinx.coroutines.delay(16)
+                            runCatching { titleFocusRequester.requestFocus() }
+                        }
+                    }
                     BasicTextField(
-                        value = clip.text,
-                        onValueChange = { txt -> vm.updateSelected { it.copy(text = txt, label = txt.ifBlank { "Title" }) } },
+                        value = textFieldValue,
+                        onValueChange = { next ->
+                            textFieldValue = next
+                            val txt = next.text
+                            if (txt != clip.text) {
+                                vm.updateSelected { it.copy(text = txt, label = txt.ifBlank { "Title" }) }
+                            }
+                        },
                         textStyle = TextStyle(color = PrTheme.TextPrimary, fontSize = 11.sp),
                         cursorBrush = SolidColor(PrTheme.BlueBright),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .focusRequester(titleFocusRequester)
                             .onFocusChanged { onTextFocusChanged(it.isFocused) }
                     )
                 }

@@ -119,6 +119,7 @@ data class EditorUiState(
     val srtShiftSec: Double = 0.0,
     val lastLoudnessReadout: String = "",
     val thumbnailVersion: Int = 0,
+    val textEditRequestToken: Int = 0,
     // Selected keyframe state (for timeline diamond highlight + right-panel inspector)
     val selectedKeyframeKind: String = "motion", // "motion" | "volume"
     val selectedKeyframeIndex: Int? = null,
@@ -979,16 +980,21 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         scalePxPerSec: Double = 42.0
     ) {
         val s = _ui.value
-        val resolvedTrack = PremiereEditOps.resolveDropTrack(
+        val desiredStart = max(0.0, startAtSec)
+        val resolvedTrack = PremiereEditOps.resolveDropTrackWithOverlay(
             asset = asset,
             rawTrack = track,
+            startSec = desiredStart,
+            allClips = s.clips,
+            assetsById = s.assetsById,
             sourcePatchVideo = s.sourcePatchVideo,
-            sourcePatchAudio = s.sourcePatchAudio
+            sourcePatchAudio = s.sourcePatchAudio,
+            trackStates = s.trackStates
         )
         if (s.trackStates[resolvedTrack]?.locked == true) { toast("Track is locked"); return }
         snap()
         val start = TimelineEngine.resolveTimelineStart(
-            desired = max(0.0, startAtSec),
+            desired = desiredStart,
             duration = max(0.1, asset.durationSec),
             track = resolvedTrack,
             clipId = "",
@@ -1016,8 +1022,22 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun addText(lane: Int = 0) {
         snap()
         val s = _ui.value
-        val start = s.playheadSec
         val targetLane = lane.coerceIn(0, 1)
+        val sameLaneTextClips = s.clips.filter {
+            it.track == TimelineTrack.TEXT && (s.textLaneByClipId[it.id] ?: 0) == targetLane
+        }
+        val start = TimelineEngine.resolveTimelineStart(
+            desired = max(0.0, s.playheadSec),
+            duration = 3.0,
+            track = TimelineTrack.TEXT,
+            clipId = "",
+            scalePxPerSec = 42.0,
+            direction = 0.0,
+            allClips = sameLaneTextClips,
+            assetsById = s.assetsById,
+            playhead = s.playheadSec,
+            magneticSnap = false
+        )
         val clip = TimelineClip(
             id = generateUid(),
             track = TimelineTrack.TEXT,
@@ -1030,7 +1050,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _ui.value = s.copy(
             clips = s.clips + clip,
             selectedClipId = clip.id,
-            textLaneByClipId = s.textLaneByClipId + (clip.id to targetLane)
+            textLaneByClipId = s.textLaneByClipId + (clip.id to targetLane),
+            textEditRequestToken = s.textEditRequestToken + 1
         )
         recalc()
     }
@@ -1449,16 +1470,80 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val s = _ui.value
         val target = s.clips.find { it.id == id } ?: return
         if (s.trackStates[target.track]?.locked == true) return
+        val collisionClips = if (target.track == TimelineTrack.TEXT) {
+            val lane = s.textLaneByClipId[target.id] ?: 0
+            s.clips.filter { it.id == target.id || (it.track == TimelineTrack.TEXT && (s.textLaneByClipId[it.id] ?: 0) == lane) }
+        } else s.clips
+        val (clampedStart, clampedEnd) = TimelineEngine.clampTrimBounds(
+            clipId = id,
+            desiredStart = newStart,
+            desiredEnd = newEnd,
+            track = target.track,
+            allClips = collisionClips,
+            assetsById = s.assetsById,
+            minDuration = 0.1
+        )
         _ui.value = s.copy(
             clips = s.clips.map { c ->
                 if (c.id != id) return@map c
-                val deltaStart = newStart - c.startAt
-                val newTrimIn = (c.trimIn + deltaStart * c.speed).coerceAtLeast(0.0)
-                val span = max(0.1, (newEnd - newStart) * c.speed)
-                c.copy(startAt = max(0.0, newStart), trimIn = newTrimIn, trimOut = newTrimIn + span)
+                val speed = if (c.speed.isFinite()) c.speed.coerceIn(0.25, 4.0) else 1.0
+                val rawDeltaStart = clampedStart - c.startAt
+                val maxLeftShift = -(c.trimIn / speed)
+                val safeStart = if (rawDeltaStart < maxLeftShift) c.startAt + maxLeftShift else clampedStart
+                val effectiveStart = safeStart.coerceIn(
+                    max(0.0, clampedStart),
+                    max(0.0, clampedEnd - 0.1)
+                )
+                val newTrimIn = (c.trimIn + (effectiveStart - c.startAt) * speed).coerceAtLeast(0.0)
+                val span = max(0.1, (clampedEnd - effectiveStart) * speed)
+                c.copy(startAt = effectiveStart, trimIn = newTrimIn, trimOut = newTrimIn + span)
             }
         )
         recalc()
+    }
+
+    fun moveSelectedToTrackExtent(direction: Int) {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
+        val collisionClips = if (clip.track == TimelineTrack.TEXT) {
+            val lane = s.textLaneByClipId[clip.id] ?: 0
+            s.clips.filter { it.id == clip.id || (it.track == TimelineTrack.TEXT && (s.textLaneByClipId[it.id] ?: 0) == lane) }
+        } else s.clips
+        val dur = TimelineEngine.clipDuration(clip, s.assetsById)
+        val (minStart, maxEnd) = TimelineEngine.furthestBoundsOnTrack(clip.id, clip.track, collisionClips, s.assetsById)
+        val targetStart = if (direction < 0) {
+            minStart
+        } else {
+            val rightLimit = if (maxEnd.isFinite()) maxEnd else max(clip.startAt + dur, s.durationSec)
+            max(minStart, rightLimit - dur)
+        }
+        if (abs(targetStart - clip.startAt) <= 0.001) return
+        snap(if (direction < 0) "Move Clip Left" else "Move Clip Right")
+        _ui.value = s.copy(
+            clips = s.clips.map { if (it.id == clip.id) it.copy(startAt = targetStart) else it }
+        )
+        recalc()
+    }
+
+    fun extendSelectedToTrackExtent(direction: Int) {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
+        val collisionClips = if (clip.track == TimelineTrack.TEXT) {
+            val lane = s.textLaneByClipId[clip.id] ?: 0
+            s.clips.filter { it.id == clip.id || (it.track == TimelineTrack.TEXT && (s.textLaneByClipId[it.id] ?: 0) == lane) }
+        } else s.clips
+        val dur = TimelineEngine.clipDuration(clip, s.assetsById)
+        val curEnd = clip.startAt + dur
+        val (minStart, maxEnd) = TimelineEngine.furthestBoundsOnTrack(clip.id, clip.track, collisionClips, s.assetsById)
+        val newStart = if (direction < 0) minStart else clip.startAt
+        val newEnd = if (direction > 0) {
+            if (maxEnd.isFinite()) maxEnd else max(curEnd, s.durationSec)
+        } else curEnd
+        if (abs(newStart - clip.startAt) <= 0.001 && abs(newEnd - curEnd) <= 0.001) return
+        snap(if (direction < 0) "Extend Clip Left" else "Extend Clip Right")
+        trimClip(clip.id, newStart, newEnd)
     }
 
     fun rippleTrimTail(id: String, newEnd: Double) {
@@ -1489,8 +1574,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val s = _ui.value
         val target = s.clips.find { it.id == id } ?: return
         if (s.trackStates[target.track]?.locked == true) return
+        val collisionClips = if (target.track == TimelineTrack.TEXT) {
+            val lane = s.textLaneByClipId[target.id] ?: 0
+            s.clips.filter { it.id == target.id || (it.track == TimelineTrack.TEXT && (s.textLaneByClipId[it.id] ?: 0) == lane) }
+        } else s.clips
+        val (_, maxEnd) = TimelineEngine.furthestBoundsOnTrack(id, target.track, collisionClips, s.assetsById)
+        val clampedEnd = if (maxEnd.isFinite()) min(maxEnd, newEnd) else newEnd
         _ui.value = s.copy(
-            clips = s.clips.map { if (it.id == id) PremiereEditOps.rateStretch(it, newEnd, s.assetsById) else it }
+            clips = s.clips.map { if (it.id == id) PremiereEditOps.rateStretch(it, clampedEnd, s.assetsById) else it }
         )
         recalc()
     }
@@ -1643,7 +1734,24 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
         snap()
         val resolved = s.resolvedClips.find { it.clip.id == clip.id }
-        val copy = clip.copy(id = generateUid(), startAt = resolved?.end ?: clip.startAt)
+        val dur = TimelineEngine.clipDuration(clip, s.assetsById)
+        val lane = s.textLaneByClipId[clip.id] ?: 0
+        val collisionClips = if (clip.track == TimelineTrack.TEXT) {
+            s.clips.filter { it.track == TimelineTrack.TEXT && (s.textLaneByClipId[it.id] ?: 0) == lane }
+        } else s.clips
+        val start = TimelineEngine.resolveTimelineStart(
+            desired = resolved?.end ?: clip.startAt,
+            duration = dur,
+            track = clip.track,
+            clipId = "",
+            scalePxPerSec = 42.0,
+            direction = 1.0,
+            allClips = collisionClips,
+            assetsById = s.assetsById,
+            playhead = s.playheadSec,
+            magneticSnap = false
+        )
+        val copy = clip.copy(id = generateUid(), startAt = start)
         val fontMap = s.fontIdByClipId.toMutableMap()
         val styleMap = s.textStyleByClipId.toMutableMap()
         val laneMap = s.textLaneByClipId.toMutableMap()
@@ -1702,7 +1810,24 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val src = s.clipboardClip ?: return
         if (s.trackStates[src.track]?.locked == true) { toast("Track is locked"); return }
         snap()
-        val copy = src.copy(id = generateUid(), startAt = s.playheadSec)
+        val dur = TimelineEngine.clipDuration(src, s.assetsById)
+        val lane = clipboardClipMeta?.textLane ?: s.textLaneByClipId[src.id] ?: 0
+        val collisionClips = if (src.track == TimelineTrack.TEXT) {
+            s.clips.filter { it.track == TimelineTrack.TEXT && (s.textLaneByClipId[it.id] ?: 0) == lane }
+        } else s.clips
+        val start = TimelineEngine.resolveTimelineStart(
+            desired = max(0.0, s.playheadSec),
+            duration = dur,
+            track = src.track,
+            clipId = "",
+            scalePxPerSec = 42.0,
+            direction = 1.0,
+            allClips = collisionClips,
+            assetsById = s.assetsById,
+            playhead = s.playheadSec,
+            magneticSnap = false
+        )
+        val copy = src.copy(id = generateUid(), startAt = start)
         val fontMap = s.fontIdByClipId.toMutableMap()
         val styleMap = s.textStyleByClipId.toMutableMap()
         val laneMap = s.textLaneByClipId.toMutableMap()
@@ -2058,10 +2183,25 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             snap("Add ${template.label}")
             val newId = generateUid()
+            val lane0Clips = s.clips.filter {
+                it.track == TimelineTrack.TEXT && (s.textLaneByClipId[it.id] ?: 0) == 0
+            }
+            val start = TimelineEngine.resolveTimelineStart(
+                desired = max(0.0, _playhead.value),
+                duration = template.durationSec,
+                track = TimelineTrack.TEXT,
+                clipId = "",
+                scalePxPerSec = 42.0,
+                direction = 0.0,
+                allClips = lane0Clips,
+                assetsById = s.assetsById,
+                playhead = _playhead.value,
+                magneticSnap = false
+            )
             val base = TimelineClip(
                 id = newId,
                 track = TimelineTrack.TEXT,
-                startAt = _playhead.value,
+                startAt = start,
                 trimIn = 0.0,
                 trimOut = template.durationSec,
                 text = template.defaultText,
@@ -2084,7 +2224,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 selectedClipId = newId,
                 textLaneByClipId = s.textLaneByClipId + (newId to 0),
                 textStyleByClipId = s.textStyleByClipId + (newId to meta),
-                fontIdByClipId = s.fontIdByClipId + (newId to template.fontId)
+                fontIdByClipId = s.fontIdByClipId + (newId to template.fontId),
+                textEditRequestToken = s.textEditRequestToken + 1
             )
             recalc()
             toast("Added ${template.label}")
@@ -2108,11 +2249,23 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             durationSec = 5.0,
             colorHex = "#7B61FF"
         )
+        val start = TimelineEngine.resolveTimelineStart(
+            desired = max(0.0, _playhead.value),
+            duration = 5.0,
+            track = TimelineTrack.OVERLAY,
+            clipId = "",
+            scalePxPerSec = 42.0,
+            direction = 0.0,
+            allClips = s.clips,
+            assetsById = s.assetsById + (asset.id to asset),
+            playhead = _playhead.value,
+            magneticSnap = false
+        )
         val clip = TimelineClip(
             id = generateUid(),
             assetId = asset.id,
             track = TimelineTrack.OVERLAY,
-            startAt = _playhead.value,
+            startAt = start,
             trimIn = 0.0,
             trimOut = 5.0,
             label = "ADJ Layer"

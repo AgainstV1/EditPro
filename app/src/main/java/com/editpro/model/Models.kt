@@ -417,6 +417,71 @@ object TimelineEngine {
     }
 
     /**
+     * Returns `(minStart, maxEnd)` bounds for [clipId] on [track] imposed by its immediate
+     * neighboring clips on that track. `maxEnd` is `Double.POSITIVE_INFINITY` when no clip
+     * follows on the same track.
+     */
+    fun furthestBoundsOnTrack(
+        clipId: String,
+        track: TimelineTrack,
+        allClips: List<TimelineClip>,
+        assetsById: Map<String, MediaAsset>
+    ): Pair<Double, Double> {
+        val resolvedAll = starts(allClips, assetsById)
+        val self = resolvedAll.find { it.clip.id == clipId }
+        val others = resolvedAll
+            .filter { it.clip.id != clipId && it.clip.track == track }
+            .sortedBy { it.start }
+        if (self == null) {
+            return 0.0 to Double.POSITIVE_INFINITY
+        }
+        val prevEnd = others
+            .filter { it.end <= self.start + 0.001 || (it.start < self.start && it.end < self.end) }
+            .maxOfOrNull { it.end } ?: 0.0
+        val nextStart = others
+            .filter { it.start >= self.end - 0.001 || (it.start > self.start && it.end > self.end) }
+            .minOfOrNull { it.start } ?: Double.POSITIVE_INFINITY
+        return max(0.0, prevEnd) to max(max(0.0, prevEnd), nextStart)
+    }
+
+    /**
+     * Clamps a clip trim request `[desiredStart, desiredEnd]` so it can never overlap neighboring
+     * clips on the same track and always preserves at least [minDuration] seconds (when space allows).
+     */
+    fun clampTrimBounds(
+        clipId: String,
+        desiredStart: Double,
+        desiredEnd: Double,
+        track: TimelineTrack,
+        allClips: List<TimelineClip>,
+        assetsById: Map<String, MediaAsset>,
+        minDuration: Double = 0.1
+    ): Pair<Double, Double> {
+        val (minStart, maxEnd) = furthestBoundsOnTrack(clipId, track, allClips, assetsById)
+        val safeStart = if (desiredStart.isFinite()) desiredStart else minStart
+        val safeEnd = if (desiredEnd.isFinite()) desiredEnd else max(safeStart + minDuration, minStart + minDuration)
+
+        var start = safeStart.coerceAtLeast(minStart)
+        var end = if (maxEnd.isFinite()) safeEnd.coerceAtMost(maxEnd) else safeEnd
+        if (maxEnd.isFinite() && maxEnd - minStart <= minDuration) {
+            return minStart to max(minStart + 0.01, maxEnd)
+        }
+        if (end - start < minDuration) {
+            val orig = starts(allClips, assetsById).find { it.clip.id == clipId }
+            val movingHead = orig != null && abs(safeEnd - orig.end) <= 0.001
+            if (movingHead) {
+                start = max(minStart, end - minDuration)
+            } else {
+                end = if (maxEnd.isFinite()) min(maxEnd, start + minDuration) else start + minDuration
+                if (end - start < minDuration) {
+                    start = max(minStart, end - minDuration)
+                }
+            }
+        }
+        return start to end
+    }
+
+    /**
      * Exact Newton-Raphson solver for cubic-bezier(x1, y1, x2, y2) velocity curves.
      */
     fun evalCubicBezier(t: Double, x1: Double, y1: Double, x2: Double, y2: Double): Double {

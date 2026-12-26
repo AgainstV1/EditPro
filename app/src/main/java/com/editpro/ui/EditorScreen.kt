@@ -110,8 +110,9 @@ fun EditorScreen(
     val focusRequester = remember { FocusRequester() }
     val dragController = remember { BinDragController() }
 
-    var workspace by remember { mutableStateOf(PremiereWorkspace.EDITING) }
+    var workspace by remember { mutableStateOf<PremiereWorkspace?>(PremiereWorkspace.EDITING) }
     var activeTool by remember { mutableStateOf(PremiereTool.SELECTION) }
+    var activePullEdge by remember { mutableStateOf<TimelinePullEdge?>(null) }
     var focusedPanel by remember { mutableStateOf(PremierePanel.PROGRAM_MONITOR) }
     var pxPerSec by remember { mutableFloatStateOf(46f) }
     var showShortcuts by remember { mutableStateOf(false) }
@@ -131,6 +132,16 @@ fun EditorScreen(
     var leftTopTab by remember { mutableIntStateOf(0) } // 0=Effect Controls, 1=Effects, 2=Markers, 3=History, 4=Project
     var rightTopTab by remember { mutableIntStateOf(0) } // 0=Lumetri, 1=Effects, 2=Audio, 3=Export
     var compactBottomTab by remember { mutableIntStateOf(0) } // 0=Project, 1=Motion, 2=Lumetri, 3=Effects, 4=Markers, 5=History, 6=Audio, 7=Export
+
+    // Open Effect Controls when a new text clip is created so its title input focuses & selects immediately
+    LaunchedEffect(state.textEditRequestToken) {
+        if (state.textEditRequestToken > 0) {
+            leftTopTab = 0
+            compactBottomTab = 1
+            if (workspace == null) workspace = PremiereWorkspace.EDITING
+            focusedPanel = PremierePanel.SOURCE_CONTROLS
+        }
+    }
 
     // Draggable split ratios
     var topSplitFraction by remember { mutableFloatStateOf(0.54f) }
@@ -181,8 +192,12 @@ fun EditorScreen(
         dragController.cancel()
     }
 
-    // Context-switch right dock cleanly when changing Premiere Workspace tabs
+    // Context-switch right dock cleanly when changing Premiere Workspace tabs; tapping active pill closes it.
     fun switchWorkspace(ws: PremiereWorkspace) {
+        if (workspace == ws) {
+            workspace = null
+            return
+        }
         workspace = ws
         rightTopTab = when (ws) {
             PremiereWorkspace.EDITING -> 0
@@ -289,6 +304,8 @@ fun EditorScreen(
             PremiereCommand.CopyKeyframes -> vm.copySelectedKeyframes()
             PremiereCommand.PasteKeyframes -> vm.pasteKeyframesAtPlayhead()
             PremiereCommand.ToggleLinkSelection -> vm.toggleLinkSelection()
+            is PremiereCommand.MoveToTrackExtent -> vm.moveSelectedToTrackExtent(cmd.direction)
+            is PremiereCommand.ExtendToTrackExtent -> vm.extendSelectedToTrackExtent(cmd.direction)
         }
     }
 
@@ -306,7 +323,9 @@ fun EditorScreen(
                     ctrl = keyEvent.isCtrlPressed || keyEvent.isMetaPressed,
                     shift = keyEvent.isShiftPressed,
                     alt = keyEvent.isAltPressed,
-                    textFieldFocused = textFieldFocused
+                    textFieldFocused = textFieldFocused,
+                    clipSelected = state.selectedClipId != null &&
+                        (focusedPanel == PremierePanel.TIMELINE || activePullEdge != null)
                 ) ?: return@onPreviewKeyEvent false
                 handleCommand(cmd)
                 true
@@ -423,6 +442,11 @@ fun EditorScreen(
 
                             Spacer(Modifier.width(3.dp))
 
+                            val monitorWeight = if (workspace != null) {
+                                1f - leftDockFraction - rightDockFraction
+                            } else {
+                                1f - leftDockFraction
+                            }
                             PrProgramMonitor(
                                 state = state,
                                 vm = vm,
@@ -431,27 +455,30 @@ fun EditorScreen(
                                 focused = focusedPanel == PremierePanel.PROGRAM_MONITOR,
                                 onFocus = { focusedPanel = PremierePanel.PROGRAM_MONITOR },
                                 compact = false,
-                                modifier = Modifier.weight(1f - leftDockFraction - rightDockFraction).fillMaxHeight()
+                                modifier = Modifier.weight(monitorWeight.coerceAtLeast(0.2f)).fillMaxHeight()
                             )
 
-                            PrVerticalSplitter { deltaPx ->
-                                rightDockFraction = (rightDockFraction - deltaPx / maxWpx).coerceIn(0.18f, 0.38f)
-                            }
+                            if (workspace != null) {
+                                PrVerticalSplitter { deltaPx ->
+                                    rightDockFraction = (rightDockFraction - deltaPx / maxWpx).coerceIn(0.18f, 0.38f)
+                                }
 
-                            PrPanelFrame(
-                                focused = focusedPanel == PremierePanel.INSPECTOR,
-                                onFocus = { focusedPanel = PremierePanel.INSPECTOR },
-                                tabs = listOf("Lumetri Color", "Effects", "Audio", "Export", "Keyframes"),
-                                selectedTab = rightTopTab,
-                                onSelectTab = { rightTopTab = it },
-                                modifier = Modifier.weight(rightDockFraction.coerceIn(0.18f, 0.38f)).fillMaxHeight()
-                            ) {
-                                when (rightTopTab) {
-                                    0 -> PrLumetriPanel(state, vm, scopesData = scopesData, onTextFocusChanged = { textFieldFocused = it })
-                                    1 -> PrEffectsPanel(state, vm, { h, n -> vm.addSolidColor(h, n) }) { textFieldFocused = it }
-                                    2 -> PrAudioPanel(state, vm, onOpenKeyframesPanel = { rightTopTab = 4 })
-                                    3 -> PrExportPanel(state, vm)
-                                    else -> PrKeyframesPanel(state, vm, onTextFocusChanged = { textFieldFocused = it })
+                                PrPanelFrame(
+                                    focused = focusedPanel == PremierePanel.INSPECTOR,
+                                    onFocus = { focusedPanel = PremierePanel.INSPECTOR },
+                                    tabs = listOf("Lumetri Color", "Effects", "Audio", "Export", "Keyframes"),
+                                    selectedTab = rightTopTab,
+                                    onSelectTab = { rightTopTab = it },
+                                    onReselectActiveTab = { workspace = null },
+                                    modifier = Modifier.weight(rightDockFraction.coerceIn(0.18f, 0.38f)).fillMaxHeight()
+                                ) {
+                                    when (rightTopTab) {
+                                        0 -> PrLumetriPanel(state, vm, scopesData = scopesData, onTextFocusChanged = { textFieldFocused = it })
+                                        1 -> PrEffectsPanel(state, vm, { h, n -> vm.addSolidColor(h, n) }) { textFieldFocused = it }
+                                        2 -> PrAudioPanel(state, vm, onOpenKeyframesPanel = { rightTopTab = 4 })
+                                        3 -> PrExportPanel(state, vm)
+                                        else -> PrKeyframesPanel(state, vm, onTextFocusChanged = { textFieldFocused = it })
+                                    }
                                 }
                             }
                         }
@@ -505,7 +532,10 @@ fun EditorScreen(
                                 compact = false,
                                 showAudioMeters = true,
                                 dragController = dragController,
+                                activePullEdge = activePullEdge,
+                                onActivePullEdgeChanged = { activePullEdge = it },
                                 onKeyframeSelected = {
+                                    if (workspace == null) workspace = PremiereWorkspace.EDITING
                                     rightTopTab = 4
                                     focusedPanel = PremierePanel.INSPECTOR
                                 },
@@ -534,18 +564,131 @@ fun EditorScreen(
                                 focused = focusedPanel == PremierePanel.PROGRAM_MONITOR,
                                 onFocus = { focusedPanel = PremierePanel.PROGRAM_MONITOR },
                                 compact = false,
-                                modifier = Modifier.weight(0.62f).fillMaxHeight()
+                                modifier = Modifier.weight(if (workspace != null) 0.62f else 1f).fillMaxHeight()
                             )
-                            Spacer(Modifier.width(3.dp))
+                            if (workspace != null) {
+                                Spacer(Modifier.width(3.dp))
+                                PrPanelFrame(
+                                    focused = focusedPanel == PremierePanel.INSPECTOR,
+                                    onFocus = { focusedPanel = PremierePanel.INSPECTOR },
+                                    tabs = listOf("Project", "Motion", "Lumetri", "FX", "Markers", "History", "Export"),
+                                    selectedTab = compactBottomTab.coerceIn(0, 6),
+                                    onSelectTab = { compactBottomTab = it },
+                                    onReselectActiveTab = { workspace = null },
+                                    modifier = Modifier.weight(0.38f).fillMaxHeight()
+                                ) {
+                                    when (compactBottomTab.coerceIn(0, 6)) {
+                                        0 -> PrProjectBinPanel(
+                                            state = state,
+                                            onImport = onImport,
+                                            onImportToBin = onImportToBin,
+                                            onAddToTimeline = vm::addToTimeline,
+                                            onAddText = vm::addText,
+                                            onAddMatte = { h, n -> vm.addSolidColor(h, n) },
+                                            onAssetDragStart = onAssetDragStart,
+                                            onAssetDragMove = onAssetDragMove,
+                                            onAssetDragEnd = onAssetDragEnd,
+                                            onAssetDragCancel = onAssetDragCancel,
+                                            onTextFocusChanged = { textFieldFocused = it }
+                                        )
+                                        1 -> PrEffectControlsPanel(state, vm) { textFieldFocused = it }
+                                        2 -> PrLumetriPanel(state, vm, scopesData = scopesData, onTextFocusChanged = { textFieldFocused = it })
+                                        3 -> PrEffectsPanel(state, vm, { h, n -> vm.addSolidColor(h, n) }) { textFieldFocused = it }
+                                        4 -> PrMarkersPanel(
+                                            state = state,
+                                            vm = vm,
+                                            markerNotesByTimeKey = markerNotesByLong,
+                                            chapterMarkerTimeKeys = chapterKeys,
+                                            onMarkerNoteChange = { idx, note -> vm.setMarkerNoteAtIndex(idx, note) },
+                                            onToggleChapterMarker = { idx -> vm.toggleChapterMarkerAtIndex(idx) },
+                                            onExportChapters = { vm.openDocExportSheet(true) }
+                                        ) { textFieldFocused = it }
+                                        5 -> PrHistoryPanel(state, vm)
+                                        else -> PrExportPanel(state, vm)
+                                    }
+                                }
+                            }
+                        }
+                        PrHorizontalSplitter { deltaPx ->
+                            topSplitFraction = (topSplitFraction + deltaPx / maxHpx).coerceIn(0.36f, 0.68f)
+                        }
+                        PrTimelinePanel(
+                            state = state,
+                            vm = vm,
+                            activeTool = activeTool,
+                            pxPerSec = pxPerSec,
+                            onZoomChange = { pxPerSec = it },
+                            onZoomFit = { zoomToFit() },
+                            onViewportWidthMeasured = { timelineViewportPx = it },
+                            focused = focusedPanel == PremierePanel.TIMELINE,
+                            onFocus = { focusedPanel = PremierePanel.TIMELINE },
+                            compact = false,
+                            showAudioMeters = true,
+                            dragController = dragController,
+                            activePullEdge = activePullEdge,
+                            onActivePullEdgeChanged = { activePullEdge = it },
+                            onKeyframeSelected = {
+                                if (workspace == null) workspace = PremiereWorkspace.EDITING
+                                compactBottomTab = 1
+                                focusedPanel = PremierePanel.INSPECTOR
+                            },
+                            modifier = Modifier.weight((1f - topSplitFraction).coerceIn(0.32f, 0.64f)).fillMaxWidth()
+                        )
+                    }
+                } else {
+                    // --- COMPACT OUTER FOLD / PHONE LAYOUT ---
+                    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        PrProgramMonitor(
+                            state = state,
+                            vm = vm,
+                            onToggleSafeMargins = ::toggleSafeMargins,
+                            onScopesUpdated = { scopesData = it },
+                            focused = focusedPanel == PremierePanel.PROGRAM_MONITOR,
+                            onFocus = { focusedPanel = PremierePanel.PROGRAM_MONITOR },
+                            compact = true,
+                            modifier = Modifier.weight(if (workspace != null) 0.38f else 0.54f).fillMaxWidth()
+                        )
+                        PrToolStrip(
+                            activeTool = activeTool,
+                            onSelectTool = { tool ->
+                                activeTool = tool
+                                if (tool == PremiereTool.TYPE) vm.addText()
+                                if (tool == PremiereTool.PEN) vm.toggleKeyframeAtPlayhead()
+                            }
+                        )
+                        PrTimelinePanel(
+                            state = state,
+                            vm = vm,
+                            activeTool = activeTool,
+                            pxPerSec = pxPerSec,
+                            onZoomChange = { pxPerSec = it },
+                            onZoomFit = { zoomToFit() },
+                            onViewportWidthMeasured = { timelineViewportPx = it },
+                            focused = focusedPanel == PremierePanel.TIMELINE,
+                            onFocus = { focusedPanel = PremierePanel.TIMELINE },
+                            compact = true,
+                            showAudioMeters = false,
+                            dragController = dragController,
+                            activePullEdge = activePullEdge,
+                            onActivePullEdgeChanged = { activePullEdge = it },
+                            onKeyframeSelected = {
+                                if (workspace == null) workspace = PremiereWorkspace.EDITING
+                                compactBottomTab = 8
+                                focusedPanel = PremierePanel.INSPECTOR
+                            },
+                            modifier = Modifier.weight(if (workspace != null) 0.30f else 0.46f).fillMaxWidth()
+                        )
+                        if (workspace != null) {
                             PrPanelFrame(
                                 focused = focusedPanel == PremierePanel.INSPECTOR,
                                 onFocus = { focusedPanel = PremierePanel.INSPECTOR },
-                                tabs = listOf("Project", "Motion", "Lumetri", "FX", "Markers", "History", "Export"),
-                                selectedTab = compactBottomTab.coerceIn(0, 6),
+                                tabs = listOf("Project", "Motion", "Lumetri", "Effects", "Markers", "History", "Audio", "Export", "Keyframes"),
+                                selectedTab = compactBottomTab.coerceIn(0, 8),
                                 onSelectTab = { compactBottomTab = it },
-                                modifier = Modifier.weight(0.38f).fillMaxHeight()
+                                onReselectActiveTab = { workspace = null },
+                                modifier = Modifier.weight(0.32f).fillMaxWidth()
                             ) {
-                                when (compactBottomTab.coerceIn(0, 6)) {
+                                when (compactBottomTab.coerceIn(0, 8)) {
                                     0 -> PrProjectBinPanel(
                                         state = state,
                                         onImport = onImport,
@@ -572,111 +715,10 @@ fun EditorScreen(
                                         onExportChapters = { vm.openDocExportSheet(true) }
                                     ) { textFieldFocused = it }
                                     5 -> PrHistoryPanel(state, vm)
-                                    else -> PrExportPanel(state, vm)
+                                    6 -> PrAudioPanel(state, vm, onOpenKeyframesPanel = { compactBottomTab = 8 })
+                                    7 -> PrExportPanel(state, vm)
+                                    else -> PrKeyframesPanel(state, vm, onTextFocusChanged = { textFieldFocused = it })
                                 }
-                            }
-                        }
-                        PrHorizontalSplitter { deltaPx ->
-                            topSplitFraction = (topSplitFraction + deltaPx / maxHpx).coerceIn(0.36f, 0.68f)
-                        }
-                        PrTimelinePanel(
-                            state = state,
-                            vm = vm,
-                            activeTool = activeTool,
-                            pxPerSec = pxPerSec,
-                            onZoomChange = { pxPerSec = it },
-                            onZoomFit = { zoomToFit() },
-                            onViewportWidthMeasured = { timelineViewportPx = it },
-                            focused = focusedPanel == PremierePanel.TIMELINE,
-                            onFocus = { focusedPanel = PremierePanel.TIMELINE },
-                            compact = false,
-                            showAudioMeters = true,
-                            dragController = dragController,
-                            onKeyframeSelected = {
-                                compactBottomTab = 1
-                                focusedPanel = PremierePanel.INSPECTOR
-                            },
-                            modifier = Modifier.weight((1f - topSplitFraction).coerceIn(0.32f, 0.64f)).fillMaxWidth()
-                        )
-                    }
-                } else {
-                    // --- COMPACT OUTER FOLD / PHONE LAYOUT ---
-                    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        PrProgramMonitor(
-                            state = state,
-                            vm = vm,
-                            onToggleSafeMargins = ::toggleSafeMargins,
-                            onScopesUpdated = { scopesData = it },
-                            focused = focusedPanel == PremierePanel.PROGRAM_MONITOR,
-                            onFocus = { focusedPanel = PremierePanel.PROGRAM_MONITOR },
-                            compact = true,
-                            modifier = Modifier.weight(0.38f).fillMaxWidth()
-                        )
-                        PrToolStrip(
-                            activeTool = activeTool,
-                            onSelectTool = { tool ->
-                                activeTool = tool
-                                if (tool == PremiereTool.TYPE) vm.addText()
-                                if (tool == PremiereTool.PEN) vm.toggleKeyframeAtPlayhead()
-                            }
-                        )
-                        PrTimelinePanel(
-                            state = state,
-                            vm = vm,
-                            activeTool = activeTool,
-                            pxPerSec = pxPerSec,
-                            onZoomChange = { pxPerSec = it },
-                            onZoomFit = { zoomToFit() },
-                            onViewportWidthMeasured = { timelineViewportPx = it },
-                            focused = focusedPanel == PremierePanel.TIMELINE,
-                            onFocus = { focusedPanel = PremierePanel.TIMELINE },
-                            compact = true,
-                            showAudioMeters = false,
-                            dragController = dragController,
-                            onKeyframeSelected = {
-                                compactBottomTab = 8
-                                focusedPanel = PremierePanel.INSPECTOR
-                            },
-                            modifier = Modifier.weight(0.30f).fillMaxWidth()
-                        )
-                        PrPanelFrame(
-                            focused = focusedPanel == PremierePanel.INSPECTOR,
-                            onFocus = { focusedPanel = PremierePanel.INSPECTOR },
-                            tabs = listOf("Project", "Motion", "Lumetri", "Effects", "Markers", "History", "Audio", "Export", "Keyframes"),
-                            selectedTab = compactBottomTab.coerceIn(0, 8),
-                            onSelectTab = { compactBottomTab = it },
-                            modifier = Modifier.weight(0.32f).fillMaxWidth()
-                        ) {
-                            when (compactBottomTab.coerceIn(0, 8)) {
-                                0 -> PrProjectBinPanel(
-                                    state = state,
-                                    onImport = onImport,
-                                    onImportToBin = onImportToBin,
-                                    onAddToTimeline = vm::addToTimeline,
-                                    onAddText = vm::addText,
-                                    onAddMatte = { h, n -> vm.addSolidColor(h, n) },
-                                    onAssetDragStart = onAssetDragStart,
-                                    onAssetDragMove = onAssetDragMove,
-                                    onAssetDragEnd = onAssetDragEnd,
-                                    onAssetDragCancel = onAssetDragCancel,
-                                    onTextFocusChanged = { textFieldFocused = it }
-                                )
-                                1 -> PrEffectControlsPanel(state, vm) { textFieldFocused = it }
-                                2 -> PrLumetriPanel(state, vm, scopesData = scopesData, onTextFocusChanged = { textFieldFocused = it })
-                                3 -> PrEffectsPanel(state, vm, { h, n -> vm.addSolidColor(h, n) }) { textFieldFocused = it }
-                                4 -> PrMarkersPanel(
-                                    state = state,
-                                    vm = vm,
-                                    markerNotesByTimeKey = markerNotesByLong,
-                                    chapterMarkerTimeKeys = chapterKeys,
-                                    onMarkerNoteChange = { idx, note -> vm.setMarkerNoteAtIndex(idx, note) },
-                                    onToggleChapterMarker = { idx -> vm.toggleChapterMarkerAtIndex(idx) },
-                                    onExportChapters = { vm.openDocExportSheet(true) }
-                                ) { textFieldFocused = it }
-                                5 -> PrHistoryPanel(state, vm)
-                                6 -> PrAudioPanel(state, vm, onOpenKeyframesPanel = { compactBottomTab = 8 })
-                                7 -> PrExportPanel(state, vm)
-                                else -> PrKeyframesPanel(state, vm, onTextFocusChanged = { textFieldFocused = it })
                             }
                         }
                     }
@@ -787,7 +829,7 @@ fun EditorScreen(
 @Composable
 private fun PrHeaderBar(
     projectName: String,
-    workspace: PremiereWorkspace,
+    workspace: PremiereWorkspace?,
     canUndo: Boolean,
     canRedo: Boolean,
     isExporting: Boolean,
@@ -1240,6 +1282,16 @@ private fun PrMonitorOverlays(
         }
     }
 
+    if (activeSelectedRc != null && activeSelectedRc.clip.track != TimelineTrack.TEXT && !state.compareEnabled) {
+        PrPreviewTransformOverlay(
+            rc = activeSelectedRc,
+            playheadSec = playheadSec,
+            canvasWpx = canvasWpx,
+            canvasHpx = canvasHpx,
+            vm = vm
+        )
+    }
+
     activeTexts.forEach { rc ->
         val localT = (playheadSec - rc.start).coerceAtLeast(0.0)
         val dur = max(0.1, rc.duration)
@@ -1336,6 +1388,12 @@ private fun PrMonitorOverlays(
                         scaleY = animScaleMul
                         alpha = finalAlpha
                     }
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        vm.select(rc.clip.id)
+                    }
                     .then(
                         if (hasBg && bgColor != null) {
                             Modifier
@@ -1381,7 +1439,7 @@ private fun PrMonitorOverlays(
         }
     }
 
-    if (activeSelectedRc != null && !state.compareEnabled) {
+    if (activeSelectedRc != null && activeSelectedRc.clip.track == TimelineTrack.TEXT && !state.compareEnabled) {
         PrPreviewTransformOverlay(
             rc = activeSelectedRc,
             playheadSec = playheadSec,

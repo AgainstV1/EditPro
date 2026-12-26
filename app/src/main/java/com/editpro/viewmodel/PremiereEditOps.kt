@@ -8,6 +8,7 @@ import com.editpro.model.TimelineClip
 import com.editpro.model.TimelineEngine
 import com.editpro.model.TimelineMarker
 import com.editpro.model.TimelineTrack
+import com.editpro.model.TrackState
 import com.editpro.model.generateUid
 import kotlin.math.abs
 import kotlin.math.max
@@ -259,6 +260,54 @@ object PremiereEditOps {
         asset.kind != AssetKind.AUDIO && rawTrack.isAudio -> sourcePatchVideo
         rawTrack == TimelineTrack.TEXT && asset.kind != AssetKind.AUDIO -> sourcePatchVideo
         else -> rawTrack
+    }
+
+    /** Returns true if placing `[startSec, startSec + durationSec]` on [track] overlaps any existing clip. */
+    fun hasOverlapOnTrack(
+        startSec: Double,
+        durationSec: Double,
+        track: TimelineTrack,
+        allClips: List<TimelineClip>,
+        assetsById: Map<String, MediaAsset>,
+        excludeClipId: String? = null
+    ): Boolean {
+        val endSec = startSec + max(0.1, durationSec)
+        return TimelineEngine.starts(allClips, assetsById).any { rc ->
+            rc.clip.id != excludeClipId &&
+                rc.clip.track == track &&
+                startSec < rc.end - 0.001 &&
+                endSec > rc.start + 0.001
+        }
+    }
+
+    /**
+     * Resolves a drop target track, routing visual clips to [TimelineTrack.OVERLAY] (V3) by default
+     * when the target spot would overlap an existing clip on the destination track.
+     */
+    fun resolveDropTrackWithOverlay(
+        asset: MediaAsset,
+        rawTrack: TimelineTrack,
+        startSec: Double,
+        allClips: List<TimelineClip>,
+        assetsById: Map<String, MediaAsset>,
+        sourcePatchVideo: TimelineTrack,
+        sourcePatchAudio: TimelineTrack,
+        trackStates: Map<TimelineTrack, TrackState> = emptyMap()
+    ): TimelineTrack {
+        val base = resolveDropTrack(asset, rawTrack, sourcePatchVideo, sourcePatchAudio)
+        if (!base.isVisual || base == TimelineTrack.OVERLAY) return base
+        if (!hasOverlapOnTrack(startSec, asset.durationSec, base, allClips, assetsById)) return base
+        val candidates = when (base) {
+            TimelineTrack.VIDEO -> listOf(TimelineTrack.OVERLAY, TimelineTrack.VIDEO2)
+            TimelineTrack.VIDEO2 -> listOf(TimelineTrack.OVERLAY)
+            else -> emptyList()
+        }
+        return candidates.firstOrNull { tr ->
+            trackStates[tr]?.locked != true &&
+                !hasOverlapOnTrack(startSec, asset.durationSec, tr, allClips, assetsById)
+        } ?: candidates.firstOrNull { tr ->
+            trackStates[tr]?.locked != true
+        } ?: base
     }
 
     // ------------------------------------------------------------------ Auto-Keyframe & Retime
