@@ -676,11 +676,10 @@ object GpuVideoExporter {
                 val decoder = decoders[asset.id]
                 if (decoder != null && !decoder.isUnavailable) {
                     val codecFrame = runCatching { decoder.frameAt(targetUs, 1920, 500L) }.getOrNull()
-                    if (codecFrame != null && !codecFrame.isRecycled) {
-                        val prev = lastFrames.put(rc.clip.id, codecFrame)
-                        if (prev != null && prev !== codecFrame && !prev.isRecycled) prev.recycle()
-                        return codecFrame
-                    }
+                    // The decoder owns its bitmap and reuses it for the next frame, so it must not
+                    // go into lastFrames and must never be recycled here - doing so freed a frame
+                    // the decoder still held, and long exports died part-way through.
+                    if (codecFrame != null && !codecFrame.isRecycled) return codecFrame
                 }
 
                 val ret = retrievers[asset.id] ?: return lastFrames[rc.clip.id]?.takeUnless { it.isRecycled }

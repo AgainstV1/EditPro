@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -57,6 +59,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.isAltPressed
@@ -65,6 +68,7 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -87,6 +91,7 @@ import com.editpro.viewmodel.EditorUiState
 import com.editpro.viewmodel.EditorViewModel
 import com.editpro.viewmodel.PremiereEditOps
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
@@ -1263,12 +1268,24 @@ private fun PrTimelineClipBlock(
                             else -> vm.select(clip.id)
                         }
                     },
-                    onLongClick = {
-                        vm.select(clip.id)
-                        menuOpen = true
-                        onHaptic()
-                    }
+                    // Long press is handled below, for touch only: a mouse holding the left
+                    // button is a drag, not a context menu.
+                    onLongClick = {}
                 )
+                .pointerInput(clip.id) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        if (down.type != PointerType.Touch) return@awaitEachGesture
+                        val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                            waitForUpOrCancellation()
+                        }
+                        if (up == null) {
+                            vm.select(clip.id)
+                            menuOpen = true
+                            onHaptic()
+                        }
+                    }
+                }
                 .pointerInput(clip.id, activeTool, pxPerSec, trackHeight) {
                     if (activeTool == PremiereTool.SELECTION || activeTool == PremiereTool.SLIDE || activeTool == PremiereTool.SLIP) {
                         var accumSec = 0.0
