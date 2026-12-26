@@ -1,2 +1,0 @@
-{"format":"editpro-transition","version":1,"id":"clock-wipe","label":"Clock Wipe","durationSec":0.8,"kind":"fx",
- "fx":{"shape":"clock","softness":0.01}}

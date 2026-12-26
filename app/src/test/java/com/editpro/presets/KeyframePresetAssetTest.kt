@@ -42,13 +42,11 @@ class KeyframePresetAssetTest {
 
         // Essential presets for basic and documentary editing
         for (required in listOf(
-            "fade-black", "fade-white", "flash-white", "ken-burns", "ken-burns-out",
-            "pop-in", "slide-in-right", "slide-up",
-            "archival-pan-left", "archival-pan-right", "drift-tl-br",
-            "subtle-push", "dramatic-push", "crash-zoom-in",
-            "whip-pan-left", "handheld-subtle", "heartbeat-pulse",
-            "noir-dip", "warm-flash", "cold-flash", "glitch-jitter",
-            "elastic-pop", "title-rise", "lower-third-left", "end-card-drift"
+            "ken-burns", "ken-burns-out", "slow-zoom-in", "slow-zoom-out",
+            "fade-in", "fade-out", "dim-in", "dim-out", "drift-tl-br",
+            "archival-pan-left", "archival-pan-right", "lower-third-left",
+            "lower-third-right", "title-drop", "title-rise",
+            "subtle-push", "subtle-pull", "slow-reveal", "soft-settle"
         )) {
             assertTrue("Missing required preset $required", required in ids)
         }

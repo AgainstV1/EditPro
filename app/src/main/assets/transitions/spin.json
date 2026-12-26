@@ -1,9 +1,0 @@
-{
-  "format": "editpro-transition",
-  "version": 1,
-  "id": "spin",
-  "label": "Spin",
-  "durationSec": 0.6,
-  "kind": "spin",
-  "params": { "turns": 0.25 }
-}

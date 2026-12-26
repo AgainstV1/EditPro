@@ -1,2 +1,0 @@
-{"format":"editpro-transition","version":1,"id":"water-droplets","label":"Water Droplets","durationSec":1.4,"kind":"fx",
- "fx":{"shape":"droplets","count":7,"distort":{"type":"ripple","amount":0.25},"curve":[0.3,0,0.7,1]}}

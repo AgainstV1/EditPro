@@ -1,2 +1,0 @@
-{"format":"editpro-transition","version":1,"id":"ink-spread","label":"Ink Spread","durationSec":1.2,"kind":"fx",
- "fx":{"shape":"noise","scale":3,"softness":0.03,"edge":{"width":0.05,"color":"#101018"}}}

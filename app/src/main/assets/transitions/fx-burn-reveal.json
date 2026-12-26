@@ -1,2 +1,0 @@
-{"format":"editpro-transition","version":1,"id":"burn-reveal","label":"Burn Reveal","durationSec":1.0,"kind":"fx",
- "fx":{"shape":"noise","scale":5,"jagged":0.1,"edge":{"width":0.07,"color":"#FF7A18"},"flash":0.2}}

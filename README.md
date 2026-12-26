@@ -38,10 +38,10 @@ uninstalling, no losing projects.
 **Motion**
 - Keyframes for position, scale, rotation and opacity
 - A curve editor, so movement can start fast and settle slowly
-- Ready-made presets — slow zoom, shake, fade in, fade out and more
+- Ready-made presets — Ken Burns, slow zoom, drift, fades, lower thirds
 
 **Transitions**
-- 40+ ready transitions, from a plain cross-dissolve to a cube spin or a glitch cut
+- 14 clean transitions — dissolves, fades, slides, wipes, a push and a zoom
 - Drag one onto a cut, or apply a preset to a single clip
 
 **Text and titles**
@@ -55,7 +55,7 @@ uninstalling, no losing projects.
 
 **Look**
 - Colour grading with a live waveform and histogram
-- 20 ready looks, plus brightness, contrast, saturation and more
+- 13 ready looks, plus brightness, contrast, saturation and more
 - A before/after wipe to check your grade
 
 **Export**

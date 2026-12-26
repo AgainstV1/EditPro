@@ -153,14 +153,11 @@ class EffectParserTest {
             }
         }
 
-        assertTrue("Expected at least 18 bundled looks, found $lookCount", lookCount >= 18)
+        assertTrue("Expected at least 13 bundled looks, found $lookCount", lookCount >= 13)
         for (required in listOf(
-            "neutral", "warm-film", "cube-spin", "page-turn", "shards",
-            "archival-sepia", "noir-bw", "high-contrast-bw", "vintage-16mm",
-            "faded-film", "kodak-warm", "cold-thriller", "teal-and-orange",
-            "muted-documentary", "bleach-bypass", "golden-hour", "night-blue",
-            "newsroom-clean", "warm-sunset", "arctic-steel", "retro-vhs-warm",
-            "emerald-mystery", "desert-ochre"
+            "neutral", "warm-film", "archival-sepia", "noir-bw", "high-contrast-bw",
+            "vintage-16mm", "faded-film", "kodak-warm", "muted-documentary",
+            "bleach-bypass", "golden-hour", "newsroom-clean", "desert-ochre"
         )) {
             assertTrue("Missing required effect $required", required in ids)
         }

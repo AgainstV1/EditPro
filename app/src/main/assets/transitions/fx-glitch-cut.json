@@ -1,2 +1,0 @@
-{"format":"editpro-transition","version":1,"id":"glitch-cut","label":"Glitch Cut","durationSec":0.5,"kind":"fx",
- "fx":{"shape":"grid","count":6,"distort":{"type":"glitch","amount":1},"rgb":1}}

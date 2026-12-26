@@ -1,9 +1,0 @@
-{
-  "format": "editpro-transition",
-  "version": 1,
-  "id": "shake",
-  "label": "Shake",
-  "durationSec": 0.5,
-  "kind": "shake",
-  "params": { "amplitude": 0.035, "frequency": 7 }
-}

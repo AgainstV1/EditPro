@@ -1,6 +1,0 @@
-{
-  "format": "editpro-preset", "version": 1,
-  "id": "float-up", "label": "Float Up",
-  "anchor": "full",
-  "keys": [ { "at": 0.0, "y": 10 }, { "at": 1.0, "y": -10 } ]
-}
