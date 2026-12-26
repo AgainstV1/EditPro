@@ -62,6 +62,8 @@ data class EditorUiState(
     val selectedClipId: String? = null,
     val isExporting: Boolean = false,
     val exportProgress: Int = 0,
+    /** Wall clock when the current export started, for the time-left estimate. */
+    val exportStartedAtMs: Long = 0L,
     val exportStatus: String = "",
     val lastExportFile: String? = null,
     val toast: String? = null,
@@ -2370,7 +2372,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (s.isExporting) return
         if (s.clips.isEmpty()) { toast("Nothing to export"); return }
         pause()
-        _ui.value = s.copy(isExporting = true, exportProgress = 0, exportStatus = "Preparing")
+        _ui.value = s.copy(
+            isExporting = true, exportProgress = 0, exportStatus = "Preparing",
+            exportStartedAtMs = System.currentTimeMillis()
+        )
         exportJob?.cancel()
         ProxyStore.paused = true // the export needs the codecs
         exportJob = viewModelScope.launch {

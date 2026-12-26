@@ -2386,7 +2386,21 @@ fun PrExportPanel(state: EditorUiState, vm: EditorViewModel) {
                     trackColor = PrTheme.BgControl
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${state.exportProgress}% · ${state.exportStatus}", color = PrTheme.TextSecondary, fontSize = 9.5.sp, modifier = Modifier.weight(1f))
+                    // Time left: elapsed time scaled by how much is still to do.
+                    val etaText = remember(state.exportProgress, state.exportStartedAtMs) {
+                        val p = state.exportProgress
+                        if (p in 3..98 && state.exportStartedAtMs > 0L) {
+                            val elapsed = (System.currentTimeMillis() - state.exportStartedAtMs) / 1000.0
+                            val left = (elapsed * (100 - p) / p).toLong()
+                            if (left > 0) "%d:%02d left".format(left / 60, left % 60) else null
+                        } else null
+                    }
+                    Text(
+                        "${state.exportProgress}% · ${state.exportStatus}" + (etaText?.let { " · $it" } ?: ""),
+                        color = PrTheme.TextSecondary,
+                        fontSize = 9.5.sp,
+                        modifier = Modifier.weight(1f)
+                    )
                     PrCompactButton("Cancel", danger = true, onClick = { vm.cancelExport() })
                 }
             }
