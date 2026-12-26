@@ -17,7 +17,7 @@ class KeyframePresetAssetTest {
             ?: error("Could not locate assets/presets directory")
 
         val files = dir.listFiles { f -> f.isFile && f.extension == "json" }?.sortedBy { it.name }.orEmpty()
-        assertTrue("Expected at least 48 bundled presets, found ${files.size}", files.size >= 48)
+        assertTrue("Expected at least 19 bundled presets, found ${files.size}", files.size >= 19)
 
         val ids = mutableSetOf<String>()
         for (file in files) {

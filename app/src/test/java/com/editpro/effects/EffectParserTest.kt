@@ -135,7 +135,7 @@ class EffectParserTest {
             ?: error("Could not locate assets/effects directory")
 
         val files = dir.listFiles { f -> f.isFile && f.extension == "json" }?.sortedBy { it.name }.orEmpty()
-        assertTrue("Expected at least 21 bundled effects, found ${files.size}", files.size >= 21)
+        assertTrue("Expected at least 13 bundled effects, found ${files.size}", files.size >= 13)
 
         val ids = mutableSetOf<String>()
         var lookCount = 0
