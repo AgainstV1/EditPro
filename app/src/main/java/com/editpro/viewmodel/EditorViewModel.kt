@@ -2211,7 +2211,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // Audio documentary mix
+    private var lastAudioMixSnapMs = 0L
+
     fun updateAudioMix(mutate: (AudioMixMeta) -> AudioMixMeta) {
+        // A slider fires this on every pixel. Snapshot once per gesture (changes closer than
+        // 700 ms apart belong to the same drag) so undo works without flooding the stack.
+        val now = System.currentTimeMillis()
+        if (now - lastAudioMixSnapMs > 700L) {
+            snap("Audio mix")
+            lastAudioMixSnapMs = now
+        }
         val next = mutate(_ui.value.audioMix)
         _ui.value = _ui.value.copy(audioMix = next)
     }
@@ -2484,7 +2493,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val app = getApplication<Application>()
         val json = ProjectSerializer.serializeProject(
             name = s.projectName,
-            settings = com.editpro.model.ProjectSettings(),
+            settings = com.editpro.model.ProjectSettings(
+                width = s.exportSettings.resolvedDimensions().first,
+                height = s.exportSettings.resolvedDimensions().second,
+                fps = s.exportSettings.fps
+            ),
             clips = s.clips,
             markers = s.markers,
             assets = s.assets
@@ -2656,6 +2669,35 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val app = getApplication<Application>()
         File(app.filesDir, "projects/${name.safe()}.filmcraft").delete()
         ProjectMetaStore.delete(app, name)
+    }
+
+    fun renameProject(oldName: String, newName: String) {
+        val app = getApplication<Application>()
+        val dir = File(app.filesDir, "projects")
+        val target = newName.trim().ifEmpty { "Untitled" }
+        if (target == oldName) return
+        val oldFile = File(dir, "${oldName.safe()}.filmcraft")
+        val newFile = File(dir, "${target.safe()}.filmcraft")
+        if (newFile.exists()) { toast("A project called \"$target\" already exists"); return }
+        if (!oldFile.exists()) return
+        if (!oldFile.renameTo(newFile)) { toast("Could not rename"); return }
+        val oldMeta = ProjectMetaStore.metaFile(app, oldName)
+        if (oldMeta.exists()) oldMeta.renameTo(ProjectMetaStore.metaFile(app, target))
+        if (_ui.value.projectName == oldName) _ui.value = _ui.value.copy(projectName = target)
+        toast("Renamed to $target")
+    }
+
+    fun duplicateProject(name: String) {
+        val app = getApplication<Application>()
+        val dir = File(app.filesDir, "projects")
+        val src = File(dir, "${name.safe()}.filmcraft")
+        if (!src.exists()) return
+        val copyName = uniqueProjectName("$name copy")
+        val dst = File(dir, "${copyName.safe()}.filmcraft")
+        if (!runCatching { src.copyTo(dst, overwrite = false) }.isSuccess) { toast("Could not duplicate"); return }
+        val srcMeta = ProjectMetaStore.metaFile(app, name)
+        if (srcMeta.exists()) runCatching { srcMeta.copyTo(ProjectMetaStore.metaFile(app, copyName), overwrite = true) }
+        toast("Duplicated as $copyName")
     }
 
     private fun String.safe() = replace(Regex("[^A-Za-z0-9 _-]"), "_").trim().ifEmpty { "Untitled" }

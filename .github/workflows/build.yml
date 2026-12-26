@@ -29,10 +29,20 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
+      - name: Decode signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/editpro-release.jks"
+
       - name: Unit tests
         run: ./gradlew --no-daemon testDebugUnitTest
 
       - name: Assemble debug APK
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/editpro-release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew --no-daemon -PversionCode=${{ github.run_number }} assembleDebug
 
       - uses: actions/upload-artifact@v4
@@ -50,6 +60,11 @@ jobs:
           if-no-files-found: error
 
       - name: Assemble fast APK
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/editpro-release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew --no-daemon -PversionCode=${{ github.run_number }} assembleFast
 
       - uses: actions/upload-artifact@v4

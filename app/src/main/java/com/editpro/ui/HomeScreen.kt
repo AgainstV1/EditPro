@@ -50,10 +50,13 @@ fun HomeScreen(
     toast: String? = null,
     onOpen: (String) -> Unit,
     onNew: (String) -> Unit,
-    onDelete: (String) -> Unit
+    onDelete: (String) -> Unit,
+    onRename: (String, String) -> Unit = { _, _ -> },
+    onDuplicate: (String) -> Unit = {}
 ) {
     var newProjectDialog by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<String?>(null) }
+    var pendingRename by remember { mutableStateOf<String?>(null) }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -251,6 +254,22 @@ fun HomeScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    Text(
+                                        "Copy",
+                                        color = PrTheme.TextMuted,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier
+                                            .clickable { onDuplicate(name) }
+                                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    )
+                                    Text(
+                                        "Rename",
+                                        color = PrTheme.TextMuted,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier
+                                            .clickable { pendingRename = name }
+                                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    )
                                     PrIconTap(PrIcon.TRASH, tint = PrTheme.TextMuted, size = 11.dp) {
                                         pendingDelete = name
                                     }
@@ -289,6 +308,19 @@ fun HomeScreen(
             )
         }
 
+        pendingRename?.let { name ->
+            NameDialog(
+                title = "Rename project",
+                confirmLabel = "Rename",
+                initial = name,
+                onDismiss = { pendingRename = null },
+                onConfirm = { newName ->
+                    pendingRename = null
+                    onRename(name, newName)
+                }
+            )
+        }
+
         pendingDelete?.let { name ->
             ConfirmDialog(
                 title = "Delete \"$name\"?",
@@ -309,9 +341,10 @@ private fun NameDialog(
     title: String,
     confirmLabel: String,
     onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
+    onConfirm: (String) -> Unit,
+    initial: String = ""
 ) {
-    var name by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf(initial) }
     Dialog(onDismissRequest = onDismiss) {
         Column(
             verticalArrangement = Arrangement.spacedBy(10.dp),

@@ -17,21 +17,26 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    // One fixed key for every build, so an APK installs straight over the previous one.
-    // Generated once and committed; the app is personal and the repo is public.
+    // The signing key comes from the CI secrets (KEYSTORE_PATH / KEYSTORE_PASSWORD / KEY_ALIAS /
+    // KEY_PASSWORD). The workflow decodes KEYSTORE_BASE64 into a file and points KEYSTORE_PATH at
+    // it. Without those variables the release build is simply unsigned - a local debug build does
+    // not need them.
+    val keystorePath: String? = System.getenv("KEYSTORE_PATH")?.takeIf { file(it).length() > 0 }
     signingConfigs {
-        create("editpro") {
-            storeFile = rootProject.file("signing/editpro-release.p12")
-            storePassword = "editpro-release-key"
-            keyAlias = "editpro"
-            keyPassword = "editpro-release-key"
+        if (keystorePath != null) {
+            create("editpro") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("editpro")
+            signingConfig = signingConfigs.findByName("editpro")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -40,7 +45,7 @@ android {
     buildTypes {
         create("fast") {
             initWith(getByName("release"))
-            signingConfig = signingConfigs.getByName("editpro")
+            signingConfig = signingConfigs.findByName("editpro")
             applicationIdSuffix = ".fast"
             matchingFallbacks += "release"
         }

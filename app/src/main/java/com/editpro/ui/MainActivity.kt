@@ -1,7 +1,9 @@
 package com.editpro.ui
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -15,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.editpro.viewmodel.EditorViewModel
 
@@ -36,6 +39,21 @@ class MainActivity : ComponentActivity() {
                 pendingBridgeUri?.let { uri ->
                     vm.importAssetFromUri(uri)
                     pendingBridgeUri = null
+                }
+            }
+
+            // Android 8/9: saving the exported video to Movies needs WRITE_EXTERNAL_STORAGE.
+            // Android 10+ needs nothing, so only ask there.
+            val storagePermission = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { }
+            LaunchedEffect(Unit) {
+                if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+                    ContextCompat.checkSelfPermission(
+                        this@MainActivity, Manifest.permission.WRITE_EXTERNAL_STORAGE
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                 }
             }
 
@@ -85,6 +103,14 @@ class MainActivity : ComponentActivity() {
                     },
                     onDelete = { name ->
                         vm.deleteProject(name)
+                        projectVersion++
+                    },
+                    onRename = { oldName, newName ->
+                        vm.renameProject(oldName, newName)
+                        projectVersion++
+                    },
+                    onDuplicate = { name ->
+                        vm.duplicateProject(name)
                         projectVersion++
                     }
                 )
