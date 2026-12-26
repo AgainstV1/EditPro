@@ -96,6 +96,8 @@ object GpuVideoExporter {
                     customFonts = customFonts,
                     textStyleByClipId = textStyleByClipId,
                     adjustmentClipIds = adjustmentClipIds,
+                    effects = effects,
+                    simpleTransitions = simpleTransitions,
                     onProgress = onProgress
                 )
             }
@@ -119,6 +121,8 @@ object GpuVideoExporter {
         customFonts: List<com.editpro.fonts.EditorFont>,
         textStyleByClipId: Map<String, TextBgStyle>,
         adjustmentClipIds: Set<String>,
+        effects: List<EffectDefinition>,
+        simpleTransitions: List<SimpleTransition>,
         onProgress: (Int, String) -> Unit
     ): ExportResult {
         val started = TimelineEngine.starts(clips, assetsById)
