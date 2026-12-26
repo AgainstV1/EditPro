@@ -824,8 +824,19 @@ fun PrTimelinePanel(
                                                 }
                                                 val hasAnyKf = rc.clip.keyframes.isNotEmpty() || rc.clip.volumeKeyframes.isNotEmpty()
                                                 if (hasAnyKf && wPx > 26.dp.toPx()) {
-                                                    val laneH = (if (rc.clip.id == s0.selectedClipId) 20.dp else 14.dp).toPx()
-                                                    if (down.position.y >= rowTop + rowH - 2.dp.toPx() - laneH) {
+                                                    val clipDur = max(0.1, rc.duration)
+                                                    val padPx = 6.dp.toPx()
+                                                    val laneW = max(1f, wPx - 8.dp.toPx() - padPx * 2f)
+                                                    val cy = rowTop + rowH / 2f
+                                                    val nearDiamond = abs(down.position.y - cy) <= 13.dp.toPx() &&
+                                                        (rc.clip.keyframes.any { kf ->
+                                                            val kx = xPx + 4.dp.toPx() + padPx + ((kf.time / clipDur).toFloat().coerceIn(0f, 1f) * laneW)
+                                                            abs(down.position.x - kx) <= 14.dp.toPx()
+                                                        } || rc.clip.volumeKeyframes.any { pt ->
+                                                            val kx = xPx + 4.dp.toPx() + padPx + ((pt.time / clipDur).toFloat().coerceIn(0f, 1f) * laneW)
+                                                            abs(down.position.x - kx) <= 14.dp.toPx()
+                                                        })
+                                                    if (nearDiamond) {
                                                         return@firstOrNull false
                                                     }
                                                 }
@@ -1697,22 +1708,21 @@ private fun PrTimelineClipBlock(
                 }
             }
 
-            // Bigger, clickable keyframe diamonds (Motion/FX in cyan, Volume in green)
+            // Large, centered clickable keyframe diamonds (Motion/FX in cyan, Volume in green)
             val sortedMotionKfs = remember(clip.keyframes) { clip.keyframes.sortedBy { it.time } }
             val sortedVolKfs = remember(clip.volumeKeyframes) { clip.volumeKeyframes.sortedBy { it.time } }
             val hasAnyKf = sortedMotionKfs.isNotEmpty() || sortedVolKfs.isNotEmpty()
             if (hasAnyKf && wDp > 26.dp) {
                 val clipDur = max(0.1, rc.duration)
                 val padPx = with(density) { 6.dp.toPx() }
-                val laneH = if (selected) 20.dp else 14.dp
                 Box(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
+                        .align(Alignment.Center)
                         .fillMaxWidth()
-                        .height(laneH)
+                        .fillMaxHeight()
                         .padding(horizontal = 4.dp)
-                        .pointerInput(clip.id, clipDur, sortedMotionKfs, sortedVolKfs) {
-                            val hitPx = with(density) { 14.dp.toPx() }
+                        .pointerInput(clip.id, clipDur, sortedMotionKfs, sortedVolKfs, activeTool) {
+                            val hitPx = with(density) { 18.dp.toPx() }
                             detectTapGestures { pos ->
                                 val w = (size.width - padPx * 2f).coerceAtLeast(1f)
                                 var bestKind = "motion"
@@ -1728,20 +1738,26 @@ private fun PrTimelineClipBlock(
                                     val d = abs(kx - pos.x)
                                     if (d < bestDist) { bestDist = d; bestKind = "volume"; bestIdx = idx }
                                 }
-                                if (bestIdx >= 0 && bestDist <= hitPx) {
+                                if (bestIdx >= 0 && bestDist <= hitPx && activeTool != PremiereTool.RAZOR) {
                                     vm.selectKeyframe(clip.id, bestKind, bestIdx)
                                     onFocus()
                                     onKeyframeSelected()
                                 } else {
                                     vm.select(clip.id)
                                     onFocus()
+                                    when (activeTool) {
+                                        PremiereTool.RAZOR -> { vm.splitAtPlayhead(); onHaptic() }
+                                        PremiereTool.PEN -> vm.toggleKeyframeAtPlayhead()
+                                        else -> Unit
+                                    }
                                 }
                             }
                         }
                 ) {
                     Canvas(Modifier.fillMaxSize()) {
                         val w = (size.width - padPx * 2f).coerceAtLeast(1f)
-                        val cy = size.height - with(density) { (if (selected) 8.dp else 6.dp).toPx() }
+                        val cy = size.height / 2f
+                        val maxR = size.height * 0.44f
                         // Subtle volume automation line for audio/video clips with volume keyframes
                         if (sortedVolKfs.size >= 2) {
                             val linePath = Path()
@@ -1756,7 +1772,7 @@ private fun PrTimelineClipBlock(
                         sortedMotionKfs.forEachIndexed { idx, kf ->
                             val kx = padPx + ((kf.time / clipDur).toFloat().coerceIn(0f, 1f) * w)
                             val isSel = selected && state.selectedKeyframeKind == "motion" && state.selectedKeyframeIndex == idx
-                            val r = with(density) { (if (isSel) 7.dp else if (selected) 5.8.dp else 4.5.dp).toPx() }
+                            val r = min(maxR, with(density) { (if (isSel) 10.dp else if (selected) 8.5.dp else 7.dp).toPx() })
                             val p = Path().apply {
                                 moveTo(kx, cy - r)
                                 lineTo(kx + r, cy)
@@ -1768,14 +1784,14 @@ private fun PrTimelineClipBlock(
                             drawPath(
                                 p,
                                 color = if (isSel) Color(0xFF3A3A3D) else Color(0xCC1A1A1D),
-                                style = Stroke(width = with(density) { (if (isSel) 2.4.dp else 1.1.dp).toPx() })
+                                style = Stroke(width = with(density) { (if (isSel) 2.6.dp else 1.4.dp).toPx() })
                             )
                         }
                         // Draw volume diamonds
                         sortedVolKfs.forEachIndexed { idx, pt ->
                             val kx = padPx + ((pt.time / clipDur).toFloat().coerceIn(0f, 1f) * w)
                             val isSel = selected && state.selectedKeyframeKind == "volume" && state.selectedVolumeKeyframeIndex == idx
-                            val r = with(density) { (if (isSel) 7.dp else if (selected) 5.8.dp else 4.5.dp).toPx() }
+                            val r = min(maxR, with(density) { (if (isSel) 10.dp else if (selected) 8.5.dp else 7.dp).toPx() })
                             val p = Path().apply {
                                 moveTo(kx, cy - r)
                                 lineTo(kx + r, cy)
@@ -1787,7 +1803,7 @@ private fun PrTimelineClipBlock(
                             drawPath(
                                 p,
                                 color = if (isSel) Color(0xFF3A3A3D) else Color(0xCC1A1A1D),
-                                style = Stroke(width = with(density) { (if (isSel) 2.4.dp else 1.1.dp).toPx() })
+                                style = Stroke(width = with(density) { (if (isSel) 2.6.dp else 1.4.dp).toPx() })
                             )
                         }
                     }
