@@ -32,6 +32,9 @@ class EditProGlRenderer {
     private var lastPrimaryKey: Long = 0L
     private var lastSecondaryKey: Long = 0L
 
+    /** Preview only: bitmaps that stand for a texture already on the GPU. Empty during export. */
+    val textureOverrides = java.util.concurrent.ConcurrentHashMap<Bitmap, Int>()
+
     fun init() {
         fxShader = null // new GL context: rebuild on first use
         program2d = ShaderProgram(externalOes = false)
@@ -51,6 +54,10 @@ class EditProGlRenderer {
         (System.identityHashCode(bmp).toLong() shl 32) or (bmp.generationId.toLong() and 0xFFFF_FFFFL)
 
     private fun bindBitmapIfChanged(useSecondary: Boolean, bitmap: Bitmap): Int {
+        textureOverrides[bitmap]?.let {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, it)
+            return it
+        }
         val key = bitmapKey(bitmap)
         val texId = if (useSecondary) texSecondary else texPrimary
         if (useSecondary) {
@@ -317,8 +324,8 @@ class EditProGlRenderer {
         GLES20.glUniform1f(program.uUseLighting, 1f)
         GLES20.glUniform1f(program.uUseFlatColor, 0f)
 
-        if (outgoing != null) bindBitmapIfChanged(useSecondary = false, outgoing)
-        if (incoming != null) bindBitmapIfChanged(useSecondary = true, incoming)
+        val outId = if (outgoing != null) bindBitmapIfChanged(useSecondary = false, outgoing) else texPrimary
+        val inId = if (incoming != null) bindBitmapIfChanged(useSecondary = true, incoming) else texSecondary
 
         val frontBinding = transition.layers.firstOrNull { it.face == "front" }?.source ?: LayerSource.OUTGOING
         val backBinding = transition.layers.firstOrNull { it.face == "back" }?.source ?: LayerSource.INCOMING
@@ -330,7 +337,7 @@ class EditProGlRenderer {
                 else -> frontBinding == LayerSource.INCOMING
             }
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-            val texId = if (useIncoming && incoming != null) texSecondary else texPrimary
+            val texId = if (useIncoming && incoming != null) inId else outId
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
             GLES20.glUniform1i(program.uTexture, 0)
             if (face.face == "side") {

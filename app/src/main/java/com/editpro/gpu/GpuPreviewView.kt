@@ -138,6 +138,9 @@ fun GpuPreviewView(
     )
 }
 
+/** Set to false to go back to the old CPU preview. */
+private const val HARDWARE_PREVIEW = true
+
 private class GpuPreviewController : TextureView.SurfaceTextureListener {
 
     private data class PrepareRequest(
@@ -164,8 +167,11 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
         Thread(r, "EditPro-Frame-Prefetch").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 }
     }
 
+    @Volatile
     private var eglCore: EglCore? = null
+    @Volatile
     private var eglSurface: EGLSurface? = null
+    @Volatile
     private var renderer: EditProGlRenderer? = null
     private var surfaceW = 1
     private var surfaceH = 1
@@ -191,6 +197,17 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
     private val drainScheduled = AtomicBoolean(false)
     @Volatile
     private var lastSubmittedFrame: PreparedFrame = PreparedFrame.Empty
+
+    // Hardware video path. The CPU decoder below is only a fallback (and feeds the scopes).
+    private val hardware = HardwarePreview(glExecutor, { renderer }) {
+        val core = eglCore
+        val surf = eglSurface
+        core != null && surf != null && runCatching { core.makeCurrent(surf) }.isSuccess
+    }
+    @Volatile
+    private var lastRequest: PrepareRequest? = null
+    private var needsPixels = false   // decode thread only
+    private var stillCatchingUp = false // decode thread only
 
     // Persistent retriever & decoder caches (never recreate per frame)
     private val retrievers = mutableMapOf<String, MediaMetadataRetriever>()
@@ -269,6 +286,7 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
     @Volatile
     private var compareSplitXFlag: Float = 0.5f
     private var lastScopesMs: Long = 0L
+    private var latestScale = 1f // decode thread only
 
     fun submitRequest(
         state: EditorUiState,
@@ -299,7 +317,7 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                 compareSplitX = compareSplitX,
                 scopesEnabled = scopesEnabled,
                 onScopesUpdated = onScopesUpdated
-            )
+            ).also { lastRequest = it }
         )
         scheduleDecode()
     }
@@ -312,6 +330,8 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                 try {
                     while (!released.get()) {
                         val req = pendingRequest.getAndSet(null) ?: break
+                        needsPixels = req.scopesEnabled
+                        stillCatchingUp = false
                         val frame = runCatching {
                             prepareFrame(
                                 req.state,
@@ -323,6 +343,8 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                             )
                         }.getOrDefault(PreparedFrame.Empty)
                         renderFrame(frame)
+                        // Keep going until the exact frame is up, unless a newer request arrived.
+                        if (stillCatchingUp) pendingRequest.compareAndSet(null, req)
                         if (req.scopesEnabled) {
                             val nowMs = System.currentTimeMillis()
                             if (nowMs - lastScopesMs >= 120L) {
@@ -405,6 +427,7 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
         activeSimpleTransition: SimpleTransition?,
         previewScale: Float
     ): PreparedFrame {
+        latestScale = previewScale
         val started = state.resolvedClips
         val assetsById = state.assetsById
         // Frames are converted on the CPU, so use a smaller size while playing; full size when paused.
@@ -428,7 +451,7 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                     if (abs(inRc.start - cut) <= 0.40 && tSec in (cut - half)..(cut + half)) {
                         val p = ((tSec - (cut - half)) / (2.0 * half)).toFloat().coerceIn(0f, 1f)
                         val outBmp = loadPreviewBitmap(outRc, (cut - 0.03).coerceAtLeast(outRc.start), assetsById, maxW, exactFrame = true)
-                        val inBmp = loadPreviewBitmap(inRc, (cut + 0.03).coerceAtLeast(inRc.start), assetsById, maxW, exactFrame = true)
+                        val inBmp = loadPreviewBitmap(inRc, (cut + 0.03).coerceAtLeast(inRc.start), assetsById, maxW, exactFrame = true, slot = "in")
                         val anim = TimelineEngine.animatedProps(outRc.clip, (tSec - outRc.start).coerceAtLeast(0.0))
                         val g = GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity)
                         val overlays = allActive
@@ -551,7 +574,8 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
         assetsById: Map<String, MediaAsset>,
         maxWidth: Int,
         exactFrame: Boolean = false,
-        isPrefetch: Boolean = false
+        isPrefetch: Boolean = false,
+        slot: String = ""
     ): Bitmap? {
         val asset = rc.clip.assetId?.let { assetsById[it] } ?: return null
         val path = asset.localPath ?: return null
@@ -574,6 +598,18 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                 AssetKind.VIDEO -> {
                     val localT = (tSec - rc.start).coerceAtLeast(0.0)
                     val targetUs = max(0L, ((rc.clip.trimIn + localT * rc.clip.speed) * 1_000_000.0).toLong())
+
+                    if (HARDWARE_PREVIEW && !needsPixels && !isPrefetch) {
+                        val maxSide = if (maxWidth <= 360) 640 else if (latestScale <= 0.60f) 960 else 1920
+                        // One decoder per video and track, so it carries on across cuts.
+                        // A transition needs a second one to show both sides at once.
+                        val key = "${asset.id}:${rc.clip.track}:$slot"
+                        val result = hardware.frame(key, path, targetUs, maxSide)
+                        if (result != null) {
+                            if (result.pending) stillCatchingUp = true
+                            return result.token
+                        }
+                    }
                     // ~90 fps buckets so high-refresh panels receive smooth frame cadence
                     val bucketUs = (targetUs / 11_000L) * 11_000L
                     val modeTag = if (exactFrame) "E" else "S"
@@ -802,6 +838,11 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                     renderer = r
                 }
                 drawNow(lastSubmittedFrame)
+                // Video textures belong to the old context, so ask for the frame again.
+                lastRequest?.let {
+                    pendingRequest.compareAndSet(null, it)
+                    scheduleDecode()
+                }
             }
         }
     }
@@ -816,6 +857,7 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
         runCatching {
             glExecutor.execute {
+                hardware.releaseGl()
                 renderer?.release()
                 renderer = null
                 eglCore?.releaseSurface(eglSurface)
@@ -833,11 +875,14 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
         if (!released.compareAndSet(false, true)) return
         pendingRequest.set(null)
         pendingPrefetch.set(null)
-        decodeExecutor.shutdownNow()
+        // Codecs are released on their own thread, after any decode in progress.
+        runCatching { decodeExecutor.execute { hardware.releaseCodecs() } }
+        decodeExecutor.shutdown()
         prefetchExecutor.shutdownNow()
         runCatching {
             glExecutor.execute {
                 pendingFrame.set(null)
+                hardware.releaseGl()
                 renderer?.release()
                 renderer = null
                 eglCore?.releaseSurface(eglSurface)
