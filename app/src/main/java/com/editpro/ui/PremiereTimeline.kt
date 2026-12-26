@@ -57,8 +57,13 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.Image
+import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
@@ -322,6 +327,75 @@ internal fun nextPlayheadScrollTargetPx(
     }
 }
 
+/**
+ * Pure-Kotlin hit-test returning every clip whose rendered rectangle intersects the marquee box
+ * `[rectLeft, rectTop, rectRight, rectBottom]` in timeline content pixel coordinates.
+ */
+internal fun findClipsInMarqueeRect(
+    resolvedClips: List<ResolvedClip>,
+    rectLeft: Float,
+    rectTop: Float,
+    rectRight: Float,
+    rectBottom: Float,
+    pxPerSec: Float,
+    density: Float,
+    trackHeightPx: Float,
+    rowDividerPx: Float,
+    audioDividerPx: Float,
+    textLaneByClipId: Map<String, Int> = emptyMap()
+): Set<String> {
+    val l = min(rectLeft, rectRight)
+    val r = max(rectLeft, rectRight)
+    val t = min(rectTop, rectBottom)
+    val b = max(rectTop, rectBottom)
+    val out = mutableSetOf<String>()
+    for (rc in resolvedClips) {
+        val rowIdx = OrderedRows.indexOfFirst { row ->
+            if (rc.clip.track == TimelineTrack.TEXT) {
+                row.track == TimelineTrack.TEXT && row.textLane == (textLaneByClipId[rc.clip.id] ?: 0)
+            } else {
+                row.track == rc.clip.track
+            }
+        }
+        if (rowIdx < 0) continue
+        val rowTop = timelineRowTopPx(rowIdx, trackHeightPx, rowDividerPx, audioDividerPx)
+        val rowBottom = rowTop + trackHeightPx
+        val clipLeft = (rc.start * pxPerSec).toFloat() * density
+        val clipRight = clipLeft + max(18f, (rc.duration * pxPerSec).toFloat()) * density
+        val overlapsX = clipLeft <= r && clipRight >= l
+        val overlapsY = rowTop <= b && rowBottom >= t
+        if (overlapsX && overlapsY) out.add(rc.clip.id)
+    }
+    return out
+}
+
+/** Lightweight shared thumbnail cache for timeline clip strips and Project Bin previews. */
+internal object TimelineThumbCache {
+    private val cache = object : android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(64) {}
+
+    fun get(path: String): androidx.compose.ui.graphics.ImageBitmap? =
+        synchronized(cache) { cache.get(path) }
+
+    fun decodeAndPut(path: String): androidx.compose.ui.graphics.ImageBitmap? {
+        get(path)?.let { return it }
+        val file = java.io.File(path)
+        if (!file.isFile || file.length() <= 0L) return null
+        val bmp = runCatching {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(path, bounds)
+            var sample = 1
+            while (bounds.outWidth / sample > 240 || bounds.outHeight / sample > 160) sample *= 2
+            android.graphics.BitmapFactory.decodeFile(
+                path,
+                android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            )
+        }.getOrNull() ?: return null
+        val img = bmp.asImageBitmap()
+        synchronized(cache) { cache.put(path, img) }
+        return img
+    }
+}
+
 private fun TimelineTrack.shortCode(): String = when (this) {
     TimelineTrack.TEXT -> "T1"
     TimelineTrack.OVERLAY -> "V3"
@@ -365,6 +439,7 @@ fun PrTimelinePanel(
     dragController: BinDragController? = null,
     activePullEdge: TimelinePullEdge? = null,
     onActivePullEdgeChanged: (TimelinePullEdge?) -> Unit = {},
+    onPullTagDoubleClick: (String, TimelinePullEdge) -> Unit = { _, _ -> },
     onKeyframeSelected: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -376,9 +451,10 @@ fun PrTimelinePanel(
     var clipDragSnapSec by remember { mutableStateOf<Double?>(null) }
     var viewportWidthPx by remember { mutableFloatStateOf(0f) }
 
-    // Lifted clip-drag state kept above all track rows so changing track/text lane never cancels a drag.
+    // Lifted clip-drag & marquee chunk-selection state kept above all track rows.
     var activeClipDragId by remember { mutableStateOf<String?>(null) }
     var activeClipDragLabel by remember { mutableStateOf<String?>(null) }
+    var marqueeRect by remember { mutableStateOf<Rect?>(null) }
 
     val currentPxPerSec by rememberUpdatedState(pxPerSec)
     val currentActiveTool by rememberUpdatedState(activeTool)
@@ -592,6 +668,7 @@ fun PrTimelinePanel(
                         .weight(1f)
                         .fillMaxHeight()
                         .background(PrTheme.BgTimelineLane)
+                        .clipToBounds()
                         .onGloballyPositioned { coords ->
                             dragController?.timelineViewportInRoot = coords.boundsInRoot()
                             viewportWidthPx = coords.size.width.toFloat()
@@ -841,7 +918,68 @@ fun PrTimelinePanel(
                                                     }
                                                 }
                                                 true
-                                            } ?: return@awaitEachGesture
+                                            }
+
+                                            // Check whether down landed on ANY clip (including trim edges/keyframes)
+                                            val downOnAnyClip = hitRc != null || s0.resolvedClips.any { rc ->
+                                                val sameRow = if (row.track == TimelineTrack.TEXT) {
+                                                    rc.clip.track == TimelineTrack.TEXT &&
+                                                        (s0.textLaneByClipId[rc.clip.id] ?: 0) == row.textLane
+                                                } else rc.clip.track == row.track
+                                                if (!sameRow) return@any false
+                                                val xPx = (rc.start * pxSecVal).toFloat() * d
+                                                val wPx = max(18f, (rc.duration * pxSecVal).toFloat()) * d
+                                                down.position.x >= xPx && down.position.x <= xPx + wPx
+                                            }
+
+                                            // Empty-space drag -> Marquee box-select across multiple clips!
+                                            if (hitRc == null) {
+                                                if (downOnAnyClip || tool != PremiereTool.SELECTION) return@awaitEachGesture
+                                                val pointerId = down.id
+                                                var marqueeStarted = false
+                                                try {
+                                                    while (true) {
+                                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                                        if (!change.pressed) break
+                                                        val total = change.position - down.position
+                                                        if (!marqueeStarted) {
+                                                            if (total.getDistance() < touchSlop) continue
+                                                            marqueeStarted = true
+                                                            currentOnFocus()
+                                                            currentOnPullEdgeChanged(null)
+                                                        }
+                                                        change.consume()
+                                                        val rect = Rect(
+                                                            left = min(down.position.x, change.position.x),
+                                                            top = min(down.position.y, change.position.y),
+                                                            right = max(down.position.x, change.position.x),
+                                                            bottom = max(down.position.y, change.position.y)
+                                                        )
+                                                        marqueeRect = rect
+                                                        val sLive = vm.ui.value
+                                                        val picked = findClipsInMarqueeRect(
+                                                            resolvedClips = sLive.resolvedClips,
+                                                            rectLeft = rect.left,
+                                                            rectTop = rect.top,
+                                                            rectRight = rect.right,
+                                                            rectBottom = rect.bottom,
+                                                            pxPerSec = currentPxPerSec,
+                                                            density = d,
+                                                            trackHeightPx = rowH,
+                                                            rowDividerPx = rowDivPx,
+                                                            audioDividerPx = audioDivPx,
+                                                            textLaneByClipId = sLive.textLaneByClipId
+                                                        )
+                                                        vm.selectChunk(picked)
+                                                    }
+                                                } finally {
+                                                    marqueeRect = null
+                                                }
+                                                return@awaitEachGesture
+                                            }
+
+                                            if (trackState0.locked) return@awaitEachGesture
 
                                             val pointerId = down.id
                                             var prevPos = down.position
@@ -859,13 +997,17 @@ fun PrTimelinePanel(
                                                     val change = event.changes.firstOrNull { it.id == pointerId } ?: break
                                                     if (!change.pressed) break
                                                     val delta = change.position - prevPos
+                                                    val ctrlHeld = event.keyboardModifiers.isCtrlPressed
                                                     if (!started) {
                                                         val total = change.position - down.position
                                                         if (total.getDistance() < touchSlop) continue
                                                         started = true
                                                         prevPos = change.position
                                                         change.consume()
-                                                        vm.select(hitClipId)
+                                                        val curSel = vm.ui.value.effectiveSelectedClipIds
+                                                        if (!(curSel.size > 1 && hitClipId in curSel)) {
+                                                            vm.select(hitClipId)
+                                                        }
                                                         currentOnFocus()
                                                         currentOnPullEdgeChanged(null)
                                                         vm.snap()
@@ -882,16 +1024,17 @@ fun PrTimelinePanel(
                                                     val s = vm.ui.value
                                                     val latest = s.clips.find { it.id == hitClipId } ?: hitRc.clip
                                                     val liveFps = s.exportSettings.fps
+                                                    val chunkActive = s.effectiveSelectedClipIds.size > 1 && hitClipId in s.effectiveSelectedClipIds
 
-                                                    if (currentActiveTool == PremiereTool.SLIP) {
+                                                    if (currentActiveTool == PremiereTool.SLIP && !chunkActive) {
                                                         vm.slipClip(hitClipId, -deltaSec * latest.speed)
                                                         val sign = if (accumSec >= 0) "+" else "−"
                                                         activeClipDragLabel = "Slip $sign${formatSmpte(abs(accumSec), liveFps).takeLast(8)}"
                                                         clipDragSnapSec = null
                                                     } else {
-                                                        val rowShift = (accumY / rowH).roundToInt()
-                                                        val targetTrack = dragTargetTrack(originTrack, rowShift)
-                                                        if (originTrack == TimelineTrack.TEXT && rowShift != 0) {
+                                                        val rowShift = if (chunkActive) 0 else (accumY / rowH).roundToInt()
+                                                        val targetTrack = if (chunkActive) originTrack else dragTargetTrack(originTrack, rowShift)
+                                                        if (!chunkActive && originTrack == TimelineTrack.TEXT && rowShift != 0) {
                                                             val nextLane = (originTextLane - rowShift).coerceIn(0, 1)
                                                             if ((s.textLaneByClipId[hitClipId] ?: 0) != nextLane) {
                                                                 vm.setTextLane(hitClipId, nextLane)
@@ -899,7 +1042,7 @@ fun PrTimelinePanel(
                                                         }
 
                                                         val desired = max(0.0, latest.startAt + deltaSec)
-                                                        val snapSec = if (s.snapEnabled && livePxPerSec > 0f) {
+                                                        val snapSec = if (!ctrlHeld && !chunkActive && s.snapEnabled && livePxPerSec > 0f) {
                                                             PremiereEditOps.findSnapTargetSecExtended(
                                                                 rawSec = desired,
                                                                 clips = s.clips,
@@ -911,19 +1054,27 @@ fun PrTimelinePanel(
                                                             )
                                                         } else null
                                                         clipDragSnapSec = snapSec
-                                                        vm.moveClip(hitClipId, targetTrack, desired, scalePxPerSec = livePxPerSec.toDouble())
+                                                        vm.moveClip(
+                                                            id = hitClipId,
+                                                            track = targetTrack,
+                                                            startAt = desired,
+                                                            scalePxPerSec = livePxPerSec.toDouble(),
+                                                            disableSnap = ctrlHeld
+                                                        )
                                                         val afterClip = vm.ui.value.clips.find { it.id == hitClipId }
                                                         val afterStart = afterClip?.startAt ?: desired
                                                         val netDelta = afterStart - originStartSec
                                                         val sign = if (netDelta >= 0) "+" else "−"
-                                                        val trackTag = when {
+                                                        val prefix = when {
+                                                            ctrlHeld -> "No Snap · "
+                                                            chunkActive -> "${s.effectiveSelectedClipIds.size} clips · "
                                                             originTrack == TimelineTrack.TEXT ->
                                                                 if ((vm.ui.value.textLaneByClipId[hitClipId] ?: 0) == 1) "T2 · " else "T1 · "
                                                             afterClip != null && afterClip.track != originTrack ->
                                                                 "${afterClip.track.shortCode()} · "
                                                             else -> ""
                                                         }
-                                                        activeClipDragLabel = "$trackTag$sign${formatSmpte(abs(netDelta), liveFps)}"
+                                                        activeClipDragLabel = "$prefix$sign${formatSmpte(abs(netDelta), liveFps)}"
                                                     }
                                                 }
                                             } finally {
@@ -955,21 +1106,6 @@ fun PrTimelinePanel(
                                     }
                                     val throughEditPairs = remember(trackClips) {
                                         PremiereEditOps.findThroughEditPairs(trackClips)
-                                    }
-                                    val activeTrDur = state.activeTransition?.durationSec
-                                        ?: state.activeSimpleTransition?.durationSec
-                                        ?: 0.0
-                                    val transitionCuts = remember(trackClips, activeTrDur, track) {
-                                        if (activeTrDur <= 0.0 || !track.isVisual) emptyList()
-                                        else {
-                                            val sorted = trackClips.sortedBy { it.start }
-                                            buildList {
-                                                for (i in 0 until sorted.size - 1) {
-                                                    val cut = sorted[i].end
-                                                    if (abs(sorted[i + 1].start - cut) <= 0.40) add(cut)
-                                                }
-                                            }
-                                        }
                                     }
                                     val isDropTarget = activeDrag?.resolvedTrack == track &&
                                         (track != TimelineTrack.TEXT || row.textLane == 0)
@@ -1051,7 +1187,7 @@ fun PrTimelinePanel(
                                             }
                                             PrTimelineClipBlock(
                                                 rc = rc,
-                                                selected = rc.clip.id == state.selectedClipId,
+                                                selected = rc.clip.id in state.effectiveSelectedClipIds,
                                                 activeTool = activeTool,
                                                 pxPerSec = pxPerSec,
                                                 trackHeight = trackHeight,
@@ -1067,6 +1203,11 @@ fun PrTimelinePanel(
                                                     vm.select(rc.clip.id)
                                                     onFocus()
                                                     onActivePullEdgeChanged(edge)
+                                                },
+                                                onPullTagDoubleClick = { edge ->
+                                                    onFocus()
+                                                    onActivePullEdgeChanged(edge)
+                                                    onPullTagDoubleClick(rc.clip.id, edge)
                                                 },
                                                 onKeyframeSelected = onKeyframeSelected,
                                                 onHaptic = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
@@ -1105,35 +1246,46 @@ fun PrTimelinePanel(
                                             }
                                         }
 
-                                        // Visible transition window badge over every cut when a transition is active
-                                        if (transitionCuts.isNotEmpty() && activeTrDur > 0.0) {
-                                            val trLabel = state.activeSimpleTransition?.label
-                                                ?: state.activeTransition?.name
-                                                ?: "FX"
-                                            val trHalfW = ((activeTrDur / 2.0) * pxPerSec).toFloat().coerceAtLeast(10f)
-                                            transitionCuts.forEach { cutSec ->
-                                                val cutX = (cutSec * pxPerSec).toFloat()
-                                                Box(
-                                                    contentAlignment = Alignment.Center,
-                                                    modifier = Modifier
-                                                        .offset(x = (cutX - trHalfW).dp, y = 2.dp)
-                                                        .width((trHalfW * 2f).dp)
-                                                        .height(trackHeight - 4.dp)
-                                                        .clip(RoundedCornerShape(2.dp))
-                                                        .background(PrTheme.BlueBright.copy(alpha = 0.28f))
-                                                        .border(1.dp, PrTheme.BlueTimecode.copy(alpha = 0.9f), RoundedCornerShape(2.dp))
-                                                        .clickable { vm.seek(cutSec) }
-                                                ) {
-                                                    if (trHalfW * 2f >= 36f) {
-                                                        Text(
-                                                            trLabel,
-                                                            color = Color.White,
-                                                            fontSize = 7.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.padding(horizontal = 3.dp)
-                                                        )
+                                        // Per-clip transition badges (only on clips whose own IN/OUT transition is set)
+                                        if (track.isVisual) {
+                                            val simpleById = state.simpleTransitions.associateBy { it.id }
+                                            val fxById = state.effects.associateBy { it.id }
+                                            trackClips.forEach { rc ->
+                                                val inId = rc.clip.transition.takeIf { it.isNotBlank() && !it.equals("none", ignoreCase = true) }
+                                                val outId = rc.clip.transitionOut.takeIf { it.isNotBlank() && !it.equals("none", ignoreCase = true) }
+                                                listOfNotNull(
+                                                    inId?.let { id -> Triple(id, rc.start, true) },
+                                                    outId?.let { id -> Triple(id, rc.end, false) }
+                                                ).forEach { (id, edgeSec, isIn) ->
+                                                    val label = simpleById[id]?.label ?: fxById[id]?.name ?: id
+                                                    val dur = (simpleById[id]?.durationSec ?: fxById[id]?.durationSec ?: rc.clip.transitionDuration).coerceAtLeast(0.16)
+                                                    val wPxDp = ((dur / 2.0) * pxPerSec).toFloat().coerceAtLeast(16f)
+                                                    val leftDp = if (isIn) (edgeSec * pxPerSec).toFloat() else (edgeSec * pxPerSec).toFloat() - wPxDp
+                                                    Box(
+                                                        contentAlignment = Alignment.Center,
+                                                        modifier = Modifier
+                                                            .offset(x = leftDp.dp, y = 2.dp)
+                                                            .width(wPxDp.dp)
+                                                            .height(trackHeight - 4.dp)
+                                                            .clip(RoundedCornerShape(2.dp))
+                                                            .background(PrTheme.BlueBright.copy(alpha = 0.30f))
+                                                            .border(1.dp, PrTheme.BlueTimecode.copy(alpha = 0.9f), RoundedCornerShape(2.dp))
+                                                            .clickable {
+                                                                vm.seek(edgeSec)
+                                                                onPullTagDoubleClick(rc.clip.id, if (isIn) TimelinePullEdge.LEFT else TimelinePullEdge.RIGHT)
+                                                            }
+                                                    ) {
+                                                        if (wPxDp >= 30f) {
+                                                            Text(
+                                                                label,
+                                                                color = Color.White,
+                                                                fontSize = 6.5.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.padding(horizontal = 2.dp)
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1214,6 +1366,18 @@ fun PrTimelinePanel(
                                     }
                                     Box(Modifier.fillMaxWidth().height(0.75.dp).background(PrTheme.BorderSubtle))
                                 }
+                            }
+                            marqueeRect?.let { r ->
+                                Box(
+                                    modifier = Modifier
+                                        .offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }
+                                        .size(
+                                            width = with(density) { max(2f, r.width).toDp() },
+                                            height = with(density) { max(2f, r.height).toDp() }
+                                        )
+                                        .background(PrTheme.BlueBright.copy(alpha = 0.22f))
+                                        .border(1.dp, PrTheme.BlueTimecode, RoundedCornerShape(1.dp))
+                                )
                             }
                         }
                     }
@@ -1476,6 +1640,7 @@ private fun PrTimelineClipBlock(
     liftedDragDeltaLabel: String? = null,
     activePullEdge: TimelinePullEdge? = null,
     onSelectPullEdge: (TimelinePullEdge) -> Unit = {},
+    onPullTagDoubleClick: (TimelinePullEdge) -> Unit = {},
     onKeyframeSelected: () -> Unit = {},
     onHaptic: () -> Unit
 ) {
@@ -1572,6 +1737,29 @@ private fun PrTimelineClipBlock(
                     }
                 }
         ) {
+            // Filmstrip / image thumbnail strip behind clip label (cached off main thread)
+            if (clip.track.isVisual && !isAdjustment && !isMediaOffline && asset != null && wDp >= 24.dp) {
+                val thumbPath = asset.filmstripPaths.firstOrNull()
+                    ?: asset.localPath?.takeIf { asset.kind == AssetKind.IMAGE }
+                if (!thumbPath.isNullOrBlank()) {
+                    var thumbImg by remember(thumbPath) { mutableStateOf(TimelineThumbCache.get(thumbPath)) }
+                    LaunchedEffect(thumbPath) {
+                        if (thumbImg == null) {
+                            thumbImg = withContext(Dispatchers.IO) { TimelineThumbCache.decodeAndPut(thumbPath) }
+                        }
+                    }
+                    thumbImg?.let { img ->
+                        Image(
+                            bitmap = img,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alpha = 0.42f,
+                            modifier = Modifier.fillMaxSize().padding(top = 4.dp)
+                        )
+                    }
+                }
+            }
+
             // Clip top Premiere label strip
             Box(
                 Modifier
@@ -1818,9 +2006,10 @@ private fun PrTimelineClipBlock(
                     .fillMaxHeight()
                     .pointerHoverIcon(PointerIcon.Default)
                     .pointerInput(clip.id) {
-                        detectTapGestures {
-                            onSelectPullEdge(TimelinePullEdge.LEFT)
-                        }
+                        detectTapGestures(
+                            onTap = { onSelectPullEdge(TimelinePullEdge.LEFT) },
+                            onDoubleTap = { onPullTagDoubleClick(TimelinePullEdge.LEFT) }
+                        )
                     }
                     .pointerInput(clip.id, pxPerSec) {
                         var startOrig = 0.0
@@ -1887,9 +2076,10 @@ private fun PrTimelineClipBlock(
                     .width(14.dp)
                     .fillMaxHeight()
                     .pointerInput(clip.id) {
-                        detectTapGestures {
-                            onSelectPullEdge(TimelinePullEdge.RIGHT)
-                        }
+                        detectTapGestures(
+                            onTap = { onSelectPullEdge(TimelinePullEdge.RIGHT) },
+                            onDoubleTap = { onPullTagDoubleClick(TimelinePullEdge.RIGHT) }
+                        )
                     }
                     .pointerInput(clip.id, activeTool, pxPerSec) {
                         var endOrig = 0.0

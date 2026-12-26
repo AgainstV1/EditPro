@@ -151,7 +151,9 @@ class EditProGlRenderer {
 
         GLES20.glUniformMatrix4fv(program.uMvpMatrix, 1, false, mvp, 0)
         program.applyGrade(grade)
-        program.setTexelSize(1f / max(1, viewportW), 1f / max(1, viewportH))
+        val safeSx = max(0.05f, kotlin.math.abs(scaleX))
+        val safeSy = max(0.05f, kotlin.math.abs(scaleY))
+        program.setTexelSize(1f / (max(1, viewportW) * safeSx), 1f / (max(1, viewportH) * safeSy))
         GLES20.glUniform1f(program.uUseLighting, if (is3d) 1f else 0f)
 
         if (flatColorRgba != null) {
@@ -173,7 +175,7 @@ class EditProGlRenderer {
         }
     }
 
-    /** Renders a GPU-accelerated [SimpleTransition] between [outgoing] and [incoming] at `[0, 1]`. */
+    /** Renders a GPU-accelerated [SimpleTransition] between [outgoing] and [incoming] at `[0, 1]`, honoring each clip's scale/position/rotation. */
     fun drawSimpleTransition(
         viewportW: Int,
         viewportH: Int,
@@ -181,14 +183,35 @@ class EditProGlRenderer {
         rawProgress: Float,
         outgoing: Bitmap?,
         incoming: Bitmap?,
-        grade: GpuMath.GradeUniforms = GpuMath.GradeUniforms()
+        grade: GpuMath.GradeUniforms = GpuMath.GradeUniforms(),
+        tx: Float = 0f,
+        ty: Float = 0f,
+        rotZDeg: Float = 0f,
+        scaleX: Float = 1f,
+        scaleY: Float = 1f,
+        inTx: Float = tx,
+        inTy: Float = ty,
+        inRotZDeg: Float = rotZDeg,
+        inScaleX: Float = scaleX,
+        inScaleY: Float = scaleY
     ) {
         val p = GpuMath.ease(rawProgress.toDouble(), "easeInOut").coerceIn(0f, 1f)
         when (transition.kind) {
-            TransitionKind.FX -> drawFx(viewportW, viewportH, transition.fx, rawProgress, outgoing, incoming, grade)
+            TransitionKind.FX -> drawFx(
+                viewportW, viewportH, transition.fx, rawProgress, outgoing, incoming, grade,
+                tx = tx, ty = ty, rotZDeg = rotZDeg, scaleX = scaleX, scaleY = scaleY
+            )
             TransitionKind.DISSOLVE -> {
-                if (outgoing != null) drawClip(viewportW, viewportH, outgoing, grade = grade.copy(opacity = 1f), useSecondaryTexture = false)
-                if (incoming != null) drawClip(viewportW, viewportH, incoming, grade = grade.copy(opacity = p), useSecondaryTexture = true)
+                if (outgoing != null) drawClip(
+                    viewportW, viewportH, outgoing,
+                    tx = tx, ty = ty, rotZDeg = rotZDeg, scaleX = scaleX, scaleY = scaleY,
+                    grade = grade.copy(opacity = 1f), useSecondaryTexture = false
+                )
+                if (incoming != null) drawClip(
+                    viewportW, viewportH, incoming,
+                    tx = inTx, ty = inTy, rotZDeg = inRotZDeg, scaleX = inScaleX, scaleY = inScaleY,
+                    grade = grade.copy(opacity = p), useSecondaryTexture = true
+                )
             }
             TransitionKind.DIP -> {
                 val r = transition.num("r", 0.0).toFloat()
@@ -196,19 +219,47 @@ class EditProGlRenderer {
                 val b = transition.num("b", 0.0).toFloat()
                 if (p < 0.5f) {
                     val a = 1f - p * 2f
-                    if (outgoing != null) drawClip(viewportW, viewportH, outgoing, grade = grade.copy(opacity = a), useSecondaryTexture = false)
-                    drawClip(viewportW, viewportH, null, flatColorRgba = floatArrayOf(r, g, b, p * 2f))
+                    if (outgoing != null) drawClip(
+                        viewportW, viewportH, outgoing,
+                        tx = tx, ty = ty, rotZDeg = rotZDeg, scaleX = scaleX, scaleY = scaleY,
+                        grade = grade.copy(opacity = a), useSecondaryTexture = false
+                    )
+                    drawClip(
+                        viewportW, viewportH, null,
+                        tx = tx, ty = ty, rotZDeg = rotZDeg, scaleX = scaleX, scaleY = scaleY,
+                        flatColorRgba = floatArrayOf(r, g, b, p * 2f)
+                    )
                 } else {
                     val a = (p - 0.5f) * 2f
-                    if (incoming != null) drawClip(viewportW, viewportH, incoming, grade = grade.copy(opacity = a), useSecondaryTexture = true)
-                    drawClip(viewportW, viewportH, null, flatColorRgba = floatArrayOf(r, g, b, 1f - a))
+                    if (incoming != null) drawClip(
+                        viewportW, viewportH, incoming,
+                        tx = inTx, ty = inTy, rotZDeg = inRotZDeg, scaleX = inScaleX, scaleY = inScaleY,
+                        grade = grade.copy(opacity = a), useSecondaryTexture = true
+                    )
+                    drawClip(
+                        viewportW, viewportH, null,
+                        tx = inTx, ty = inTy, rotZDeg = inRotZDeg, scaleX = inScaleX, scaleY = inScaleY,
+                        flatColorRgba = floatArrayOf(r, g, b, 1f - a)
+                    )
                 }
             }
             TransitionKind.SLIDE, TransitionKind.PUSH -> {
                 val dx = transition.num("dx", -1.0).toFloat()
                 val dy = transition.num("dy", 0.0).toFloat()
-                if (outgoing != null) drawClip(viewportW, viewportH, outgoing, tx = dx * p, ty = dy * p, grade = grade, useSecondaryTexture = false)
-                if (incoming != null) drawClip(viewportW, viewportH, incoming, tx = -dx * (1f - p), ty = -dy * (1f - p), grade = grade, useSecondaryTexture = true)
+                if (outgoing != null) drawClip(
+                    viewportW, viewportH, outgoing,
+                    tx = tx + dx * p * kotlin.math.abs(scaleX),
+                    ty = ty + dy * p * kotlin.math.abs(scaleY),
+                    rotZDeg = rotZDeg, scaleX = scaleX, scaleY = scaleY,
+                    grade = grade, useSecondaryTexture = false
+                )
+                if (incoming != null) drawClip(
+                    viewportW, viewportH, incoming,
+                    tx = inTx - dx * (1f - p) * kotlin.math.abs(inScaleX),
+                    ty = inTy - dy * (1f - p) * kotlin.math.abs(inScaleY),
+                    rotZDeg = inRotZDeg, scaleX = inScaleX, scaleY = inScaleY,
+                    grade = grade, useSecondaryTexture = true
+                )
             }
             TransitionKind.ZOOM -> {
                 val from = transition.num("fromScale", 0.72).toFloat()
@@ -217,12 +268,14 @@ class EditProGlRenderer {
                 val inScale = from + (1f - from) * p
                 if (outgoing != null) drawClip(
                     viewportW, viewportH, outgoing,
-                    scaleX = outScale, scaleY = outScale,
+                    tx = tx, ty = ty, rotZDeg = rotZDeg,
+                    scaleX = scaleX * outScale, scaleY = scaleY * outScale,
                     grade = grade.copy(opacity = 1f - p), useSecondaryTexture = false
                 )
                 if (incoming != null) drawClip(
                     viewportW, viewportH, incoming,
-                    scaleX = inScale, scaleY = inScale,
+                    tx = inTx, ty = inTy, rotZDeg = inRotZDeg,
+                    scaleX = inScaleX * inScale, scaleY = inScaleY * inScale,
                     grade = grade.copy(opacity = p), useSecondaryTexture = true
                 )
             }
@@ -230,8 +283,20 @@ class EditProGlRenderer {
                 val dx = transition.num("dx", -1.0).toFloat()
                 val dy = transition.num("dy", 0.0).toFloat()
                 val wp = p * p * (3f - 2f * p)
-                if (outgoing != null) drawClip(viewportW, viewportH, outgoing, tx = dx * wp * 0.25f, ty = dy * wp * 0.25f, grade = grade.copy(opacity = 1f - wp), useSecondaryTexture = false)
-                if (incoming != null) drawClip(viewportW, viewportH, incoming, tx = -dx * (1f - wp) * 0.25f, ty = -dy * (1f - wp) * 0.25f, grade = grade.copy(opacity = wp), useSecondaryTexture = true)
+                if (outgoing != null) drawClip(
+                    viewportW, viewportH, outgoing,
+                    tx = tx + dx * wp * 0.25f * kotlin.math.abs(scaleX),
+                    ty = ty + dy * wp * 0.25f * kotlin.math.abs(scaleY),
+                    rotZDeg = rotZDeg, scaleX = scaleX, scaleY = scaleY,
+                    grade = grade.copy(opacity = 1f - wp), useSecondaryTexture = false
+                )
+                if (incoming != null) drawClip(
+                    viewportW, viewportH, incoming,
+                    tx = inTx - dx * (1f - wp) * 0.25f * kotlin.math.abs(inScaleX),
+                    ty = inTy - dy * (1f - wp) * 0.25f * kotlin.math.abs(inScaleY),
+                    rotZDeg = inRotZDeg, scaleX = inScaleX, scaleY = inScaleY,
+                    grade = grade.copy(opacity = wp), useSecondaryTexture = true
+                )
             }
             TransitionKind.SHAKE -> {
                 val amp = transition.num("amplitude", 0.035).toFloat()
@@ -239,20 +304,42 @@ class EditProGlRenderer {
                 val decay = 1f - p
                 val osc = kotlin.math.sin(p * freq * 6.2831853f) * amp * decay
                 val cross = p.coerceIn(0f, 1f)
-                if (outgoing != null) drawClip(viewportW, viewportH, outgoing, tx = osc, ty = osc * 0.6f, grade = grade.copy(opacity = 1f - cross), useSecondaryTexture = false)
-                if (incoming != null) drawClip(viewportW, viewportH, incoming, tx = -osc, ty = -osc * 0.6f, grade = grade.copy(opacity = cross), useSecondaryTexture = true)
+                if (outgoing != null) drawClip(
+                    viewportW, viewportH, outgoing,
+                    tx = tx + osc * kotlin.math.abs(scaleX),
+                    ty = ty + osc * 0.6f * kotlin.math.abs(scaleY),
+                    rotZDeg = rotZDeg, scaleX = scaleX, scaleY = scaleY,
+                    grade = grade.copy(opacity = 1f - cross), useSecondaryTexture = false
+                )
+                if (incoming != null) drawClip(
+                    viewportW, viewportH, incoming,
+                    tx = inTx - osc * kotlin.math.abs(inScaleX),
+                    ty = inTy - osc * 0.6f * kotlin.math.abs(inScaleY),
+                    rotZDeg = inRotZDeg, scaleX = inScaleX, scaleY = inScaleY,
+                    grade = grade.copy(opacity = cross), useSecondaryTexture = true
+                )
             }
             TransitionKind.SPIN -> {
                 val turns = transition.num("turns", 0.25).toFloat()
                 val rot = p * 360f * turns
                 val s = 1f - p * 0.25f
-                if (outgoing != null) drawClip(viewportW, viewportH, outgoing, rotZDeg = rot, scaleX = s, scaleY = s, grade = grade.copy(opacity = 1f - p), useSecondaryTexture = false)
-                if (incoming != null) drawClip(viewportW, viewportH, incoming, rotZDeg = rot - 360f * turns, scaleX = 0.75f + p * 0.25f, scaleY = 0.75f + p * 0.25f, grade = grade.copy(opacity = p), useSecondaryTexture = true)
+                if (outgoing != null) drawClip(
+                    viewportW, viewportH, outgoing,
+                    tx = tx, ty = ty, rotZDeg = rotZDeg + rot,
+                    scaleX = scaleX * s, scaleY = scaleY * s,
+                    grade = grade.copy(opacity = 1f - p), useSecondaryTexture = false
+                )
+                if (incoming != null) drawClip(
+                    viewportW, viewportH, incoming,
+                    tx = inTx, ty = inTy, rotZDeg = inRotZDeg + rot - 360f * turns,
+                    scaleX = inScaleX * (0.75f + p * 0.25f), scaleY = inScaleY * (0.75f + p * 0.25f),
+                    grade = grade.copy(opacity = p), useSecondaryTexture = true
+                )
             }
         }
     }
 
-    /** Shared preview/export path for `"kind": "fx"` recipes. */
+    /** Shared preview/export path for `"kind": "fx"` recipes, transformed to follow scaled/moved material. */
     private fun drawFx(
         viewportW: Int,
         viewportH: Int,
@@ -260,7 +347,12 @@ class EditProGlRenderer {
         rawProgress: Float,
         outgoing: Bitmap?,
         incoming: Bitmap?,
-        g: GpuMath.GradeUniforms
+        g: GpuMath.GradeUniforms,
+        tx: Float = 0f,
+        ty: Float = 0f,
+        rotZDeg: Float = 0f,
+        scaleX: Float = 1f,
+        scaleY: Float = 1f
     ) {
         val first = outgoing ?: incoming ?: return
         val second = incoming ?: first
@@ -269,6 +361,15 @@ class EditProGlRenderer {
         val from = bindBitmapIfChanged(useSecondary = false, first)
         val to = bindBitmapIfChanged(useSecondary = true, second)
         val shader = fxShader ?: FxShader().also { fxShader = it }
+        val isIdentity = tx == 0f && ty == 0f && rotZDeg == 0f && scaleX == 1f && scaleY == 1f
+        val mvp = if (isIdentity) null else {
+            val mat = FloatArray(16)
+            android.opengl.Matrix.setIdentityM(mat, 0)
+            android.opengl.Matrix.translateM(mat, 0, tx * 2f, -ty * 2f, 0f)
+            android.opengl.Matrix.rotateM(mat, 0, -rotZDeg, 0f, 0f, 1f)
+            android.opengl.Matrix.scaleM(mat, 0, scaleX, scaleY, 1f)
+            mat
+        }
         fun v(vararg x: Float) = x
         shader.draw(
             spec, rawProgress, viewportW.toFloat() / max(1, viewportH), from, to,
@@ -278,13 +379,14 @@ class EditProGlRenderer {
                 "uOpacity" to v(1f), "uSepia" to v(g.sepia), "uInvert" to v(g.invert),
                 "uLift" to v(g.liftR, g.liftG, g.liftB), "uGamma" to v(g.gammaR, g.gammaG, g.gammaB),
                 "uGain" to v(g.gainR, g.gainG, g.gainB)
-            )
+            ),
+            mvpMatrix = mvp
         )
     }
 
     /**
      * Renders a JSON-defined 3D transition (`cube`, `fold`, `page`, `shards`, `plane`)
-     * between [outgoing] and [incoming] at raw progress `[0, 1]`.
+     * between [outgoing] and [incoming] at raw progress `[0, 1]`, honoring clip scale/position/rotation.
      */
     fun drawTransition(
         viewportW: Int,
@@ -293,7 +395,12 @@ class EditProGlRenderer {
         rawProgress: Float,
         outgoing: Bitmap?,
         incoming: Bitmap?,
-        grade: GpuMath.GradeUniforms = GpuMath.GradeUniforms()
+        grade: GpuMath.GradeUniforms = GpuMath.GradeUniforms(),
+        tx: Float = 0f,
+        ty: Float = 0f,
+        rotZDeg: Float = 0f,
+        scaleX: Float = 1f,
+        scaleY: Float = 1f
     ) {
         val program = program2d ?: return
         program.use()
@@ -316,11 +423,20 @@ class EditProGlRenderer {
         val view = GpuMath.viewFromCamera(
             GpuMath.lerpCamera(transition.cameraStart, transition.cameraEnd, p)
         )
-        val mvp = GpuMath.multiply(proj, view)
+        val model = GpuMath.modelTransform(
+            tx = tx * aspect * 2f,
+            ty = -ty * 2f,
+            rotZDeg = -rotZDeg,
+            scaleX = scaleX,
+            scaleY = scaleY
+        )
+        val mvp = GpuMath.multiply(proj, GpuMath.multiply(view, model))
 
         GLES20.glUniformMatrix4fv(program.uMvpMatrix, 1, false, mvp, 0)
         program.applyGrade(grade)
-        program.setTexelSize(1f / max(1, viewportW), 1f / max(1, viewportH))
+        val safeSx = max(0.05f, kotlin.math.abs(scaleX))
+        val safeSy = max(0.05f, kotlin.math.abs(scaleY))
+        program.setTexelSize(1f / (max(1, viewportW) * safeSx), 1f / (max(1, viewportH) * safeSy))
         GLES20.glUniform1f(program.uUseLighting, 1f)
         GLES20.glUniform1f(program.uUseFlatColor, 0f)
 

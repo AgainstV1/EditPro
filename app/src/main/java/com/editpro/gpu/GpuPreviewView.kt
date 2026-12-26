@@ -273,7 +273,12 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
             val outgoing: Bitmap?,
             val incoming: Bitmap?,
             val grade: GpuMath.GradeUniforms,
-            val overlayLayers: List<LayerDraw> = emptyList()
+            val overlayLayers: List<LayerDraw> = emptyList(),
+            val tx: Float = 0f,
+            val ty: Float = 0f,
+            val rotZDeg: Float = 0f,
+            val scaleX: Float = 1f,
+            val scaleY: Float = 1f
         ) : PreparedFrame
         data class SimpleTransitionFrame(
             val transition: SimpleTransition,
@@ -281,7 +286,17 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
             val outgoing: Bitmap?,
             val incoming: Bitmap?,
             val grade: GpuMath.GradeUniforms,
-            val overlayLayers: List<LayerDraw> = emptyList()
+            val overlayLayers: List<LayerDraw> = emptyList(),
+            val tx: Float = 0f,
+            val ty: Float = 0f,
+            val rotZDeg: Float = 0f,
+            val scaleX: Float = 1f,
+            val scaleY: Float = 1f,
+            val inTx: Float = tx,
+            val inTy: Float = ty,
+            val inRotZDeg: Float = rotZDeg,
+            val inScaleX: Float = scaleX,
+            val inScaleY: Float = scaleY
         ) : PreparedFrame
     }
 
@@ -456,57 +471,61 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
         // Adjustment clips grade the layers below them; they are never drawn themselves.
         val adjIds = state.adjustmentClipIds
         val drawable = allActive.filter { it.clip.id !in adjIds }
-        val trDur = activeTransition?.durationSec ?: activeSimpleTransition?.durationSec ?: 0.0
-        if (trDur > 0.0) {
-            val half = max(0.08, trDur / 2.0)
-            // Check cuts across V1, V2, and OVERLAY (bottom-to-top)
-            val visualTracks = listOf(TimelineTrack.VIDEO, TimelineTrack.VIDEO2, TimelineTrack.OVERLAY)
-            for (track in visualTracks) {
-                if (state.trackStates[track]?.hidden == true) continue
-                val trackClips = started.filter { it.clip.track == track }.sortedBy { it.start }
-                for (i in 0 until trackClips.size - 1) {
-                    val outRc = trackClips[i]
-                    val inRc = trackClips[i + 1]
-                    val cut = outRc.end
-                    if (abs(inRc.start - cut) <= 0.40 && tSec in (cut - half)..(cut + half)) {
-                        val p = ((tSec - (cut - half)) / (2.0 * half)).toFloat().coerceIn(0f, 1f)
-                        val outBmp = loadPreviewBitmap(outRc, (cut - 0.03).coerceAtLeast(outRc.start), assetsById, maxW, exactFrame = true)
-                        val inBmp = loadPreviewBitmap(inRc, (cut + 0.03).coerceAtLeast(inRc.start), assetsById, maxW, exactFrame = true, slot = "in")
-                        val anim = TimelineEngine.animatedProps(outRc.clip, (tSec - outRc.start).coerceAtLeast(0.0))
-                        val g = GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity)
-                        val overlays = drawable
-                            .filter { it.clip.id != outRc.clip.id && it.clip.id != inRc.clip.id && it.clip.track.ordinal >= track.ordinal }
-                            .mapNotNull {
-                                buildLayerDraw(it, tSec, assetsById, activeLook, maxW, exact, allActive, adjIds)
-                            }
-                        return if (activeTransition != null) {
-                            PreparedFrame.Transition(activeTransition, p, outBmp, inBmp, g, overlays)
-                        } else {
-                            PreparedFrame.SimpleTransitionFrame(activeSimpleTransition!!, p, outBmp, inBmp, g, overlays)
-                        }
-                    }
-                }
-            }
 
-            // Intro / outro fade fallback for single clips when a fade-style SimpleTransition is active
-            val simple = activeSimpleTransition
-            if (simple != null && drawable.size == 1 && simple.fadesEdges) {
-                val solo = drawable.first()
-                val fadeLen = simple.durationSec.coerceAtMost(solo.duration * 0.45)
-                val localT = tSec - solo.start
-                val rem = solo.end - tSec
-                if (fadeLen > 0.05 && localT in 0.0..fadeLen) {
-                    val p = (0.5f + 0.5f * (localT / fadeLen).toFloat()).coerceIn(0f, 1f)
-                    val inBmp = loadPreviewBitmap(solo, tSec, assetsById, maxW, exact)
-                    val anim = TimelineEngine.animatedProps(solo.clip, localT.coerceAtLeast(0.0))
-                    val g = GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity)
-                    return PreparedFrame.SimpleTransitionFrame(simple, p, null, inBmp, g, emptyList())
-                } else if (fadeLen > 0.05 && rem in 0.0..fadeLen) {
-                    val p = (0.5f * (1.0 - rem / fadeLen).toFloat()).coerceIn(0f, 0.5f)
-                    val outBmp = loadPreviewBitmap(solo, tSec, assetsById, maxW, exact)
-                    val anim = TimelineEngine.animatedProps(solo.clip, localT.coerceAtLeast(0.0))
-                    val g = GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity)
-                    return PreparedFrame.SimpleTransitionFrame(simple, p, outBmp, null, g, emptyList())
+        val trEffectMap = state.effects.filter { it.kind == com.editpro.effects.EffectKind.TRANSITION }.associateBy { it.id }
+        val simpleTrMap = state.simpleTransitions.associateBy { it.id }
+        val activePerClip = com.editpro.viewmodel.PremiereEditOps.resolveClipTransitionAt(
+            resolvedClips = started.filter { it.clip.id !in adjIds },
+            tSec = tSec,
+            trackStates = state.trackStates,
+            lookupDurationSec = { id -> trEffectMap[id]?.durationSec ?: simpleTrMap[id]?.durationSec }
+        )
+        if (activePerClip != null) {
+            val perClip3d = trEffectMap[activePerClip.transitionId]
+            val perClipSimple = simpleTrMap[activePerClip.transitionId]
+            if (perClip3d != null || perClipSimple != null) {
+                val outRc = activePerClip.outgoing
+                val inRc = activePerClip.incoming
+                val outBmp = outRc?.let {
+                    loadPreviewBitmap(it, (tSec).coerceIn(it.start, it.end), assetsById, maxW, exactFrame = true)
+                }
+                val inBmp = inRc?.let {
+                    loadPreviewBitmap(it, (tSec).coerceIn(it.start, it.end), assetsById, maxW, exactFrame = true, slot = "in")
+                }
+                val refRc = outRc ?: inRc!!
+                val refAnim = TimelineEngine.animatedProps(refRc.clip, (tSec - refRc.start).coerceAtLeast(0.0))
+                val inAnim = inRc?.let { TimelineEngine.animatedProps(it.clip, (tSec - it.start).coerceAtLeast(0.0)) } ?: refAnim
+                val refSc = (refAnim.scale / 100.0).toFloat()
+                val inSc = (inAnim.scale / 100.0).toFloat()
+                val g = GpuMath.resolveGrade(refAnim.filters, activeLook, refAnim.opacity)
+                val overlays = drawable
+                    .filter { it.clip.id != outRc?.clip?.id && it.clip.id != inRc?.clip?.id && it.clip.track.ordinal >= activePerClip.track.ordinal }
+                    .mapNotNull {
+                        buildLayerDraw(it, tSec, assetsById, activeLook, maxW, exact, allActive, adjIds)
+                    }
+                return if (perClip3d != null) {
+                    PreparedFrame.Transition(
+                        perClip3d, activePerClip.progress, outBmp, inBmp, g, overlays,
+                        tx = (refAnim.x / 100.0).toFloat(),
+                        ty = (refAnim.y / 100.0).toFloat(),
+                        rotZDeg = refAnim.rotation.toFloat(),
+                        scaleX = refSc * (if (refRc.clip.flipH) -1f else 1f),
+                        scaleY = refSc * (if (refRc.clip.flipV) -1f else 1f)
+                    )
+                } else {
+                    PreparedFrame.SimpleTransitionFrame(
+                        perClipSimple!!, activePerClip.progress, outBmp, inBmp, g, overlays,
+                        tx = (refAnim.x / 100.0).toFloat(),
+                        ty = (refAnim.y / 100.0).toFloat(),
+                        rotZDeg = refAnim.rotation.toFloat(),
+                        scaleX = refSc * (if (refRc.clip.flipH) -1f else 1f),
+                        scaleY = refSc * (if (refRc.clip.flipV) -1f else 1f),
+                        inTx = (inAnim.x / 100.0).toFloat(),
+                        inTy = (inAnim.y / 100.0).toFloat(),
+                        inRotZDeg = inAnim.rotation.toFloat(),
+                        inScaleX = inSc * (if ((inRc ?: refRc).clip.flipH) -1f else 1f),
+                        inScaleY = inSc * (if ((inRc ?: refRc).clip.flipV) -1f else 1f)
+                    )
                 }
             }
         }
@@ -605,6 +624,14 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
         return try {
             when (asset.kind) {
                 AssetKind.IMAGE -> {
+                    if (com.editpro.media.AnimatedGifCache.isGifPath(path)) {
+                        val localT = (tSec - rc.start).coerceAtLeast(0.0)
+                        return com.editpro.media.AnimatedGifCache.frameAt(
+                            path = path,
+                            timeSec = rc.clip.trimIn + localT * rc.clip.speed,
+                            maxDim = maxWidth
+                        )
+                    }
                     val imgKey = "${asset.id}:$maxWidth"
                     synchronized(imageCache) {
                         imageCache[imgKey]?.takeUnless { it.isRecycled }?.let { return it }
@@ -783,7 +810,12 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                             rawProgress = frame.progress,
                             outgoing = frame.outgoing?.takeUnless { it.isRecycled },
                             incoming = frame.incoming?.takeUnless { it.isRecycled },
-                            grade = g
+                            grade = g,
+                            tx = frame.tx,
+                            ty = frame.ty,
+                            rotZDeg = frame.rotZDeg,
+                            scaleX = frame.scaleX,
+                            scaleY = frame.scaleY
                         )
                         for (layer in frame.overlayLayers) {
                             val og = if (ungraded) GpuMath.GradeUniforms(opacity = layer.grade.opacity) else layer.grade
@@ -810,7 +842,17 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                             rawProgress = frame.progress,
                             outgoing = frame.outgoing?.takeUnless { it.isRecycled },
                             incoming = frame.incoming?.takeUnless { it.isRecycled },
-                            grade = g
+                            grade = g,
+                            tx = frame.tx,
+                            ty = frame.ty,
+                            rotZDeg = frame.rotZDeg,
+                            scaleX = frame.scaleX,
+                            scaleY = frame.scaleY,
+                            inTx = frame.inTx,
+                            inTy = frame.inTy,
+                            inRotZDeg = frame.inRotZDeg,
+                            inScaleX = frame.inScaleX,
+                            inScaleY = frame.inScaleY
                         )
                         for (layer in frame.overlayLayers) {
                             val og = if (ungraded) GpuMath.GradeUniforms(opacity = layer.grade.opacity) else layer.grade

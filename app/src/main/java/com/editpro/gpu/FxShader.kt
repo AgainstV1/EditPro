@@ -18,12 +18,24 @@ class FxShader {
 
     /**
      * Draws into the current viewport. [grade] holds uniform values by name;
-     * anything missing uses the neutral value.
+     * anything missing uses the neutral value. When [mvpMatrix] is provided, the FX quad
+     * transforms with the clip's scale, position, and rotation.
      */
-    fun draw(spec: FxSpec, rawProgress: Float, aspect: Float, texOut: Int, texIn: Int, grade: Map<String, FloatArray> = emptyMap()) {
+    fun draw(
+        spec: FxSpec,
+        rawProgress: Float,
+        aspect: Float,
+        texOut: Int,
+        texIn: Int,
+        grade: Map<String, FloatArray> = emptyMap(),
+        mvpMatrix: FloatArray? = null
+    ) {
         GLES20.glUseProgram(program)
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
         GLES20.glDepthMask(false)
+
+        val mat = mvpMatrix ?: IDENTITY_MATRIX
+        GLES20.glUniformMatrix4fv(loc("uMvpMatrix"), 1, false, mat, 0)
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIn)
@@ -93,12 +105,20 @@ class FxShader {
     }
 
     companion object {
+        private val IDENTITY_MATRIX = floatArrayOf(
+            1f, 0f, 0f, 0f,
+            0f, 1f, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            0f, 0f, 0f, 1f
+        )
+
         private const val VERTEX = """
 attribute vec2 aPos;
+uniform mat4 uMvpMatrix;
 varying vec2 vUv;
 void main() {
     vUv = vec2(aPos.x * 0.5 + 0.5, 0.5 - aPos.y * 0.5);
-    gl_Position = vec4(aPos, 0.0, 1.0);
+    gl_Position = uMvpMatrix * vec4(aPos, 0.0, 1.0);
 }
 """
 

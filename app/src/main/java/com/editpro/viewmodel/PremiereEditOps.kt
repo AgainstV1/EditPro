@@ -310,6 +310,163 @@ object PremiereEditOps {
         } ?: base
     }
 
+    /**
+     * Picks `(track, startSec, textLane)` when duplicating [clip].
+     * Places immediately after [clip] on the same track if clear; if that spot is tight/occupied,
+     * jumps up a layer (e.g. `VIDEO → VIDEO2 → OVERLAY`, `AUDIO → AUDIO2`, `TEXT lane 0 ↔ 1`)
+     * before falling back to pushing right along the same track.
+     */
+    fun chooseDuplicateTrackAndStart(
+        clip: TimelineClip,
+        allClips: List<TimelineClip>,
+        assetsById: Map<String, MediaAsset>,
+        textLaneByClipId: Map<String, Int> = emptyMap(),
+        trackStates: Map<TimelineTrack, TrackState> = emptyMap()
+    ): Triple<TimelineTrack, Double, Int> {
+        val dur = TimelineEngine.clipDuration(clip, assetsById)
+        val afterEnd = clip.startAt + dur
+        val curLane = textLaneByClipId[clip.id] ?: 0
+
+        if (clip.track == TimelineTrack.TEXT) {
+            val sameLaneClips = allClips.filter {
+                it.track == TimelineTrack.TEXT && (textLaneByClipId[it.id] ?: 0) == curLane
+            }
+            if (!hasOverlapOnTrack(afterEnd, dur, TimelineTrack.TEXT, sameLaneClips, assetsById)) {
+                return Triple(TimelineTrack.TEXT, afterEnd, curLane)
+            }
+            val altLane = if (curLane == 0) 1 else 0
+            val altLaneClips = allClips.filter {
+                it.track == TimelineTrack.TEXT && (textLaneByClipId[it.id] ?: 0) == altLane
+            }
+            if (!hasOverlapOnTrack(clip.startAt, dur, TimelineTrack.TEXT, altLaneClips, assetsById)) {
+                return Triple(TimelineTrack.TEXT, clip.startAt, altLane)
+            }
+            val fallbackStart = TimelineEngine.resolveTimelineStart(
+                desired = afterEnd,
+                duration = dur,
+                track = TimelineTrack.TEXT,
+                clipId = "",
+                scalePxPerSec = 42.0,
+                direction = 1.0,
+                allClips = sameLaneClips,
+                assetsById = assetsById,
+                playhead = afterEnd,
+                magneticSnap = false
+            )
+            return Triple(TimelineTrack.TEXT, fallbackStart, curLane)
+        }
+
+        if (!hasOverlapOnTrack(afterEnd, dur, clip.track, allClips, assetsById)) {
+            return Triple(clip.track, afterEnd, curLane)
+        }
+
+        // Tight area on same track -> jump up a layer or two!
+        val upperTracks = when (clip.track) {
+            TimelineTrack.VIDEO -> listOf(TimelineTrack.VIDEO2, TimelineTrack.OVERLAY)
+            TimelineTrack.VIDEO2 -> listOf(TimelineTrack.OVERLAY)
+            TimelineTrack.AUDIO -> listOf(TimelineTrack.AUDIO2)
+            else -> emptyList()
+        }
+        val freeUpper = upperTracks.firstOrNull { tr ->
+            trackStates[tr]?.locked != true &&
+                !hasOverlapOnTrack(clip.startAt, dur, tr, allClips, assetsById)
+        }
+        if (freeUpper != null) {
+            return Triple(freeUpper, clip.startAt, curLane)
+        }
+
+        val fallbackStart = TimelineEngine.resolveTimelineStart(
+            desired = afterEnd,
+            duration = dur,
+            track = clip.track,
+            clipId = "",
+            scalePxPerSec = 42.0,
+            direction = 1.0,
+            allClips = allClips,
+            assetsById = assetsById,
+            playhead = afterEnd,
+            magneticSnap = false
+        )
+        return Triple(clip.track, fallbackStart, curLane)
+    }
+
+    /** Active per-clip transition hit at a given timeline timestamp `tSec`. */
+    data class ActiveClipTransition(
+        val transitionId: String,
+        val durationSec: Double,
+        val progress: Float,
+        val outgoing: ResolvedClip?,
+        val incoming: ResolvedClip?,
+        val track: TimelineTrack
+    )
+
+    private fun String?.cleanTransitionId(): String? =
+        this?.takeIf { it.isNotBlank() && !it.equals("none", ignoreCase = true) }
+
+    /**
+     * Resolves a **per-clip** transition active at [tSec] across visual tracks (`VIDEO`, `VIDEO2`, `OVERLAY`).
+     * Only clips whose own `transition` (IN/left edge) or `transitionOut` (OUT/right edge) is set
+     * produce a transition — other clips stay hard cuts.
+     */
+    fun resolveClipTransitionAt(
+        resolvedClips: List<ResolvedClip>,
+        tSec: Double,
+        trackStates: Map<TimelineTrack, TrackState>,
+        lookupDurationSec: (String) -> Double?
+    ): ActiveClipTransition? {
+        val visualTracks = listOf(TimelineTrack.VIDEO, TimelineTrack.VIDEO2, TimelineTrack.OVERLAY)
+        // 1. Check adjacent cuts where either outgoing.transitionOut or incoming.transition is set
+        for (track in visualTracks) {
+            if (trackStates[track]?.hidden == true) continue
+            val trackClips = resolvedClips.filter { it.clip.track == track }.sortedBy { it.start }
+            for (i in 0 until trackClips.size - 1) {
+                val outRc = trackClips[i]
+                val inRc = trackClips[i + 1]
+                val cut = outRc.end
+                if (abs(inRc.start - cut) > 0.40) continue
+                val inId = inRc.clip.transition.cleanTransitionId()
+                val outId = outRc.clip.transitionOut.cleanTransitionId()
+                val chosenId = inId ?: outId ?: continue
+                val rawDur = lookupDurationSec(chosenId)
+                    ?: (if (inId != null) inRc.clip.transitionDuration else outRc.clip.transitionDuration)
+                val dur = rawDur.coerceAtLeast(0.16)
+                val half = max(0.08, dur / 2.0)
+                if (tSec in (cut - half)..(cut + half)) {
+                    val p = ((tSec - (cut - half)) / (2.0 * half)).toFloat().coerceIn(0f, 1f)
+                    return ActiveClipTransition(chosenId, dur, p, outRc, inRc, track)
+                }
+            }
+        }
+        // 2. Check standalone clip edge IN/OUT transitions (fade-in from black / fade-out to black)
+        for (track in visualTracks) {
+            if (trackStates[track]?.hidden == true) continue
+            val trackClips = resolvedClips.filter { it.clip.track == track && tSec in it.start..it.end }
+            for (rc in trackClips) {
+                val inId = rc.clip.transition.cleanTransitionId()
+                val outId = rc.clip.transitionOut.cleanTransitionId()
+                if (inId != null) {
+                    val dur = (lookupDurationSec(inId) ?: rc.clip.transitionDuration).coerceAtLeast(0.12)
+                    val fadeLen = dur.coerceAtMost(rc.duration * 0.45)
+                    val localT = tSec - rc.start
+                    if (fadeLen > 0.05 && localT in 0.0..fadeLen) {
+                        val p = (0.5f + 0.5f * (localT / fadeLen).toFloat()).coerceIn(0f, 1f)
+                        return ActiveClipTransition(inId, dur, p, null, rc, track)
+                    }
+                }
+                if (outId != null) {
+                    val dur = (lookupDurationSec(outId) ?: rc.clip.transitionDuration).coerceAtLeast(0.12)
+                    val fadeLen = dur.coerceAtMost(rc.duration * 0.45)
+                    val rem = rc.end - tSec
+                    if (fadeLen > 0.05 && rem in 0.0..fadeLen) {
+                        val p = (0.5f * (1.0 - rem / fadeLen).toFloat()).coerceIn(0f, 0.5f)
+                        return ActiveClipTransition(outId, dur, p, rc, null, track)
+                    }
+                }
+            }
+        }
+        return null
+    }
+
     // ------------------------------------------------------------------ Auto-Keyframe & Retime
 
     const val KEYFRAME_SNAP_TOLERANCE_SEC = 0.08

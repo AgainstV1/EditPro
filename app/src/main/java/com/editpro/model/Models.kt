@@ -482,6 +482,51 @@ object TimelineEngine {
     }
 
     /**
+     * Moves a chunk of selected clips together by [deltaSec] horizontally (clamped so no selected
+     * clip goes below `0.0` or overlaps any non-selected clip on its track).
+     * Returns the updated clip list.
+     */
+    fun moveClipChunk(
+        allClips: List<TimelineClip>,
+        selectedIds: Set<String>,
+        deltaSec: Double,
+        assetsById: Map<String, MediaAsset>,
+        lockedTracks: Set<TimelineTrack> = emptySet()
+    ): List<TimelineClip> {
+        if (selectedIds.isEmpty() || !deltaSec.isFinite() || abs(deltaSec) < 1e-6) return allClips
+        val movable = allClips.filter { it.id in selectedIds && it.track !in lockedTracks }
+        if (movable.isEmpty()) return allClips
+        val movableIds = movable.map { it.id }.toSet()
+        val resolvedAll = starts(allClips, assetsById)
+        val nonSelected = resolvedAll.filter { it.clip.id !in movableIds }
+
+        // Clamp delta so earliest movable clip never crosses 0.0
+        var clampedDelta = deltaSec
+        val minStart = movable.minOf { it.startAt }
+        if (minStart + clampedDelta < 0.0) clampedDelta = -minStart
+
+        // Clamp delta so no movable clip overlaps a stationary clip on its same track
+        for (rc in resolvedAll.filter { it.clip.id in movableIds }) {
+            val others = nonSelected.filter { it.clip.track == rc.clip.track }
+            if (clampedDelta < 0.0) {
+                val leftWall = others.filter { it.end <= rc.start + 0.001 }.maxOfOrNull { it.end } ?: 0.0
+                val maxNeg = leftWall - rc.start
+                if (clampedDelta < maxNeg) clampedDelta = maxNeg
+            } else if (clampedDelta > 0.0) {
+                val rightWall = others.filter { it.start >= rc.end - 0.001 }.minOfOrNull { it.start }
+                if (rightWall != null) {
+                    val maxPos = rightWall - rc.end
+                    if (clampedDelta > maxPos) clampedDelta = maxPos
+                }
+            }
+        }
+        if (abs(clampedDelta) < 1e-6) return allClips
+        return allClips.map { c ->
+            if (c.id in movableIds) c.copy(startAt = max(0.0, c.startAt + clampedDelta)) else c
+        }
+    }
+
+    /**
      * Exact Newton-Raphson solver for cubic-bezier(x1, y1, x2, y2) velocity curves.
      */
     fun evalCubicBezier(t: Double, x1: Double, y1: Double, x2: Double, y2: Double): Double {

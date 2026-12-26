@@ -236,10 +236,10 @@ class ShaderProgram(private val externalOes: Boolean = false) {
                     col *= (1.0 - vig);
                 }
 
-                // Procedural film grain (mediump-safe hash, midtone-weighted)
+                // Procedural film grain anchored to clip UV space so it scales & moves with material
                 if (uGrain > 0.001) {
                     float seed = mod(uTime, 17.3) * 1.37;
-                    vec2 gCoord = floor(gl_FragCoord.xy * 0.75) + vec2(seed * 13.7, seed * 7.3);
+                    vec2 gCoord = floor(vTexCoord * vec2(960.0, 540.0)) + vec2(seed * 13.7, seed * 7.3);
                     vec3 p3 = fract(vec3(gCoord.xyx) * 0.1031);
                     p3 += dot(p3, p3.yzx + 33.33);
                     float n = fract((p3.x + p3.y) * p3.z);
