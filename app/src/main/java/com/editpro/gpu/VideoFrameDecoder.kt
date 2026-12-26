@@ -58,6 +58,7 @@ class VideoFrameDecoder(private val path: String) {
     private var lastDecodedPtsUs = Long.MIN_VALUE
     private var lastOutput: Bitmap? = null
     private var lastMaxWidth = 0
+    private var previousTargetUs = Long.MIN_VALUE
     /** True when the last [frameAt] result was an in-between frame still short of the target. */
     @Volatile
     var lastWasPartial: Boolean = false
@@ -139,9 +140,8 @@ class VideoFrameDecoder(private val path: String) {
 
             return try {
                 val anchorUs = if (lastDecodedPtsUs != Long.MIN_VALUE) lastDecodedPtsUs else lastRequestedUs
-                val needsSeek = anchorUs == Long.MIN_VALUE ||
-                    timeUs < anchorUs - FRAME_TOLERANCE_US ||
-                    timeUs - anchorUs > FORWARD_SEEK_THRESHOLD_US
+                val needsSeek = shouldSeek(timeUs, anchorUs, previousTargetUs)
+                previousTargetUs = timeUs
                 if (needsSeek) {
                     ex.seekTo(timeUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                     dec.flush()
@@ -342,6 +342,19 @@ class VideoFrameDecoder(private val path: String) {
     }
 
     companion object {
+        /**
+         * Seek when going backward, or when the *request* jumps far forward. Being far ahead of
+         * the decoder is not enough: while catching up from a keyframe it always is, and seeking
+         * again would restart from that same keyframe forever.
+         */
+        internal fun shouldSeek(timeUs: Long, anchorUs: Long, previousTargetUs: Long): Boolean {
+            if (anchorUs == Long.MIN_VALUE || timeUs < anchorUs - FRAME_TOLERANCE_US) return true
+            val farAhead = timeUs - anchorUs > FORWARD_SEEK_THRESHOLD_US
+            val jumped = previousTargetUs == Long.MIN_VALUE ||
+                timeUs - previousTargetUs > FORWARD_SEEK_THRESHOLD_US
+            return farAhead && jumped
+        }
+
         private const val FRAME_BUCKET_US = 11_000L
         private const val FRAME_TOLERANCE_US = 16_000L
         private const val FORWARD_SEEK_THRESHOLD_US = 3_000_000L
