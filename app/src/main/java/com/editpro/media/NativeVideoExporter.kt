@@ -421,7 +421,11 @@ object NativeVideoExporter {
                     canvas.drawRect(-width / 2f, -height / 2f, width / 2f, height / 2f, layerPaint)
                 }
                 AssetKind.IMAGE -> {
-                    val bmp = bitmapCache[asset.id]
+                    val bmp = if (asset.localPath != null && com.editpro.media.AnimatedGifCache.isGifPath(asset.localPath)) {
+                        com.editpro.media.AnimatedGifCache.frameAt(asset.localPath, c.trimIn + localT * c.speed, max(width, height))
+                    } else {
+                        bitmapCache[asset.id]
+                    }
                     if (bmp != null) {
                         drawContainedBitmap(canvas, bmp, width, height, layerPaint)
                     }

@@ -122,6 +122,9 @@ data class EditorUiState(
     val lastLoudnessReadout: String = "",
     val thumbnailVersion: Int = 0,
     val textEditRequestToken: Int = 0,
+    val selectedClipIds: Set<String> = emptySet(),
+    val activeTransitionEdge: String = "in", // "in" | "out"
+    val openEffectsRequestToken: Int = 0,
     // Selected keyframe state (for timeline diamond highlight + right-panel inspector)
     val selectedKeyframeKind: String = "motion", // "motion" | "volume"
     val selectedKeyframeIndex: Int? = null,
@@ -134,6 +137,8 @@ data class EditorUiState(
         TimelineEngine.starts(clips, assetsById)
     }
     val selectedClip: TimelineClip? get() = clips.find { it.id == selectedClipId }
+    val effectiveSelectedClipIds: Set<String>
+        get() = if (selectedClipIds.isNotEmpty()) selectedClipIds else listOfNotNull(selectedClipId).toSet()
     val playheadResolved: List<ResolvedClip>
         get() = resolvedClips.filter { playheadSec >= it.start && playheadSec <= it.end }
     val activeLook: EffectDefinition?
@@ -272,22 +277,66 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _ui.value = _ui.value.copy(activeLookId = id)
     }
 
-    fun setTransition(id: String?) {
-        _ui.value = _ui.value.copy(
-            activeTransitionId = id,
-            activeSimpleTransitionId = if (id != null) null else _ui.value.activeSimpleTransitionId
+    fun setTransitionEdge(edge: String) {
+        _ui.value = _ui.value.copy(activeTransitionEdge = if (edge == "out") "out" else "in")
+    }
+
+    fun openEffectsForClipEdge(clipId: String, edge: String) {
+        val s = _ui.value
+        val normEdge = if (edge == "out") "out" else "in"
+        val clip = s.clips.find { it.id == clipId }
+        val defaultKind = if (clip?.track?.isAudio == true) "volume" else "motion"
+        _ui.value = s.copy(
+            selectedClipId = clipId,
+            selectedClipIds = setOf(clipId),
+            selectedKeyframeKind = defaultKind,
+            selectedKeyframeIndex = null,
+            selectedVolumeKeyframeIndex = null,
+            activeTransitionEdge = normEdge,
+            openEffectsRequestToken = s.openEffectsRequestToken + 1
         )
-        if (id != null) {
-            val fx = _ui.value.activeTransition
-            if (fx != null) {
-                jumpPlayheadToNearestCutIfFar(fx.durationSec)
-                toast("${fx.name} · %.1fs".format(fx.durationSec))
+    }
+
+    private fun applyTransitionToSelected(id: String?, durationSec: Double?, label: String?) {
+        val s = _ui.value
+        val targets = s.effectiveSelectedClipIds
+        if (targets.isEmpty()) {
+            toast("Select a clip or double-click a pull tag")
+            return
+        }
+        val edge = s.activeTransitionEdge
+        val cleanId = id ?: "none"
+        snap(if (id == null) "Clear Transition" else "Transition ${label ?: id}")
+        _ui.value = s.copy(
+            // Clear legacy global transition fields so only the targeted clip(s) receive it.
+            activeTransitionId = null,
+            activeSimpleTransitionId = null,
+            clips = s.clips.map { c ->
+                if (c.id !in targets || s.trackStates[c.track]?.locked == true) c
+                else {
+                    val dur = durationSec?.coerceAtLeast(0.12) ?: c.transitionDuration
+                    if (edge == "out") c.copy(transitionOut = cleanId, transitionDuration = dur)
+                    else c.copy(transition = cleanId, transitionDuration = dur)
+                }
             }
+        )
+        recalc()
+        if (id != null) {
+            val edgeTag = if (edge == "out") "OUT" else "IN"
+            val suffix = if (targets.size > 1) " (${targets.size} clips)" else ""
+            toast("${label ?: id} · $edgeTag$suffix")
+        } else {
+            toast("Transition cleared")
         }
     }
 
+    fun setTransition(id: String?) {
+        val fx = if (id != null) _ui.value.effects.firstOrNull { it.id == id && it.kind == EffectKind.TRANSITION } else null
+        applyTransitionToSelected(id, fx?.durationSec, fx?.name)
+    }
+
     /**
-     * Writes a keyframe preset into the selected clip. The clip's existing keyframes are replaced,
+     * Writes a keyframe preset into the selected clip(s). The clip's existing keyframes are replaced,
      * because a preset is a complete animation for the clip rather than a layer on top of one.
      */
     fun applyKeyframePreset(preset: com.editpro.presets.KeyframePreset) {
@@ -331,17 +380,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setSimpleTransition(id: String?) {
-        _ui.value = _ui.value.copy(
-            activeSimpleTransitionId = id,
-            activeTransitionId = if (id != null) null else _ui.value.activeTransitionId
-        )
-        if (id != null) {
-            val tr = _ui.value.activeSimpleTransition
-            if (tr != null) {
-                jumpPlayheadToNearestCutIfFar(tr.durationSec)
-                toast("${tr.label} · %.1fs".format(tr.durationSec))
-            }
-        }
+        val tr = if (id != null) _ui.value.simpleTransitions.firstOrNull { it.id == id } else null
+        applyTransitionToSelected(id, tr?.durationSec, tr?.label)
     }
 
     private fun jumpPlayheadToNearestCutIfFar(durationSec: Double) {
@@ -1062,21 +1102,40 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun select(id: String?) {
         val s = _ui.value
-        if (id == s.selectedClipId) return
+        val newSet = if (id != null) setOf(id) else emptySet()
+        if (id == s.selectedClipId && newSet == s.selectedClipIds) return
         val newClip = s.clips.find { it.id == id }
         val defaultKind = if (newClip?.track?.isAudio == true) "volume" else "motion"
         _ui.value = s.copy(
             selectedClipId = id,
+            selectedClipIds = newSet,
             selectedKeyframeKind = defaultKind,
             selectedKeyframeIndex = null,
             selectedVolumeKeyframeIndex = null
         )
     }
 
+    fun selectChunk(ids: Set<String>) {
+        val s = _ui.value
+        val valid = ids.filter { id -> s.clips.any { it.id == id } }.toSet()
+        if (valid == s.selectedClipIds && valid.firstOrNull() == s.selectedClipId) return
+        val primary = s.selectedClipId?.takeIf { it in valid } ?: valid.firstOrNull()
+        _ui.value = s.copy(
+            selectedClipId = primary,
+            selectedClipIds = valid,
+            selectedKeyframeIndex = null,
+            selectedVolumeKeyframeIndex = null
+        )
+    }
+
     fun updateSelected(mutate: (TimelineClip) -> TimelineClip) {
-        val id = _ui.value.selectedClipId ?: return
-        _ui.value = _ui.value.copy(
-            clips = _ui.value.clips.map { if (it.id == id) mutate(it) else it }
+        val s = _ui.value
+        val targets = s.effectiveSelectedClipIds
+        if (targets.isEmpty()) return
+        _ui.value = s.copy(
+            clips = s.clips.map { c ->
+                if (c.id in targets && s.trackStates[c.track]?.locked != true) mutate(c) else c
+            }
         )
         recalc()
     }
@@ -1086,22 +1145,28 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
      * - If the clip has no keyframes, updates the base clip properties directly.
      * - If keyframes are active (stopwatch ON), updates an existing keyframe near the
      *   playhead or inserts a new keyframe at `playheadSec - clip.startAt`.
+     * Applied to every clip in the active selection chunk.
      */
     fun updateAnimatedProperty(
         mutateClip: (TimelineClip) -> TimelineClip,
         mutateKeyframe: (com.editpro.model.Keyframe) -> com.editpro.model.Keyframe
     ) {
         val s = _ui.value
-        val clip = s.selectedClip ?: return
-        if (s.trackStates[clip.track]?.locked == true) return
-        val updated = PremiereEditOps.applyAutoKeyframe(
-            clip = clip,
-            playheadSec = _playhead.value,
-            assetsById = s.assetsById,
-            mutateClip = mutateClip,
-            mutateKeyframe = mutateKeyframe
+        val targets = s.effectiveSelectedClipIds
+        if (targets.isEmpty()) return
+        _ui.value = s.copy(
+            clips = s.clips.map { c ->
+                if (c.id !in targets || s.trackStates[c.track]?.locked == true) c
+                else PremiereEditOps.applyAutoKeyframe(
+                    clip = c,
+                    playheadSec = _playhead.value,
+                    assetsById = s.assetsById,
+                    mutateClip = mutateClip,
+                    mutateKeyframe = mutateKeyframe
+                )
+            }
         )
-        updateSelected { updated }
+        recalc()
     }
 
     fun retimeKeyframe(index: Int, newLocalTimeSec: Double) {
@@ -1444,11 +1509,36 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    fun moveClip(id: String, track: TimelineTrack, startAt: Double, scalePxPerSec: Double = 42.0) {
+    fun moveClip(
+        id: String,
+        track: TimelineTrack,
+        startAt: Double,
+        scalePxPerSec: Double = 42.0,
+        disableSnap: Boolean = false
+    ) {
         val s = _ui.value
-        if (s.trackStates[track]?.locked == true) return
         val moved = s.clips.find { it.id == id } ?: return
         if (s.trackStates[moved.track]?.locked == true) return
+
+        val chunkIds = s.effectiveSelectedClipIds
+        if (chunkIds.size > 1 && id in chunkIds) {
+            val delta = max(0.0, startAt) - moved.startAt
+            val lockedTracks = s.trackStates.filterValues { it.locked }.keys
+            val nextClips = TimelineEngine.moveClipChunk(
+                allClips = s.clips,
+                selectedIds = chunkIds,
+                deltaSec = delta,
+                assetsById = s.assetsById,
+                lockedTracks = lockedTracks
+            )
+            if (nextClips !== s.clips) {
+                _ui.value = s.copy(clips = nextClips)
+                recalc()
+            }
+            return
+        }
+
+        if (s.trackStates[track]?.locked == true) return
         val dur = TimelineEngine.clipDuration(moved, s.assetsById)
         val resolved = TimelineEngine.resolveTimelineStart(
             desired = max(0.0, startAt),
@@ -1460,7 +1550,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             allClips = s.clips,
             assetsById = s.assetsById,
             playhead = s.playheadSec,
-            magneticSnap = s.snapEnabled
+            magneticSnap = s.snapEnabled && !disableSnap
         )
         _ui.value = s.copy(
             clips = s.clips.map { if (it.id == id) it.copy(track = track, startAt = resolved) else it }
@@ -1709,19 +1799,24 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteSelected() {
         val s = _ui.value
-        val clip = s.selectedClip ?: return
-        if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
-        val removeIds = if (s.linkedSelection) {
-            PremiereEditOps.linkedClipIds(clip, s.clips, s.assetsById)
+        val targets = s.effectiveSelectedClipIds
+        if (targets.isEmpty()) return
+        val baseClips = s.clips.filter { it.id in targets && s.trackStates[it.track]?.locked != true }
+        if (baseClips.isEmpty()) { toast("Track is locked"); return }
+        val removeIds = if (s.linkedSelection && baseClips.size == 1) {
+            PremiereEditOps.linkedClipIds(baseClips.first(), s.clips, s.assetsById)
                 .filter { id ->
                     val tr = s.clips.find { it.id == id }?.track
                     tr != null && s.trackStates[tr]?.locked != true
                 }.toSet()
-        } else setOf(clip.id)
+        } else {
+            baseClips.map { it.id }.toSet()
+        }
         snap()
         _ui.value = s.copy(
             clips = s.clips.filterNot { it.id in removeIds },
             selectedClipId = null,
+            selectedClipIds = emptySet(),
             fontIdByClipId = s.fontIdByClipId - removeIds,
             textStyleByClipId = s.textStyleByClipId - removeIds,
             textLaneByClipId = s.textLaneByClipId - removeIds,
@@ -1732,42 +1827,53 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun duplicateSelected() {
         val s = _ui.value
-        val clip = s.selectedClip ?: return
-        if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
+        val targets = s.effectiveSelectedClipIds
+        val sourceClips = s.clips.filter { it.id in targets && s.trackStates[it.track]?.locked != true }
+        if (sourceClips.isEmpty()) {
+            if (targets.isNotEmpty()) toast("Track is locked")
+            return
+        }
         snap()
-        val resolved = s.resolvedClips.find { it.clip.id == clip.id }
-        val dur = TimelineEngine.clipDuration(clip, s.assetsById)
-        val lane = s.textLaneByClipId[clip.id] ?: 0
-        val collisionClips = if (clip.track == TimelineTrack.TEXT) {
-            s.clips.filter { it.track == TimelineTrack.TEXT && (s.textLaneByClipId[it.id] ?: 0) == lane }
-        } else s.clips
-        val start = TimelineEngine.resolveTimelineStart(
-            desired = resolved?.end ?: clip.startAt,
-            duration = dur,
-            track = clip.track,
-            clipId = "",
-            scalePxPerSec = 42.0,
-            direction = 1.0,
-            allClips = collisionClips,
-            assetsById = s.assetsById,
-            playhead = s.playheadSec,
-            magneticSnap = false
-        )
-        val copy = clip.copy(id = generateUid(), startAt = start)
+        val workingClips = s.clips.toMutableList()
         val fontMap = s.fontIdByClipId.toMutableMap()
         val styleMap = s.textStyleByClipId.toMutableMap()
         val laneMap = s.textLaneByClipId.toMutableMap()
         val adjSet = s.adjustmentClipIds.toMutableSet()
-        copyClipSidecarMeta(clip.id, copy.id, fontMap, styleMap, laneMap, adjSet)
+        val createdIds = mutableSetOf<String>()
+        var jumpedLayer = false
+
+        for (clip in sourceClips.sortedBy { it.startAt }) {
+            val (targetTrack, start, targetLane) = PremiereEditOps.chooseDuplicateTrackAndStart(
+                clip = clip,
+                allClips = workingClips,
+                assetsById = s.assetsById,
+                textLaneByClipId = laneMap,
+                trackStates = s.trackStates
+            )
+            if (targetTrack != clip.track || (clip.track == TimelineTrack.TEXT && targetLane != (laneMap[clip.id] ?: 0))) {
+                jumpedLayer = true
+            }
+            val copy = clip.copy(id = generateUid(), track = targetTrack, startAt = start)
+            copyClipSidecarMeta(clip.id, copy.id, fontMap, styleMap, laneMap, adjSet)
+            if (copy.track == TimelineTrack.TEXT) {
+                laneMap[copy.id] = targetLane
+            }
+            workingClips.add(copy)
+            createdIds.add(copy.id)
+        }
+
         _ui.value = s.copy(
-            clips = s.clips + copy,
-            selectedClipId = copy.id,
+            clips = workingClips,
+            selectedClipId = createdIds.firstOrNull(),
+            selectedClipIds = createdIds,
             fontIdByClipId = fontMap,
             textStyleByClipId = styleMap,
             textLaneByClipId = laneMap,
             adjustmentClipIds = adjSet
         )
         recalc()
+        if (createdIds.size > 1) toast("Duplicated ${createdIds.size} clips")
+        else if (jumpedLayer) toast("Duplicated onto upper layer")
     }
 
     private data class ClipboardClipMeta(
@@ -2560,7 +2666,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         fontIdByClipId = cur.fontIdByClipId,
                         customFonts = cur.customFonts,
                         textStyleByClipId = gpuTextStyles,
-                        adjustmentClipIds = cur.adjustmentClipIds
+                        adjustmentClipIds = cur.adjustmentClipIds,
+                        effects = cur.effects,
+                        simpleTransitions = cur.simpleTransitions
                     ) { pct, status ->
                         _ui.value = _ui.value.copy(exportProgress = pct, exportStatus = status)
                     }

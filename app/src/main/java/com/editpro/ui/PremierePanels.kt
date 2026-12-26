@@ -9,9 +9,13 @@ import androidx.compose.ui.draganddrop.mimeTypes
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -320,9 +324,68 @@ fun PrProjectBinPanel(
 
     // Accept files dragged in from another app (split screen / desktop mode).
     val activity = LocalContext.current as? Activity
+    val appContext = LocalContext.current.applicationContext
     val vm: EditorViewModel = viewModel()
     val dropBin by rememberUpdatedState(activeImportBin)
     var dropHover by remember { mutableStateOf(false) }
+
+    // Managed audio preview player for imported audio assets in the Project Bin
+    var playingAudioId by remember { mutableStateOf<String?>(null) }
+    var previewPlayer by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
+    fun stopAudioPreview() {
+        runCatching { previewPlayer?.stop() }
+        runCatching { previewPlayer?.release() }
+        previewPlayer = null
+        playingAudioId = null
+    }
+    fun toggleAudioPreview(asset: MediaAsset) {
+        if (playingAudioId == asset.id) {
+            stopAudioPreview()
+            return
+        }
+        stopAudioPreview()
+        val path = asset.localPath
+        val uriStr = asset.uriString
+        val hasLocalFile = !path.isNullOrBlank() && java.io.File(path).isFile
+        if (!hasLocalFile && uriStr.isNullOrBlank()) return
+        val mp = runCatching {
+            android.media.MediaPlayer().apply {
+                if (hasLocalFile) {
+                    setDataSource(path)
+                } else {
+                    setDataSource(appContext, android.net.Uri.parse(uriStr))
+                }
+                setOnCompletionListener {
+                    if (previewPlayer === it) {
+                        previewPlayer = null
+                        playingAudioId = null
+                    }
+                    runCatching { it.release() }
+                }
+                setOnPreparedListener {
+                    if (previewPlayer !== it) {
+                        runCatching { it.release() }
+                        return@setOnPreparedListener
+                    }
+                    playingAudioId = asset.id
+                    it.start()
+                }
+                setOnErrorListener { p, _, _ ->
+                    if (previewPlayer === p) {
+                        previewPlayer = null
+                        playingAudioId = null
+                    }
+                    runCatching { p.release() }
+                    true
+                }
+                prepareAsync()
+            }
+        }.getOrNull()
+        previewPlayer = mp
+    }
+    DisposableEffect(Unit) {
+        onDispose { stopAudioPreview() }
+    }
     // requestDragAndDropPermissions returns an object that must stay referenced: the grant is
     // released when it is collected, which can happen before the async import reads the URIs.
     var heldPermissions by remember { mutableStateOf<android.view.DragAndDropPermissions?>(null) }
@@ -528,8 +591,70 @@ fun PrProjectBinPanel(
                                     } else swatch.copy(alpha = 0.25f)
                                 )
                         ) {
+                            // Real thumbnail for imported video / image / GIF
+                            if (asset.kind == AssetKind.VIDEO || asset.kind == AssetKind.IMAGE) {
+                                val thumbPath = asset.filmstripPaths.firstOrNull()
+                                    ?: asset.localPath?.takeIf { asset.kind == AssetKind.IMAGE }
+                                if (!thumbPath.isNullOrBlank()) {
+                                    var thumbImg by remember(thumbPath) { mutableStateOf(TimelineThumbCache.get(thumbPath)) }
+                                    LaunchedEffect(thumbPath) {
+                                        if (thumbImg == null) {
+                                            thumbImg = withContext(Dispatchers.IO) { TimelineThumbCache.decodeAndPut(thumbPath) }
+                                        }
+                                    }
+                                    thumbImg?.let { img ->
+                                        Image(
+                                            bitmap = img,
+                                            contentDescription = asset.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                            } else if (asset.kind == AssetKind.AUDIO) {
+                                // Mini waveform preview for imported audio
+                                val peaks = state.waveformPeaksByAssetId[asset.id]?.takeIf { it.isNotEmpty() }
+                                    ?: asset.waveformPeaks
+                                Canvas(Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 10.dp)) {
+                                    val midY = size.height / 2f
+                                    if (peaks.isEmpty()) {
+                                        drawLine(swatch.copy(alpha = 0.55f), Offset(0f, midY), Offset(size.width, midY), 1.5f)
+                                    } else {
+                                        val bars = minOf(32, peaks.size)
+                                        val step = size.width / bars.coerceAtLeast(1)
+                                        for (i in 0 until bars) {
+                                            val amp = peaks[(i * peaks.size / bars).coerceIn(0, peaks.lastIndex)].coerceIn(0.08f, 1f)
+                                            val bh = amp * size.height * 0.9f
+                                            drawLine(
+                                                color = swatch.copy(alpha = 0.85f),
+                                                start = Offset(i * step + step * 0.5f, midY - bh / 2f),
+                                                end = Offset(i * step + step * 0.5f, midY + bh / 2f),
+                                                strokeWidth = maxOf(1.2f, step * 0.6f)
+                                            )
+                                        }
+                                    }
+                                }
+                                val isPlayingThis = playingAudioId == asset.id
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .align(Alignment.Center)
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isPlayingThis) PrTheme.BlueBright else Color(0xCC000000))
+                                        .border(0.75.dp, Color(0xAAFFFFFF), CircleShape)
+                                        .clickable { toggleAudioPreview(asset) }
+                                ) {
+                                    Text(
+                                        if (isPlayingThis) "■" else "▶",
+                                        color = Color.White,
+                                        fontSize = if (isPlayingThis) 9.sp else 10.sp
+                                    )
+                                }
+                            }
                             Text(
-                                asset.kind.name.take(3),
+                                if (asset.kind == AssetKind.IMAGE && com.editpro.media.AnimatedGifCache.isGifPath(asset.localPath ?: asset.name)) "GIF"
+                                else asset.kind.name.take(3),
                                 color = swatch,
                                 fontSize = 8.5.sp,
                                 fontWeight = FontWeight.Bold,
@@ -651,7 +776,52 @@ fun PrProjectBinPanel(
                         ) {
                             Text("⋮⋮", color = PrTheme.TextDim, fontSize = 9.5.sp)
                         }
-                        Box(Modifier.size(7.dp).clip(RoundedCornerShape(1.dp)).background(swatch))
+                        if (asset.kind == AssetKind.VIDEO || asset.kind == AssetKind.IMAGE) {
+                            val thumbPath = asset.filmstripPaths.firstOrNull()
+                                ?: asset.localPath?.takeIf { asset.kind == AssetKind.IMAGE }
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp, 18.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(swatch.copy(alpha = 0.25f))
+                            ) {
+                                if (!thumbPath.isNullOrBlank()) {
+                                    var thumbImg by remember(thumbPath) { mutableStateOf(TimelineThumbCache.get(thumbPath)) }
+                                    LaunchedEffect(thumbPath) {
+                                        if (thumbImg == null) {
+                                            thumbImg = withContext(Dispatchers.IO) { TimelineThumbCache.decodeAndPut(thumbPath) }
+                                        }
+                                    }
+                                    thumbImg?.let { img ->
+                                        Image(
+                                            bitmap = img,
+                                            contentDescription = asset.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (asset.kind == AssetKind.AUDIO) {
+                            val isPlayingThis = playingAudioId == asset.id
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isPlayingThis) PrTheme.BlueBright else swatch.copy(alpha = 0.28f))
+                                    .border(0.75.dp, swatch, CircleShape)
+                                    .clickable { toggleAudioPreview(asset) }
+                            ) {
+                                Text(
+                                    if (isPlayingThis) "■" else "▶",
+                                    color = Color.White,
+                                    fontSize = 8.sp
+                                )
+                            }
+                        } else {
+                            Box(Modifier.size(7.dp).clip(RoundedCornerShape(1.dp)).background(swatch))
+                        }
                         Spacer(Modifier.width(6.dp))
                         Text(
                             asset.name,
@@ -1426,11 +1596,37 @@ fun PrEffectsPanel(
                 }
             }
 
+            val selClip = state.selectedClip
+            val selCount = state.effectiveSelectedClipIds.size
+            val isOutEdge = state.activeTransitionEdge == "out"
+            val activeClipTransitionId = selClip?.let { if (isOutEdge) it.transitionOut else it.transition }
+                ?.takeIf { it.isNotBlank() && !it.equals("none", ignoreCase = true) }
+
             PrAccordionSection(title = "2D Transitions", defaultOpen = true) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp)
+                ) {
+                    Text(
+                        when {
+                            selCount > 1 -> "$selCount clips"
+                            selClip != null -> selClip.label
+                            else -> "No clip"
+                        },
+                        color = PrTheme.TextMuted,
+                        fontSize = 8.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    PrToggleChip("IN", active = !isOutEdge, activeColor = PrTheme.Blue) { vm.setTransitionEdge("in") }
+                    PrToggleChip("OUT", active = isOutEdge, activeColor = PrTheme.Blue) { vm.setTransitionEdge("out") }
+                }
                 PrEffectListItem(
                     name = "None",
                     meta = "Cut",
-                    active = state.activeSimpleTransitionId == null,
+                    active = activeClipTransitionId == null,
                     onClick = { vm.setSimpleTransition(null) }
                 )
                 simpleTrs.forEach { tr ->
@@ -1438,7 +1634,7 @@ fun PrEffectsPanel(
                     PrEffectListItem(
                         name = tr.label,
                         meta = "${tr.kind.name.lowercase()} · ${tr.durationSec}s",
-                        active = state.activeSimpleTransitionId == tr.id,
+                        active = activeClipTransitionId == tr.id,
                         onDelete = if (isImported) ({ vm.deleteImportedTransition(tr.id) }) else null,
                         onClick = { vm.setSimpleTransition(tr.id) }
                     )
@@ -1468,7 +1664,7 @@ fun PrEffectsPanel(
                 PrEffectListItem(
                     name = "None",
                     meta = "Cut",
-                    active = state.activeTransitionId == null,
+                    active = activeClipTransitionId == null,
                     onClick = { vm.setTransition(null) }
                 )
                 transitions.forEach { fx ->
@@ -1476,7 +1672,7 @@ fun PrEffectsPanel(
                     PrEffectListItem(
                         name = fx.name,
                         meta = "${fx.primitive?.name ?: "3D"} · ${fx.durationSec}s",
-                        active = state.activeTransitionId == fx.id,
+                        active = activeClipTransitionId == fx.id,
                         onDelete = if (isImported) ({ vm.deleteImportedEffect(fx.id) }) else null,
                         onClick = { vm.setTransition(fx.id) }
                     )

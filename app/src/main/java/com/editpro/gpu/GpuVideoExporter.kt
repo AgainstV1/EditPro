@@ -72,6 +72,8 @@ object GpuVideoExporter {
         customFonts: List<com.editpro.fonts.EditorFont> = emptyList(),
         textStyleByClipId: Map<String, TextBgStyle> = emptyMap(),
         adjustmentClipIds: Set<String> = emptySet(),
+        effects: List<EffectDefinition> = emptyList(),
+        simpleTransitions: List<SimpleTransition> = emptyList(),
         onProgress: (Int, String) -> Unit
     ): ExportResult {
         val executor = Executors.newSingleThreadExecutor { r ->
@@ -381,6 +383,10 @@ object GpuVideoExporter {
             fun fetch(rc: ResolvedClip, tSec: Double): Bitmap? {
                 val asset = rc.clip.assetId?.let { assetsById[it] } ?: return null
                 val path = asset.localPath
+                if (asset.kind == AssetKind.IMAGE && path != null && com.editpro.media.AnimatedGifCache.isGifPath(path)) {
+                    val localT = (tSec - rc.start).coerceAtLeast(0.0)
+                    com.editpro.media.AnimatedGifCache.frameAt(path, rc.clip.trimIn + localT * rc.clip.speed, maxSide)?.let { return it }
+                }
                 if (asset.kind == AssetKind.VIDEO && path != null) {
                     val localT = (tSec - rc.start).coerceAtLeast(0.0)
                     val targetUs = max(0L, ((rc.clip.trimIn + localT * rc.clip.speed) * 1_000_000.0).toLong())
@@ -389,9 +395,12 @@ object GpuVideoExporter {
                 return fetchFrameWithFallback(rc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip, videoDecoders)
             }
 
-            fun drawOverlaysAt(tSec: Double, allActive: List<ResolvedClip>) {
+            val trEffectMap = effects.filter { it.kind == com.editpro.effects.EffectKind.TRANSITION }.associateBy { it.id }
+            val simpleTrMap = simpleTransitions.associateBy { it.id }
+
+            fun drawOverlaysAt(tSec: Double, allActive: List<ResolvedClip>, excludeIds: Set<String> = emptySet()) {
                 val overlayLayers = allActive
-                    .filter { it.clip.track != TimelineTrack.VIDEO && it.clip.id !in adjustmentClipIds }
+                    .filter { it.clip.track != TimelineTrack.VIDEO && it.clip.id !in adjustmentClipIds && it.clip.id !in excludeIds }
                 for (rc in overlayLayers) {
                     val asset = rc.clip.assetId?.let { assetsById[it] } ?: continue
                     val localT = tSec - rc.start
@@ -450,95 +459,72 @@ object GpuVideoExporter {
                     minTrackOrdinal = TimelineTrack.VIDEO.ordinal
                 )
 
-                val transitionDur = activeTransition?.durationSec ?: activeSimpleTransition?.durationSec ?: 0.0
-                val transitionPair = if (transitionDur > 0.0) {
-                    findTransitionAt(primaryVisuals, tSec, transitionDur)
-                } else null
+                val activePerClip = com.editpro.viewmodel.PremiereEditOps.resolveClipTransitionAt(
+                    resolvedClips = started.filter { it.clip.id !in adjustmentClipIds },
+                    tSec = tSec,
+                    trackStates = trackStates,
+                    lookupDurationSec = { id -> trEffectMap[id]?.durationSec ?: simpleTrMap[id]?.durationSec }
+                )
 
-                if (transitionPair != null && activeTransition != null) {
-                    val (outgoingRc, incomingRc, progress) = transitionPair
-                    val outBmp = fetch(outgoingRc, tSec)
-                    val inBmp = fetch(incomingRc, tSec)
-                    val outAnim = TimelineEngine.animatedProps(outgoingRc.clip, tSec - outgoingRc.start)
+                val perClip3d = activePerClip?.let { trEffectMap[it.transitionId] }
+                val perClipSimple = activePerClip?.let { simpleTrMap[it.transitionId] }
+
+                if (activePerClip != null && (perClip3d != null || perClipSimple != null)) {
+                    val outRc = activePerClip.outgoing
+                    val inRc = activePerClip.incoming
+                    val outBmp = outRc?.let { fetch(it, tSec) }
+                    val inBmp = inRc?.let { fetch(it, tSec) }
+                    val refRc = outRc ?: inRc!!
+                    val refAnim = TimelineEngine.animatedProps(refRc.clip, (tSec - refRc.start).coerceAtLeast(0.0))
+                    val inAnim = inRc?.let { TimelineEngine.animatedProps(it.clip, (tSec - it.start).coerceAtLeast(0.0)) } ?: refAnim
+                    val refSc = (refAnim.scale / 100.0).toFloat()
+                    val inSc = (inAnim.scale / 100.0).toFloat()
                     val grade = GpuMath.applyAdjustmentIfPresent(
-                        GpuMath.resolveGrade(outAnim.filters, activeLook, outAnim.opacity, timeSec = tSec),
+                        GpuMath.resolveGrade(refAnim.filters, activeLook, refAnim.opacity, timeSec = tSec),
                         primaryAdj
                     )
-                    renderer.drawTransition(
-                        viewportW = width,
-                        viewportH = height,
-                        transition = activeTransition,
-                        rawProgress = progress,
-                        outgoing = outBmp,
-                        incoming = inBmp,
-                        grade = grade
-                    )
+                    if (perClip3d != null) {
+                        renderer.drawTransition(
+                            viewportW = width,
+                            viewportH = height,
+                            transition = perClip3d,
+                            rawProgress = activePerClip.progress,
+                            outgoing = outBmp,
+                            incoming = inBmp,
+                            grade = grade,
+                            tx = (refAnim.x / 100.0).toFloat(),
+                            ty = (refAnim.y / 100.0).toFloat(),
+                            rotZDeg = refAnim.rotation.toFloat(),
+                            scaleX = refSc * (if (refRc.clip.flipH) -1f else 1f),
+                            scaleY = refSc * (if (refRc.clip.flipV) -1f else 1f)
+                        )
+                    } else if (perClipSimple != null) {
+                        renderer.drawSimpleTransition(
+                            viewportW = width,
+                            viewportH = height,
+                            transition = perClipSimple,
+                            rawProgress = activePerClip.progress,
+                            outgoing = outBmp,
+                            incoming = inBmp,
+                            grade = grade,
+                            tx = (refAnim.x / 100.0).toFloat(),
+                            ty = (refAnim.y / 100.0).toFloat(),
+                            rotZDeg = refAnim.rotation.toFloat(),
+                            scaleX = refSc * (if (refRc.clip.flipH) -1f else 1f),
+                            scaleY = refSc * (if (refRc.clip.flipV) -1f else 1f),
+                            inTx = (inAnim.x / 100.0).toFloat(),
+                            inTy = (inAnim.y / 100.0).toFloat(),
+                            inRotZDeg = inAnim.rotation.toFloat(),
+                            inScaleX = inSc * (if ((inRc ?: refRc).clip.flipH) -1f else 1f),
+                            inScaleY = inSc * (if ((inRc ?: refRc).clip.flipV) -1f else 1f)
+                        )
+                    }
                     if (outBmp != null || inBmp != null) renderedVisualDraws++
-                    drawOverlaysAt(tSec, allActive)
-                } else if (transitionPair != null && activeSimpleTransition != null) {
-                    val (outgoingRc, incomingRc, progress) = transitionPair
-                    val outBmp = fetch(outgoingRc, tSec)
-                    val inBmp = fetch(incomingRc, tSec)
-                    val outAnim = TimelineEngine.animatedProps(outgoingRc.clip, tSec - outgoingRc.start)
-                    val grade = GpuMath.applyAdjustmentIfPresent(
-                        GpuMath.resolveGrade(outAnim.filters, activeLook, outAnim.opacity, timeSec = tSec),
-                        primaryAdj
-                    )
-                    renderer.drawSimpleTransition(
-                        viewportW = width,
-                        viewportH = height,
-                        transition = activeSimpleTransition,
-                        rawProgress = progress,
-                        outgoing = outBmp,
-                        incoming = inBmp,
-                        grade = grade
-                    )
-                    if (outBmp != null || inBmp != null) renderedVisualDraws++
-                    drawOverlaysAt(tSec, allActive)
+                    val exIds = listOfNotNull(outRc?.clip?.id, inRc?.clip?.id).toSet()
+                    drawOverlaysAt(tSec, allActive, exIds)
                 } else {
                     val layers = allActive.filter { it.clip.id !in adjustmentClipIds }
-                    val simpleFade = activeSimpleTransition?.takeIf { layers.size == 1 && it.fadesEdges }
-                    if (simpleFade != null) {
-                        val solo = layers.first()
-                        val fadeLen = simpleFade.durationSec.coerceAtMost(solo.duration * 0.45)
-                        val localT = tSec - solo.start
-                        val rem = solo.end - tSec
-                        val bmp = fetch(solo, tSec)
-                        val anim = TimelineEngine.animatedProps(solo.clip, localT.coerceAtLeast(0.0))
-                        val soloAdj = GpuMath.resolveActiveAdjustment(
-                            activeLayers = allActive,
-                            adjustmentClipIds = adjustmentClipIds,
-                            tSec = tSec,
-                            minTrackOrdinal = solo.clip.track.ordinal
-                        )
-                        val grade = GpuMath.applyAdjustmentIfPresent(
-                            GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity, timeSec = tSec),
-                            soloAdj
-                        )
-                        if (fadeLen > 0.05 && localT in 0.0..fadeLen) {
-                            val p = (0.5f + 0.5f * (localT / fadeLen).toFloat()).coerceIn(0f, 1f)
-                            renderer.drawSimpleTransition(width, height, simpleFade, p, null, bmp, grade)
-                            if (bmp != null) renderedVisualDraws++
-                        } else if (fadeLen > 0.05 && rem in 0.0..fadeLen) {
-                            val p = (0.5f * (1.0 - rem / fadeLen).toFloat()).coerceIn(0f, 0.5f)
-                            renderer.drawSimpleTransition(width, height, simpleFade, p, bmp, null, grade)
-                            if (bmp != null) renderedVisualDraws++
-                        } else if (bmp != null) {
-                            val sc = (anim.scale / 100.0).toFloat()
-                            renderer.drawClip(
-                                viewportW = width,
-                                viewportH = height,
-                                bitmap = bmp,
-                                tx = (anim.x / 100.0).toFloat(),
-                                ty = (anim.y / 100.0).toFloat(),
-                                rotZDeg = anim.rotation.toFloat(),
-                                scaleX = sc * (if (solo.clip.flipH) -1f else 1f),
-                                scaleY = sc * (if (solo.clip.flipV) -1f else 1f),
-                                grade = grade
-                            )
-                            renderedVisualDraws++
-                        }
-                    } else for (rc in layers) {
+                    for (rc in layers) {
                         val asset = rc.clip.assetId?.let { assetsById[it] } ?: continue
                         val localT = tSec - rc.start
                         val anim = TimelineEngine.animatedProps(rc.clip, localT)

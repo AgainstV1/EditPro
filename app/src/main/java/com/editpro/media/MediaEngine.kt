@@ -138,11 +138,20 @@ object MediaEngine {
             } else {
                 durationGuess = true
             }
+        } else if (kind == AssetKind.IMAGE && localFile.exists() && AnimatedGifCache.isGifFile(localFile)) {
+            val gifDur = AnimatedGifCache.probeGifDurationSec(localFile)
+            if (gifDur != null && gifDur > 0.0) {
+                durationSec = gifDur
+            }
         }
 
-        val filmstripPaths = if (kind == AssetKind.VIDEO && localFile.exists()) {
-            extractVideoFilmstrip(context, id, localFile, durationSec)
-        } else emptyList()
+        val filmstripPaths = when {
+            kind == AssetKind.VIDEO && localFile.exists() ->
+                extractVideoFilmstrip(context, id, localFile, durationSec)
+            kind == AssetKind.IMAGE && localFile.exists() ->
+                extractImageThumbnail(context, id, localFile)
+            else -> emptyList()
+        }
 
         val waveformPeaks = if (kind == AssetKind.AUDIO && localFile.exists()) {
             extractAudioWaveformPeaks(localFile, 240)
@@ -205,6 +214,50 @@ object MediaEngine {
             try { retriever.release() } catch (_: Exception) {}
         }
         return outPaths
+    }
+
+    /** Extracts a single 160x90 JPEG thumbnail for an imported image or GIF asset. */
+    fun extractImageThumbnail(context: Context, assetId: String, imageFile: File): List<String> {
+        return try {
+            val thumbDir = File(context.cacheDir, "filmstrips/$assetId").apply { mkdirs() }
+            val raw = if (AnimatedGifCache.isGifFile(imageFile)) {
+                AnimatedGifCache.frameAt(imageFile.absolutePath, 0.0, maxDim = 240)
+            } else {
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeFile(imageFile.absolutePath, bounds)
+                var sample = 1
+                while (bounds.outWidth / sample > 320 || bounds.outHeight / sample > 320) sample *= 2
+                android.graphics.BitmapFactory.decodeFile(
+                    imageFile.absolutePath,
+                    android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                )
+            } ?: return emptyList()
+            val outW = 160
+            val outH = 90
+            val scaled = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(scaled)
+            val srcAspect = raw.width.toFloat() / max(1, raw.height).toFloat()
+            val dstAspect = outW.toFloat() / outH.toFloat()
+            val srcRect = if (srcAspect > dstAspect) {
+                val cw = (raw.height * dstAspect).roundToInt().coerceIn(1, raw.width)
+                val lx = (raw.width - cw) / 2
+                android.graphics.Rect(lx, 0, lx + cw, raw.height)
+            } else {
+                val ch = (raw.width / dstAspect).roundToInt().coerceIn(1, raw.height)
+                val ty = (raw.height - ch) / 2
+                android.graphics.Rect(0, ty, raw.width, ty + ch)
+            }
+            canvas.drawBitmap(raw, srcRect, android.graphics.Rect(0, 0, outW, outH), Paint(Paint.FILTER_BITMAP_FLAG))
+            if (!AnimatedGifCache.isGifFile(imageFile)) raw.recycle()
+            val outFile = File(thumbDir, "thumb_0.jpg")
+            FileOutputStream(outFile).use { fos ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, 78, fos)
+            }
+            scaled.recycle()
+            listOf(outFile.absolutePath)
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     /**

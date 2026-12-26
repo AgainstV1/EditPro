@@ -150,6 +150,16 @@ fun EditorScreen(
         }
     }
 
+    // Open Effects / Transitions in the right panel when double-clicking a clip pull tag
+    LaunchedEffect(state.openEffectsRequestToken) {
+        if (state.openEffectsRequestToken > 0) {
+            workspace = PremiereWorkspace.EFFECTS
+            rightTopTab = 1
+            compactBottomTab = 3
+            focusedPanel = PremierePanel.INSPECTOR
+        }
+    }
+
     // Draggable split ratios
     var topSplitFraction by remember { mutableFloatStateOf(0.54f) }
     var leftDockFraction by remember { mutableFloatStateOf(0.24f) }
@@ -541,6 +551,9 @@ fun EditorScreen(
                                 dragController = dragController,
                                 activePullEdge = activePullEdge,
                                 onActivePullEdgeChanged = { activePullEdge = it },
+                                onPullTagDoubleClick = { clipId, edge ->
+                                    vm.openEffectsForClipEdge(clipId, if (edge == TimelinePullEdge.RIGHT) "out" else "in")
+                                },
                                 onKeyframeSelected = {
                                     if (workspace == null) workspace = PremiereWorkspace.EDITING
                                     rightTopTab = 4
@@ -634,6 +647,9 @@ fun EditorScreen(
                             dragController = dragController,
                             activePullEdge = activePullEdge,
                             onActivePullEdgeChanged = { activePullEdge = it },
+                                onPullTagDoubleClick = { clipId, edge ->
+                                    vm.openEffectsForClipEdge(clipId, if (edge == TimelinePullEdge.RIGHT) "out" else "in")
+                                },
                             onKeyframeSelected = {
                                 if (workspace == null) workspace = PremiereWorkspace.EDITING
                                 compactBottomTab = 1
@@ -678,6 +694,9 @@ fun EditorScreen(
                             dragController = dragController,
                             activePullEdge = activePullEdge,
                             onActivePullEdgeChanged = { activePullEdge = it },
+                                onPullTagDoubleClick = { clipId, edge ->
+                                    vm.openEffectsForClipEdge(clipId, if (edge == TimelinePullEdge.RIGHT) "out" else "in")
+                                },
                             onKeyframeSelected = {
                                 if (workspace == null) workspace = PremiereWorkspace.EDITING
                                 compactBottomTab = 8
@@ -1725,6 +1744,42 @@ private fun PrHorizontalSplitter(onDragDelta: (Float) -> Unit) {
 /** Converts a Compose KeyEvent into the normalized key name expected by [mapPremiereShortcut]. */
 private fun keyEventToName(event: androidx.compose.ui.input.key.KeyEvent): String {
     return when (val k = event.key) {
+        Key.A -> "a"
+        Key.B -> "b"
+        Key.C -> "c"
+        Key.D -> "d"
+        Key.E -> "e"
+        Key.F -> "f"
+        Key.G -> "g"
+        Key.H -> "h"
+        Key.I -> "i"
+        Key.J -> "j"
+        Key.K -> "k"
+        Key.L -> "l"
+        Key.M -> "m"
+        Key.N -> "n"
+        Key.O -> "o"
+        Key.P -> "p"
+        Key.Q -> "q"
+        Key.R -> "r"
+        Key.S -> "s"
+        Key.T -> "t"
+        Key.U -> "u"
+        Key.V -> "v"
+        Key.W -> "w"
+        Key.X -> "x"
+        Key.Y -> "y"
+        Key.Z -> "z"
+        Key.Zero -> "0"
+        Key.One -> "1"
+        Key.Two -> "2"
+        Key.Three -> "3"
+        Key.Four -> "4"
+        Key.Five -> "5"
+        Key.Six -> "6"
+        Key.Seven -> "7"
+        Key.Eight -> "8"
+        Key.Nine -> "9"
         Key.Spacebar -> "space"
         Key.Delete -> "delete"
         Key.Backspace -> "backspace"
@@ -1735,21 +1790,29 @@ private fun keyEventToName(event: androidx.compose.ui.input.key.KeyEvent): Strin
         Key.MoveHome -> "home"
         Key.MoveEnd -> "end"
         Key.Backslash -> "\\"
+        Key.Slash -> "/"
         Key.Equals -> "="
         Key.Minus -> "-"
         Key.NumPadSubtract -> "-"
         Key.NumPadAdd -> "+"
         Key.Plus -> "+"
         Key.NumPadEquals -> "="
-        Key.Z -> "z"
         Key.F1 -> "f1"
         Key.F9 -> "f9"
         Key.LeftBracket -> "["
         Key.RightBracket -> "]"
+        Key.Comma -> ","
+        Key.Period -> "."
+        Key.Semicolon -> ";"
+        Key.Apostrophe -> "'"
+        Key.Grave -> "`"
+        Key.Enter, Key.NumPadEnter -> "enter"
+        Key.Escape -> "escape"
+        Key.Tab -> "tab"
         else -> {
             val cp = event.utf16CodePoint
-            if (cp in 32..126) cp.toChar().toString()
-            else k.toString().substringAfterLast("Key: ").trim().lowercase()
+            if (cp in 32..126) cp.toChar().lowercaseChar().toString()
+            else k.toString().substringAfterLast("Key: ").substringAfterLast("Key.").trim().lowercase()
         }
     }
 }
