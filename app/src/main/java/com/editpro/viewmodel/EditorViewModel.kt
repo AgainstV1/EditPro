@@ -12,6 +12,7 @@ import com.editpro.effects.EffectDefinition
 import com.editpro.effects.EffectKind
 import com.editpro.effects.EffectLibrary
 import com.editpro.gpu.GpuVideoExporter
+import com.editpro.gpu.ProxyStore
 import com.editpro.graphics.TextBgStyle
 import com.editpro.graphics.TitleTemplates
 import com.editpro.media.GalleryPublisher
@@ -2371,6 +2372,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         pause()
         _ui.value = s.copy(isExporting = true, exportProgress = 0, exportStatus = "Preparing")
         exportJob?.cancel()
+        ProxyStore.paused = true // the export needs the codecs
         exportJob = viewModelScope.launch {
             var result = try {
                 val cur = _ui.value
@@ -2470,6 +2472,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
         }
+        exportJob?.invokeOnCompletion { ProxyStore.paused = false }
     }
 
     fun cancelExport() {

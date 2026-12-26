@@ -130,6 +130,7 @@ fun GpuPreviewView(
     AndroidView(
         modifier = modifier,
         factory = { context ->
+            ProxyStore.init(context.cacheDir)
             TextureView(context).apply {
                 isOpaque = true
                 surfaceTextureListener = controller
@@ -140,6 +141,9 @@ fun GpuPreviewView(
 
 /** Set to false to go back to the old CPU preview. */
 private const val HARDWARE_PREVIEW = true
+
+/** Set to false to preview originals only. Needs [HARDWARE_PREVIEW]. */
+private const val PREVIEW_COPIES = true
 
 private class GpuPreviewController : TextureView.SurfaceTextureListener {
 
@@ -302,6 +306,12 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
         onScopesUpdated: (LumetriScopesMath.ScopeData) -> Unit
     ) {
         if (released.get()) return
+        if (HARDWARE_PREVIEW && PREVIEW_COPIES) {
+            // Start copying as soon as a video is in the project, not only when it is shown.
+            state.assetsById.values.forEach { asset ->
+                if (asset.kind == AssetKind.VIDEO) asset.localPath?.let { ProxyStore.add(it) }
+            }
+        }
         compareEnabledFlag = compareEnabled
         compareSplitXFlag = compareSplitX
         pendingRequest.set(
@@ -616,7 +626,11 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                         // One decoder per video and track, so it carries on across cuts.
                         // A transition needs a second one to show both sides at once.
                         val key = "${asset.id}:${rc.clip.track}:$slot"
-                        val result = hardware.frame(key, path, targetUs, maxSide)
+                        // Use the preview copy where it is ready, otherwise the original.
+                        val piece = if (PREVIEW_COPIES) ProxyStore.lookup(path, targetUs) else null
+                        val result = piece?.let {
+                            hardware.frame(key, it.path, targetUs - it.startUs, maxSide, 40_000L)
+                        } ?: hardware.frame(key, path, targetUs, maxSide)
                         if (result != null) {
                             if (result.pending) stillCatchingUp = true
                             return result.token

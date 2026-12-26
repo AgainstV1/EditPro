@@ -65,7 +65,13 @@ internal class HardwarePreview(
     private val handler = Handler(callbacks.looper)
 
     /** Returns null when this video cannot use the hardware path, so the caller falls back. */
-    fun frame(key: String, path: String, timeUs: Long, maxSide: Int): Result? {
+    fun frame(
+        key: String,
+        path: String,
+        timeUs: Long,
+        maxSide: Int,
+        endMarginUs: Long = 100_000L
+    ): Result? {
         if ((failures[path] ?: 0) >= MAX_FAILURES) return null
         // The surface is not ready yet. The view asks again once it is.
         if (renderer() == null) return Result(null, false)
@@ -83,10 +89,20 @@ internal class HardwarePreview(
                     slots.remove(eldest.key)
                     discard(eldest.value)
                 }
-                slot = open(path, maxSide)
+                slot = open(path, maxSide, endMarginUs)
                 slots[slotKey] = slot
             }
-            slot.advance(timeUs).also { failures.remove(path) }
+            val result = slot.advance(timeUs).also { failures.remove(path) }
+            // Switching between the original and a preview copy: keep the old picture up until
+            // the new decoder has one, then drop the old decoder.
+            val older = slots.keys.filter { it != slotKey && it.startsWith("$key|") }
+            if (result.token == null) {
+                val held = older.mapNotNull { slots[it]?.target }.lastOrNull { it.hasPicture && !it.dead }
+                if (held != null) return Result(held.token, pending = true)
+            } else {
+                older.forEach { name -> slots.remove(name)?.let { discard(it) } }
+            }
+            result
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             null
@@ -105,7 +121,7 @@ internal class HardwarePreview(
     private fun <T> onGl(block: () -> T): T =
         gl.submit(Callable { block() }).get(1_000L, TimeUnit.MILLISECONDS)
 
-    private fun open(path: String, maxSide: Int): Slot {
+    private fun open(path: String, maxSide: Int, endMarginUs: Long): Slot {
         val extractor = MediaExtractor()
         var target: Target? = null
         var codec: MediaCodec? = null
@@ -131,7 +147,7 @@ internal class HardwarePreview(
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, created.surface, null, 0)
             codec.start()
-            return Slot(extractor, codec, format, created, duration)
+            return Slot(extractor, codec, format, created, duration, endMarginUs)
         } catch (e: Exception) {
             runCatching { codec?.release() }
             runCatching { extractor.release() }
@@ -145,7 +161,8 @@ internal class HardwarePreview(
         private val codec: MediaCodec,
         private val format: MediaFormat,
         val target: Target,
-        private val durationUs: Long
+        private val durationUs: Long,
+        private val endMarginUs: Long
     ) {
         private val info = MediaCodec.BufferInfo()
         private var decodedUs = SeekPlanner.NONE
@@ -158,7 +175,7 @@ internal class HardwarePreview(
 
         fun advance(requestUs: Long): Result {
             // The last frame starts a little before the reported duration.
-            val timeUs = if (durationUs > 200_000L) minOf(requestUs, durationUs - 100_000L) else requestUs
+            val timeUs = if (durationUs > 200_000L) minOf(requestUs, durationUs - endMarginUs) else requestUs
             val action = SeekPlanner.plan(timeUs, decodedUs, previousUs)
             previousUs = timeUs
             if (action == SeekPlanner.Action.HOLD) return shown(pending = false)
@@ -349,7 +366,7 @@ internal class HardwarePreview(
     }
 
     /** Copies an external (video) texture into the bound framebuffer. */
-    private class Blit {
+    internal class Blit(flip: Boolean = true) {
         private val program: Int
         private val position: Int
         private val coordinate: Int
@@ -358,7 +375,9 @@ internal class HardwarePreview(
 
         // x, y, u, v. v is flipped so row 0 of the result is the top of the picture, like a Bitmap.
         private val quad = ByteBuffer.allocateDirect(64).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
-            put(floatArrayOf(-1f, -1f, 0f, 1f, 1f, -1f, 1f, 1f, -1f, 1f, 0f, 0f, 1f, 1f, 1f, 0f))
+            val low = if (flip) 1f else 0f
+            val high = 1f - low
+            put(floatArrayOf(-1f, -1f, 0f, low, 1f, -1f, 1f, low, -1f, 1f, 0f, high, 1f, 1f, 1f, high))
             position(0)
         }
 
