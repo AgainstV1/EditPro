@@ -3,6 +3,7 @@ package com.editpro.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,6 +24,10 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,6 +37,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.window.Dialog
 
 /**
  * Adobe Premiere Pro-inspired dark Spectrum Home Screen for **EditPro**.
@@ -41,9 +49,12 @@ fun HomeScreen(
     projects: List<String>,
     toast: String? = null,
     onOpen: (String) -> Unit,
-    onNew: () -> Unit,
+    onNew: (String) -> Unit,
     onDelete: (String) -> Unit
 ) {
+    var newProjectDialog by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<String?>(null) }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -73,7 +84,7 @@ fun HomeScreen(
                             .height(34.dp)
                             .clip(RoundedCornerShape(PrTheme.RadiusPill))
                             .background(PrTheme.Blue)
-                            .clickable(onClick = onNew)
+                            .clickable { newProjectDialog = true }
                     ) {
                         Text("New Project", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
@@ -151,7 +162,7 @@ fun HomeScreen(
                         modifier = Modifier.weight(1f)
                     )
                     if (!showSideRail) {
-                        PrCompactButton("New Project", accent = true, onClick = onNew)
+                        PrCompactButton("New Project", accent = true, onClick = { newProjectDialog = true })
                     }
                 }
 
@@ -189,7 +200,7 @@ fun HomeScreen(
                                     .height(34.dp)
                                     .clip(RoundedCornerShape(PrTheme.RadiusPill))
                                     .background(PrTheme.Blue)
-                                    .clickable(onClick = onNew)
+                                    .clickable { newProjectDialog = true }
                                     .padding(horizontal = 22.dp)
                             ) {
                                 Text("New Project", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -241,7 +252,7 @@ fun HomeScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                     PrIconTap(PrIcon.TRASH, tint = PrTheme.TextMuted, size = 11.dp) {
-                                        onDelete(name)
+                                        pendingDelete = name
                                     }
                                 }
                             }
@@ -263,6 +274,107 @@ fun HomeScreen(
                     .padding(horizontal = 14.dp, vertical = 6.dp)
             ) {
                 Text(toast, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+
+        if (newProjectDialog) {
+            NameDialog(
+                title = "New project",
+                confirmLabel = "Create",
+                onDismiss = { newProjectDialog = false },
+                onConfirm = { name ->
+                    newProjectDialog = false
+                    onNew(name)
+                }
+            )
+        }
+
+        pendingDelete?.let { name ->
+            ConfirmDialog(
+                title = "Delete \"$name\"?",
+                message = "This cannot be undone.",
+                confirmLabel = "Delete",
+                onDismiss = { pendingDelete = null },
+                onConfirm = {
+                    pendingDelete = null
+                    onDelete(name)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun NameDialog(
+    title: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .width(320.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(PrTheme.BgPanel)
+                .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(8.dp))
+                .padding(16.dp)
+        ) {
+            Text(title, color = PrTheme.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(PrTheme.BgInput)
+                    .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(4.dp))
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                BasicTextField(
+                    value = name,
+                    onValueChange = { name = it.take(40) },
+                    singleLine = true,
+                    textStyle = TextStyle(color = PrTheme.TextPrimary, fontSize = 12.sp),
+                    cursorBrush = SolidColor(PrTheme.BlueBright),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Spacer(Modifier.weight(1f))
+                PrCompactButton("Cancel", onClick = onDismiss)
+                PrCompactButton(confirmLabel, accent = true, onClick = { onConfirm(name) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConfirmDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .width(300.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(PrTheme.BgPanel)
+                .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(8.dp))
+                .padding(16.dp)
+        ) {
+            Text(title, color = PrTheme.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(message, color = PrTheme.TextMuted, fontSize = 11.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Spacer(Modifier.weight(1f))
+                PrCompactButton("Cancel", onClick = onDismiss)
+                PrCompactButton(confirmLabel, danger = true, onClick = onConfirm)
             }
         }
     }

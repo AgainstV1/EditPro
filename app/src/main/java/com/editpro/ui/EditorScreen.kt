@@ -319,7 +319,6 @@ fun EditorScreen(
                 workspace = workspace,
                 canUndo = state.canUndo,
                 canRedo = state.canRedo,
-                isGpu = state.useGpuExport,
                 isExporting = state.isExporting,
                 exportProgress = state.exportProgress,
                 onBack = onBack,
@@ -791,7 +790,6 @@ private fun PrHeaderBar(
     workspace: PremiereWorkspace,
     canUndo: Boolean,
     canRedo: Boolean,
-    isGpu: Boolean,
     isExporting: Boolean,
     exportProgress: Int,
     onBack: () -> Unit,
@@ -897,15 +895,6 @@ private fun PrHeaderBar(
                 ) {
                     PrGlyph(PrIcon.REDO, tint = if (canRedo) PrTheme.TextPrimary else PrTheme.TextDim, size = 12.dp)
                 }
-            }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(PrTheme.RadiusControl))
-                    .background(if (isGpu) PrTheme.BlueSoft else PrTheme.BgControl)
-                    .border(PrTheme.Hairline, if (isGpu) PrTheme.BlueBright.copy(0.6f) else PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
-            ) {
-                Text(if (isGpu) "GPU" else "CPU", color = if (isGpu) PrTheme.BlueTimecode else PrTheme.TextMuted, fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
             }
             PrIconTap(PrIcon.CHAPTERS, tint = PrTheme.TextSecondary, size = 12.dp, onClick = onChapters)
             PrIconTap(PrIcon.KEYBOARD, tint = PrTheme.TextSecondary, size = 12.dp, onClick = onShortcuts)

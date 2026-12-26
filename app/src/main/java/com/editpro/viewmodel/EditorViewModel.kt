@@ -2401,15 +2401,18 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             }
             val file = result.outputFile
             if (result.success && file != null) {
-                val published = withContext(Dispatchers.IO) {
+                // publish() reports failure by returning a message, never by throwing, so its text
+                // is the only honest status. runCatching only guards against the unexpected.
+                val publishMessage = withContext(Dispatchers.IO) {
                     runCatching { GalleryPublisher.publish(getApplication(), file, "${_ui.value.projectName}.mp4") }
+                        .getOrElse { "Saved in the app only (${it.message ?: "could not add to Photos"})." }
                 }
                 _ui.value = _ui.value.copy(
                     isExporting = false,
                     exportProgress = 100,
-                    exportStatus = if (published.isSuccess) "Saved to Photos" else "Saved to app storage"
+                    exportStatus = publishMessage
                 )
-                toast("Export complete")
+                toast(publishMessage)
             } else {
                 _ui.value = _ui.value.copy(
                     isExporting = false,
@@ -2553,13 +2556,18 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun newProject() {
+    /**
+     * Starts an empty project under [requestedName]. The name is the project's identity - it is
+     * the file name - so a collision gets a number instead of overwriting the earlier project.
+     */
+    fun newProject(requestedName: String = "") {
         pause()
         val prev = _ui.value
         undoStack.clear()
         redoStack.clear()
         _playhead.value = 0.0
         _ui.value = EditorUiState(
+            projectName = uniqueProjectName(requestedName),
             effects = prev.effects,
             effectErrors = prev.effectErrors,
             simpleTransitions = prev.simpleTransitions,
@@ -2569,6 +2577,19 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             customFonts = prev.customFonts,
             useGpuExport = prev.useGpuExport
         )
+    }
+
+    /** "Doc" -> "Doc", or "Doc 2", "Doc 3" ... if that name is already a saved project. */
+    private fun uniqueProjectName(requested: String): String {
+        val base = requested.trim().ifEmpty { "Untitled" }
+        val dir = File(getApplication<Application>().filesDir, "projects")
+        var candidate = base
+        var n = 2
+        while (File(dir, "${candidate.safe()}.filmcraft").exists()) {
+            candidate = "$base $n"
+            n++
+        }
+        return candidate
     }
 
     fun listProjects(): List<String> {

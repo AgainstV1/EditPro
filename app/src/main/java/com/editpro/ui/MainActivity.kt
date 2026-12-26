@@ -79,8 +79,8 @@ class MainActivity : ComponentActivity() {
                         vm.loadProject(name)
                         inEditor = true
                     },
-                    onNew = {
-                        vm.newProject()
+                    onNew = { name ->
+                        vm.newProject(name)
                         inEditor = true
                     },
                     onDelete = { name ->

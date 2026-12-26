@@ -31,8 +31,32 @@ object PremiereEditOps {
         val end = clip.startAt + dur
         if (timeSec <= clip.startAt + 0.05 || timeSec >= end - 0.05) return null
         val cutSource = clip.trimIn + (timeSec - clip.startAt) * clip.speed
-        val left = clip.copy(id = generateUid(), trimOut = cutSource)
-        val right = clip.copy(id = generateUid(), startAt = timeSec, trimIn = cutSource)
+        val cutLocal = timeSec - clip.startAt   // keyframe times are clip-local seconds
+
+        // Keyframes belong to one half or the other, not both: the left keeps the ones before the
+        // cut, the right keeps the rest shifted so each still lands on the same frame of footage.
+        val leftKeys = clip.keyframes.filter { it.time <= cutLocal + 1e-6 }
+        val rightKeys = clip.keyframes
+            .filter { it.time > cutLocal + 1e-6 }
+            .map { it.copy(time = (it.time - cutLocal).coerceAtLeast(0.0)) }
+        val leftVol = clip.volumeKeyframes.filter { it.time <= cutLocal + 1e-6 }
+        val rightVol = clip.volumeKeyframes
+            .filter { it.time > cutLocal + 1e-6 }
+            .map { it.copy(time = (it.time - cutLocal).coerceAtLeast(0.0)) }
+
+        val left = clip.copy(
+            id = generateUid(),
+            trimOut = cutSource,
+            keyframes = leftKeys,
+            volumeKeyframes = leftVol
+        )
+        val right = clip.copy(
+            id = generateUid(),
+            startAt = timeSec,
+            trimIn = cutSource,
+            keyframes = rightKeys,
+            volumeKeyframes = rightVol
+        )
         return left to right
     }
 

@@ -11,6 +11,7 @@ import com.editpro.model.TimelineEngine
 import com.editpro.model.TimelineMarker
 import com.editpro.model.TimelineTrack
 import com.editpro.model.TrackState
+import com.editpro.model.VolumePoint
 import com.editpro.ui.PremiereCommand
 import com.editpro.ui.PremiereTool
 import com.editpro.ui.PremiereWorkspace
@@ -191,6 +192,22 @@ class PremiereEditingTest {
         assertEquals(4.0, pair.second.startAt, 1e-6)
         assertEquals(3.0, pair.second.trimIn, 1e-6)
         assertNull(PremiereEditOps.splitClip(clip, 0.5, emptyMap()))
+    }
+
+    @Test
+    fun `razor split gives each half its own keyframes, shifted`() {
+        val clip = TimelineClip(
+            id = "c1", track = TimelineTrack.VIDEO, startAt = 2.0, trimIn = 1.0, trimOut = 7.0, speed = 1.0,
+            keyframes = listOf(Keyframe(time = 1.0, scale = 110.0), Keyframe(time = 4.0, scale = 130.0)),
+            volumeKeyframes = listOf(VolumePoint(time = 0.5, value = 80.0), VolumePoint(time = 3.5, value = 40.0))
+        )
+        val pair = PremiereEditOps.splitClip(clip, 4.0, emptyMap())!!
+        // The cut is 2.0 s into the clip.
+        assertEquals(listOf(1.0), pair.first.keyframes.map { it.time })
+        assertEquals(listOf(2.0), pair.second.keyframes.map { it.time })
+        assertEquals(130.0, pair.second.keyframes.single().scale, 1e-6)
+        assertEquals(listOf(0.5), pair.first.volumeKeyframes.map { it.time })
+        assertEquals(listOf(1.5), pair.second.volumeKeyframes.map { it.time })
     }
 
     @Test

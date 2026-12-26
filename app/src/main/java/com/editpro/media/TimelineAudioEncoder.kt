@@ -4,6 +4,7 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import com.editpro.model.AssetKind
 import com.editpro.model.MediaAsset
 import com.editpro.model.ResolvedClip
 import com.editpro.model.TimelineEngine
@@ -51,8 +52,13 @@ object TimelineAudioEncoder {
         val audible = clips.filter { rc ->
             val ts = trackStates[rc.clip.track]
             val soloAllowed = !anySolo || ts?.solo == true
-            rc.clip.track.isAudio &&
-                rc.clip.assetId != null &&
+            val asset = rc.clip.assetId?.let { assets[it] }
+            // Audio tracks, and video clips on a visual track: the sound recorded in the footage.
+            // The same rule as AudioMixMath.hasPreviewAudio, so preview and export match.
+            val carriesAudio = rc.clip.track.isAudio ||
+                (rc.clip.track.isVisual && asset?.kind == AssetKind.VIDEO)
+            carriesAudio &&
+                asset != null &&
                 ts?.muted != true &&
                 ts?.hidden != true &&
                 soloAllowed &&
