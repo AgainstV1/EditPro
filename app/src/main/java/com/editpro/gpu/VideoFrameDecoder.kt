@@ -295,30 +295,27 @@ class VideoFrameDecoder(private val path: String) {
         val stepX = if (outW > 1 && w > 1) ((w - 1) shl 16) / (outW - 1) else 0
         val stepY = if (outH > 1 && h > 1) ((h - 1) shl 16) / (outH - 1) else 0
 
-        var srcYFixed = 0
-        var oy = 0
-        var outOff = 0
-        while (oy < outH) {
-            val sy = (srcYFixed ushr 16).coerceIn(0, h - 1)
-            val yRowOff = sy * yRow
-            val uvY = sy ushr 1
-            val uRowOff = uvY * uRow
-            val vRowOff = uvY * vRow
-            var srcXFixed = 0
-            var ox = 0
-            while (ox < outW) {
-                val sx = (srcXFixed ushr 16).coerceIn(0, w - 1)
-                val uvX = sx ushr 1
-                val y = yBuf.get(yRowOff + sx * yPix).toInt() and 0xFF
-                val u = uBuf.get(uRowOff + uvX * uPix).toInt() and 0xFF
-                val v = vBuf.get(vRowOff + uvX * vPix).toInt() and 0xFF
-                pixels[outOff + ox] = YuvConverter.yuvToArgb(y, u, v)
-                srcXFixed += stepX
-                ox++
+        // Rows are independent, so convert them in bands across the CPU cores.
+        // Only absolute ByteBuffer reads are used, which do not move the buffer position.
+        val bands = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+        java.util.stream.IntStream.range(0, bands).parallel().forEach { band ->
+            for (oy in (outH * band / bands) until (outH * (band + 1) / bands)) {
+                val sy = ((oy * stepY) ushr 16).coerceIn(0, h - 1)
+                val yRowOff = sy * yRow
+                val uRowOff = (sy ushr 1) * uRow
+                val vRowOff = (sy ushr 1) * vRow
+                val outOff = oy * outW
+                var srcXFixed = 0
+                for (ox in 0 until outW) {
+                    val sx = (srcXFixed ushr 16).coerceIn(0, w - 1)
+                    val uvX = sx ushr 1
+                    val y = yBuf.get(yRowOff + sx * yPix).toInt() and 0xFF
+                    val u = uBuf.get(uRowOff + uvX * uPix).toInt() and 0xFF
+                    val v = vBuf.get(vRowOff + uvX * vPix).toInt() and 0xFF
+                    pixels[outOff + ox] = YuvConverter.yuvToArgb(y, u, v)
+                    srcXFixed += stepX
+                }
             }
-            srcYFixed += stepY
-            outOff += outW
-            oy++
         }
         return Bitmap.createBitmap(pixels, outW, outH, Bitmap.Config.ARGB_8888)
     }

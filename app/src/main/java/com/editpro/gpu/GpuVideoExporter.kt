@@ -14,7 +14,6 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
-import android.opengl.GLES20
 import android.os.Build
 import android.view.Surface
 import com.editpro.effects.EffectDefinition
@@ -182,6 +181,7 @@ object GpuVideoExporter {
         var encoder: MediaCodec? = null
         var muxer: MediaMuxer? = null
         var muxerStarted = false
+        var gpuFrames: ExportFrameSource? = null
 
         try {
             // Preload image bitmaps and open persistent retrievers for video clips
@@ -206,7 +206,13 @@ object GpuVideoExporter {
 
             // Reuse existing untouched TimelineAudioEncoder for stereo AAC audio
             val encodedAudio = try {
-                TimelineAudioEncoder.encode(started, assetsById, trackStates, fromSec, fromSec + renderDuration)
+                val job = coroutineContext
+                TimelineAudioEncoder.encode(started, assetsById, trackStates, fromSec, fromSec + renderDuration) { done ->
+                    job.ensureActive()
+                    onProgress(2, "Mixing audio ${(done * 100).toInt()}%")
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 null
             }
@@ -292,6 +298,10 @@ object GpuVideoExporter {
 
             renderer = EditProGlRenderer().apply { init() }
 
+            val frames = ExportFrameSource(renderer)
+            gpuFrames = frames
+            val maxSide = maxOf(width, height, 1920)
+
             muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             var videoTrackIndex = -1
             var audioTrackIndex = -1
@@ -316,7 +326,7 @@ object GpuVideoExporter {
                 }
                 var idleTries = 0
                 while (true) {
-                    val outIdx = encoder.dequeueOutputBuffer(bufferInfo, 10_000L)
+                    val outIdx = encoder.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000L else 0L)
                     when {
                         outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                             if (!endOfStream) break
@@ -362,7 +372,22 @@ object GpuVideoExporter {
                 .sortedBy { it.start }
 
             var lastPtsNanos = -1L
+            var textKey: Any? = null
+            var textBmp: Bitmap? = null
             var renderedVisualDraws = 0
+
+            var currentFrame = 0
+
+            fun fetch(rc: ResolvedClip, tSec: Double): Bitmap? {
+                val asset = rc.clip.assetId?.let { assetsById[it] } ?: return null
+                val path = asset.localPath
+                if (asset.kind == AssetKind.VIDEO && path != null) {
+                    val localT = (tSec - rc.start).coerceAtLeast(0.0)
+                    val targetUs = max(0L, ((rc.clip.trimIn + localT * rc.clip.speed) * 1_000_000.0).toLong())
+                    frames.frame(rc.clip.id, path, targetUs, maxSide, currentFrame)?.let { return it }
+                }
+                return fetchFrameWithFallback(rc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip, videoDecoders)
+            }
 
             fun drawOverlaysAt(tSec: Double, allActive: List<ResolvedClip>) {
                 val overlayLayers = allActive
@@ -382,7 +407,7 @@ object GpuVideoExporter {
                         adj
                     )
                     val bmp = if (asset.kind == AssetKind.COLOR) null else {
-                        fetchFrameWithFallback(rc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip, videoDecoders)
+                        fetch(rc, tSec)
                     }
                     val flatRgba = if (asset.kind == AssetKind.COLOR) {
                         parseColorRgba(asset.colorHex ?: "#2678ff")
@@ -407,6 +432,8 @@ object GpuVideoExporter {
             for (frameIdx in 0..totalFrames) {
                 coroutineContext.ensureActive()
                 drainEncoder(endOfStream = false)
+                currentFrame = frameIdx
+                frames.trim(frameIdx)
 
                 val tSec = fromSec + (frameIdx.toDouble() / fps)
                 val rawPts = ((frameIdx.toDouble() / fps) * 1_000_000_000.0).toLong()
@@ -430,8 +457,8 @@ object GpuVideoExporter {
 
                 if (transitionPair != null && activeTransition != null) {
                     val (outgoingRc, incomingRc, progress) = transitionPair
-                    val outBmp = fetchFrameWithFallback(outgoingRc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip, videoDecoders)
-                    val inBmp = fetchFrameWithFallback(incomingRc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip, videoDecoders)
+                    val outBmp = fetch(outgoingRc, tSec)
+                    val inBmp = fetch(incomingRc, tSec)
                     val outAnim = TimelineEngine.animatedProps(outgoingRc.clip, tSec - outgoingRc.start)
                     val grade = GpuMath.applyAdjustmentIfPresent(
                         GpuMath.resolveGrade(outAnim.filters, activeLook, outAnim.opacity, timeSec = tSec),
@@ -450,8 +477,8 @@ object GpuVideoExporter {
                     drawOverlaysAt(tSec, allActive)
                 } else if (transitionPair != null && activeSimpleTransition != null) {
                     val (outgoingRc, incomingRc, progress) = transitionPair
-                    val outBmp = fetchFrameWithFallback(outgoingRc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip, videoDecoders)
-                    val inBmp = fetchFrameWithFallback(incomingRc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip, videoDecoders)
+                    val outBmp = fetch(outgoingRc, tSec)
+                    val inBmp = fetch(incomingRc, tSec)
                     val outAnim = TimelineEngine.animatedProps(outgoingRc.clip, tSec - outgoingRc.start)
                     val grade = GpuMath.applyAdjustmentIfPresent(
                         GpuMath.resolveGrade(outAnim.filters, activeLook, outAnim.opacity, timeSec = tSec),
@@ -476,7 +503,7 @@ object GpuVideoExporter {
                         val fadeLen = simpleFade.durationSec.coerceAtMost(solo.duration * 0.45)
                         val localT = tSec - solo.start
                         val rem = solo.end - tSec
-                        val bmp = fetchFrameWithFallback(solo, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip, videoDecoders)
+                        val bmp = fetch(solo, tSec)
                         val anim = TimelineEngine.animatedProps(solo.clip, localT.coerceAtLeast(0.0))
                         val soloAdj = GpuMath.resolveActiveAdjustment(
                             activeLayers = allActive,
@@ -526,7 +553,7 @@ object GpuVideoExporter {
                             layerAdj
                         )
                         val bmp = if (asset.kind == AssetKind.COLOR) null else {
-                            fetchFrameWithFallback(rc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip, videoDecoders)
+                            fetch(rc, tSec)
                         }
                         val flatRgba = if (asset.kind == AssetKind.COLOR) {
                             parseColorRgba(asset.colorHex ?: "#2678ff")
@@ -551,7 +578,15 @@ object GpuVideoExporter {
                 // Draw ALL active TEXT clips simultaneously
                 val texts = visibleTexts.filter { tSec in it.start..it.end }
                 if (texts.isNotEmpty()) {
-                    val textBmp = renderTextOverlay(
+                    val key = texts.map { rc ->
+                        val localT = (tSec - rc.start).coerceAtLeast(0.0)
+                        val animated = !textStyleByClipId[rc.clip.id]?.animIn.isNullOrBlank()
+                        Triple(rc.clip.id, TimelineEngine.animatedProps(rc.clip, localT), if (animated) localT else 0.0)
+                    }
+                    if (key != textKey) {
+                    textBmp?.recycle()
+                    textKey = key
+                    textBmp = renderTextOverlay(
                         texts = texts,
                         tSec = tSec,
                         width = width,
@@ -560,16 +595,15 @@ object GpuVideoExporter {
                         customFonts = customFonts,
                         textStyleByClipId = textStyleByClipId
                     )
+                    }
                     renderer.drawClip(
                         viewportW = width,
                         viewportH = height,
                         bitmap = textBmp
                     )
                     renderedVisualDraws++
-                    textBmp.recycle()
                 }
 
-                GLES20.glFinish()
                 eglCore.setPresentationTime(eglSurface, ptsNanos)
                 eglCore.swapBuffers(eglSurface)
                 drainEncoder(endOfStream = false)
@@ -611,6 +645,7 @@ object GpuVideoExporter {
                 message = "Export failed: ${e.message ?: e.javaClass.simpleName}"
             )
         } finally {
+            gpuFrames?.release()
             renderer?.release()
             eglCore?.releaseSurface(eglSurface)
             eglCore?.release()

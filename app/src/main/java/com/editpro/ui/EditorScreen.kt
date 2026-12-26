@@ -115,6 +115,13 @@ fun EditorScreen(
     var activePullEdge by remember { mutableStateOf<TimelinePullEdge?>(null) }
     var focusedPanel by remember { mutableStateOf(PremierePanel.PROGRAM_MONITOR) }
     var pxPerSec by remember { mutableFloatStateOf(46f) }
+    // Screen-off can get a long export throttled or killed, so hold the screen on while it runs.
+    val exportView = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(state.isExporting) {
+        exportView.keepScreenOn = state.isExporting
+        onDispose { exportView.keepScreenOn = false }
+    }
+
     var showShortcuts by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var textFieldFocused by remember { mutableStateOf(false) }
