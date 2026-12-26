@@ -219,7 +219,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
-    }
 
         // Autosave: every 20 s, write the project if it changed since the last save. Silent,
         // so a long editing session is never lost to a crash or a dead battery.
@@ -235,6 +234,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 saveProject(quiet = true)
             }
         }
+    }
 
     private fun pushAudioMixToEngine(mix: AudioMixMeta) {
         val gains = mutableMapOf<TimelineTrack, Float>()
