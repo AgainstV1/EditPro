@@ -1,5 +1,7 @@
 package com.editpro.ui
 
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,6 +26,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +35,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,6 +46,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.window.Dialog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * Adobe Premiere Pro-inspired dark Spectrum Home Screen for **EditPro**.
@@ -48,6 +57,7 @@ import androidx.compose.ui.window.Dialog
 fun HomeScreen(
     projects: List<String>,
     toast: String? = null,
+    thumbnails: Map<String, Pair<String, Long>> = emptyMap(),
     onOpen: (String) -> Unit,
     onNew: (String) -> Unit,
     onDelete: (String) -> Unit,
@@ -225,6 +235,20 @@ fun HomeScreen(
                                     .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusCard))
                                     .clickable { onOpen(name) }
                             ) {
+                                val thumbEntry = thumbnails[name]
+                                var thumbBitmap by remember(thumbEntry) { mutableStateOf<ImageBitmap?>(null) }
+                                LaunchedEffect(thumbEntry) {
+                                    thumbBitmap = if (thumbEntry != null) {
+                                        withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                val f = File(thumbEntry.first)
+                                                if (f.isFile && f.length() > 0L) {
+                                                    BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap()
+                                                } else null
+                                            }.getOrNull()
+                                        }
+                                    } else null
+                                }
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
@@ -232,14 +256,24 @@ fun HomeScreen(
                                         .aspectRatio(16f / 9f)
                                         .background(PrTheme.BgMonitorSurround)
                                 ) {
-                                    PrGlyph(PrIcon.PLAY, tint = PrTheme.BlueTimecode.copy(alpha = 0.7f), size = 20.dp)
-                                    Text(
-                                        ".filmcraft",
-                                        color = PrTheme.TextDim,
-                                        fontSize = 8.5.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
-                                    )
+                                    val bmp = thumbBitmap
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp,
+                                            contentDescription = "$name thumbnail",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        PrGlyph(PrIcon.PLAY, tint = PrTheme.BlueTimecode.copy(alpha = 0.7f), size = 20.dp)
+                                        Text(
+                                            ".filmcraft",
+                                            color = PrTheme.TextDim,
+                                            fontSize = 8.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                                        )
+                                    }
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,

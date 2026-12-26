@@ -17,13 +17,13 @@ import kotlin.math.min
  * Mixes the timeline's audio clips and encodes them to AAC for the exported MP4.
  *
  * The video renderer previously wrote a video-only file, so exports were silent. This produces a
- * single stereo AAC track at 44.1 kHz: every audible audio clip is decoded, resampled by
- * nearest-neighbour onto the 44.1 kHz grid, positioned by its timeline start, and summed with its
- * volume, fades and volume automation applied.
+ * single stereo AAC track at 44.1 kHz: every audible audio clip is decoded, linearly resampled
+ * onto the 44.1 kHz grid, positioned by its timeline start, and summed with its volume,
+ * equal-power pan, fades and volume automation applied.
  *
  * Deliberate limits (kept simple and predictable):
  *  - audio is capped at [MAX_SECONDS] so the PCM buffer cannot exhaust memory on a tablet;
- *  - mute/hide is honoured; solo is not re-resolved here beyond what the caller passes;
+ *  - mute, hide, and audio-track solo are honoured;
  *  - clip `speed` shifts the source read position (pitch follows, as there is no time-stretch).
  *
  * Everything is wrapped by the caller: a failure here must never fail the video export.
@@ -100,16 +100,25 @@ object TimelineAudioEncoder {
             if (endFrame <= startFrame) continue
 
             val baseGain = (clip.volume / 100.0).coerceIn(0.0, 2.0)
+            val safeSpeed = if (clip.speed.isFinite()) clip.speed.coerceIn(0.25, 4.0) else 1.0
+            val safeTrimIn = if (clip.trimIn.isFinite()) clip.trimIn.coerceAtLeast(0.0) else 0.0
+            val pan = if (clip.audioPan.isFinite()) (clip.audioPan / 100.0).coerceIn(-1.0, 1.0) else 0.0
+            val leftPan = kotlin.math.cos((pan + 1.0) * Math.PI * 0.25).toFloat() * 1.4142135f
+            val rightPan = kotlin.math.sin((pan + 1.0) * Math.PI * 0.25).toFloat() * 1.4142135f
+            val maxSrcFrame = (decoded.pcm.size / decoded.channels) - 1
+            if (maxSrcFrame < 0) continue
+
             for (n in startFrame until endFrame) {
                 val timelineSec = fromSec + n.toDouble() / SAMPLE_RATE
                 val localT = timelineSec - rc.start
                 if (localT < 0.0) continue
 
-                val srcSec = clip.trimIn + localT * clip.speed
-                val srcFrame = (srcSec * decoded.sampleRate).toInt()
-                if (srcFrame < 0) continue
-                val srcIndex = srcFrame * decoded.channels
-                if (srcIndex + decoded.channels > decoded.pcm.size) continue
+                val srcSec = safeTrimIn + localT * safeSpeed
+                val srcPos = srcSec * decoded.sampleRate
+                val srcFrame = srcPos.toInt()
+                if (srcFrame < 0 || srcFrame > maxSrcFrame) continue
+                val frac = (srcPos - srcFrame).toFloat().coerceIn(0f, 1f)
+                val nextFrame = min(maxSrcFrame, srcFrame + 1)
 
                 val gain = (baseGain * TimelineEngine.audioEnvelope(clip, localT, rc.duration)).toFloat()
                 if (gain == 0f) continue
@@ -117,7 +126,11 @@ object TimelineAudioEncoder {
                 val outBase = n * CHANNELS
                 for (ch in 0 until CHANNELS) {
                     val srcCh = if (ch < decoded.channels) ch else 0
-                    accumulator[outBase + ch] += (decoded.pcm[srcIndex + srcCh] / 32768f) * gain
+                    val s0 = decoded.pcm[srcFrame * decoded.channels + srcCh] / 32768f
+                    val s1 = decoded.pcm[nextFrame * decoded.channels + srcCh] / 32768f
+                    val sample = s0 + (s1 - s0) * frac
+                    val panGain = if (ch == 0) leftPan else rightPan
+                    accumulator[outBase + ch] += sample * gain * panGain
                 }
                 mixedAnything = true
             }

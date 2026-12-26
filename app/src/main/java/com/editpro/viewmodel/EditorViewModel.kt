@@ -117,6 +117,7 @@ data class EditorUiState(
     val onlyChapterMarkers: Boolean = false,
     val srtShiftSec: Double = 0.0,
     val lastLoudnessReadout: String = "",
+    val thumbnailVersion: Int = 0,
     // Selected keyframe state (for timeline diamond highlight + right-panel inspector)
     val selectedKeyframeKind: String = "motion", // "motion" | "volume"
     val selectedKeyframeIndex: Int? = null,
@@ -2544,8 +2545,19 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         tmp.delete()
                     }
                     ProjectMetaStore.save(app, s.projectName, meta)
+                    runCatching {
+                        com.editpro.project.ProjectThumbnailStore.generateAndSave(
+                            context = app,
+                            projectName = s.projectName,
+                            clips = s.clips,
+                            assetsById = s.assetsById
+                        )
+                    }
                     true
                 }.getOrDefault(false)
+            }
+            if (ok) {
+                _ui.value = _ui.value.copy(thumbnailVersion = _ui.value.thumbnailVersion + 1)
             }
             if (!quiet) toast(if (ok) "Saved" else "Could not save the project")
         }
@@ -2665,10 +2677,19 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             ?: emptyList()
     }
 
+    fun projectThumbnails(): Map<String, Pair<String, Long>> {
+        val app = getApplication<Application>()
+        return listProjects().mapNotNull { name ->
+            val f = com.editpro.project.ProjectThumbnailStore.thumbFile(app, name)
+            if (f.isFile && f.length() > 0L) name to (f.absolutePath to f.lastModified()) else null
+        }.toMap()
+    }
+
     fun deleteProject(name: String) {
         val app = getApplication<Application>()
         File(app.filesDir, "projects/${name.safe()}.filmcraft").delete()
         ProjectMetaStore.delete(app, name)
+        com.editpro.project.ProjectThumbnailStore.delete(app, name)
     }
 
     fun renameProject(oldName: String, newName: String) {
@@ -2683,6 +2704,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (!oldFile.renameTo(newFile)) { toast("Could not rename"); return }
         val oldMeta = ProjectMetaStore.metaFile(app, oldName)
         if (oldMeta.exists()) oldMeta.renameTo(ProjectMetaStore.metaFile(app, target))
+        com.editpro.project.ProjectThumbnailStore.rename(app, oldName, target)
         if (_ui.value.projectName == oldName) _ui.value = _ui.value.copy(projectName = target)
         toast("Renamed to $target")
     }
@@ -2697,6 +2719,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (!runCatching { src.copyTo(dst, overwrite = false) }.isSuccess) { toast("Could not duplicate"); return }
         val srcMeta = ProjectMetaStore.metaFile(app, name)
         if (srcMeta.exists()) runCatching { srcMeta.copyTo(ProjectMetaStore.metaFile(app, copyName), overwrite = true) }
+        com.editpro.project.ProjectThumbnailStore.duplicate(app, name, copyName)
         toast("Duplicated as $copyName")
     }
 
