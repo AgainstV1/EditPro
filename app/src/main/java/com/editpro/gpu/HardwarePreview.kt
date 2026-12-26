@@ -26,6 +26,7 @@ internal object SeekPlanner {
 
     const val TOLERANCE_US = 16_000L
     private const val JUMP_US = 3_000_000L
+    private const val JITTER_US = 15_000L // smaller backward steps are clock noise, not a scrub
     const val NONE = Long.MIN_VALUE
 
     fun plan(targetUs: Long, decodedUs: Long, previousUs: Long): Action {
@@ -34,7 +35,7 @@ internal object SeekPlanner {
         val wentBack = targetUs < previousUs - TOLERANCE_US
         // Nothing has come out since the last seek: keep feeding unless the request moved away.
         if (decodedUs == NONE) return if (jumpedForward || wentBack) Action.SEEK else Action.DECODE
-        if (targetUs < previousUs && targetUs < decodedUs - TOLERANCE_US) return Action.SEEK
+        if (previousUs - targetUs > JITTER_US && targetUs < decodedUs - TOLERANCE_US) return Action.SEEK
         if (decodedUs >= targetUs - TOLERANCE_US) return Action.HOLD
         // Being far behind alone is not a reason to seek: that is just catching up.
         if (jumpedForward && targetUs - decodedUs > JUMP_US) return Action.SEEK

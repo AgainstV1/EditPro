@@ -16,6 +16,10 @@ class SeekPlannerTest {
 
     @Test fun normalPlaybackDecodes() = assertEquals(Action.DECODE, plan(1.05, 1.0, 1.02))
 
+    @Test fun clockJitterDoesNotSeek() = assertEquals(Action.HOLD, plan(1.005, 1.025, 1.012))
+
+    @Test fun pausedFrameStepBackSeeks() = assertEquals(Action.SEEK, plan(0.967, 1.0, 1.0))
+
     @Test fun backwardScrubSeeks() = assertEquals(Action.SEEK, plan(5.0, 18.0, 18.0))
 
     @Test fun catchingUpDoesNotRestart() = assertEquals(Action.DECODE, plan(18.1, 10.0, 18.0))

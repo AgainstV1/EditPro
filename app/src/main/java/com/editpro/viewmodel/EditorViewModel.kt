@@ -1894,7 +1894,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             }
         } else {
             val clamped = next.coerceIn(0.0, max(0.0, cur.durationSec))
-            if (abs(clamped - curPh) >= 0.001) {
+            // The vsync clock and the fallback timer stamp time differently, so a tick can land
+            // slightly behind the last one. Never step against the playback direction.
+            val forward = if (r >= 0) clamped - curPh else curPh - clamped
+            if (forward >= 0.001) {
                 _playhead.value = clamped
                 liveAudioEngine.updatePlayhead(clamped, true)
                 lastWrittenPlayhead = clamped
