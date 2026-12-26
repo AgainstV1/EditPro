@@ -392,7 +392,9 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
         assetsById: Map<String, MediaAsset>,
         activeLook: EffectDefinition?,
         maxW: Int,
-        exactFrame: Boolean = false
+        exactFrame: Boolean = false,
+        adjustmentLayers: List<ResolvedClip> = emptyList(),
+        adjustmentIds: Set<String> = emptySet()
     ): LayerDraw? {
         val asset = visual.clip.assetId?.let { assetsById[it] } ?: return null
         val anim = TimelineEngine.animatedProps(visual.clip, tSec - visual.start)
@@ -415,7 +417,12 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
             rotZDeg = anim.rotation.toFloat(),
             scaleX = sc * if (visual.clip.flipH) -1f else 1f,
             scaleY = sc * if (visual.clip.flipV) -1f else 1f,
-            grade = GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity)
+            grade = GpuMath.applyAdjustmentIfPresent(
+                GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity),
+                GpuMath.resolveActiveAdjustment(
+                    adjustmentLayers, adjustmentIds, tSec, visual.clip.track.ordinal
+                )
+            )
         )
     }
 
@@ -436,6 +443,9 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
         val exact = !state.isPlaying
 
         val allActive = TimelineEngine.activeVisualLayers(started, tSec, state.trackStates)
+        // Adjustment clips grade the layers below them; they are never drawn themselves.
+        val adjIds = state.adjustmentClipIds
+        val drawable = allActive.filter { it.clip.id !in adjIds }
         val trDur = activeTransition?.durationSec ?: activeSimpleTransition?.durationSec ?: 0.0
         if (trDur > 0.0) {
             val half = max(0.08, trDur / 2.0)
@@ -454,9 +464,11 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                         val inBmp = loadPreviewBitmap(inRc, (cut + 0.03).coerceAtLeast(inRc.start), assetsById, maxW, exactFrame = true, slot = "in")
                         val anim = TimelineEngine.animatedProps(outRc.clip, (tSec - outRc.start).coerceAtLeast(0.0))
                         val g = GpuMath.resolveGrade(anim.filters, activeLook, anim.opacity)
-                        val overlays = allActive
+                        val overlays = drawable
                             .filter { it.clip.id != outRc.clip.id && it.clip.id != inRc.clip.id && it.clip.track.ordinal >= track.ordinal }
-                            .mapNotNull { buildLayerDraw(it, tSec, assetsById, activeLook, maxW, exact) }
+                            .mapNotNull {
+                                buildLayerDraw(it, tSec, assetsById, activeLook, maxW, exact, allActive, adjIds)
+                            }
                         return if (activeTransition != null) {
                             PreparedFrame.Transition(activeTransition, p, outBmp, inBmp, g, overlays)
                         } else {
@@ -468,8 +480,8 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
 
             // Intro / outro fade fallback for single clips when a fade-style SimpleTransition is active
             val simple = activeSimpleTransition
-            if (simple != null && allActive.size == 1 && simple.fadesEdges) {
-                val solo = allActive.first()
+            if (simple != null && drawable.size == 1 && simple.fadesEdges) {
+                val solo = drawable.first()
                 val fadeLen = simple.durationSec.coerceAtMost(solo.duration * 0.45)
                 val localT = tSec - solo.start
                 val rem = solo.end - tSec
@@ -489,7 +501,7 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
             }
         }
 
-        val layers = allActive.mapNotNull { buildLayerDraw(it, tSec, assetsById, activeLook, maxW, exact) }
+        val layers = drawable.mapNotNull { buildLayerDraw(it, tSec, assetsById, activeLook, maxW, exact, allActive, adjIds) }
         return if (layers.isEmpty()) PreparedFrame.Empty else PreparedFrame.MultiLayer(layers)
     }
 

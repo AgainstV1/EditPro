@@ -171,6 +171,9 @@ object GpuVideoExporter {
 
         val bitmapCache = mutableMapOf<String, Bitmap>()
         val videoRetrievers = mutableMapOf<String, MediaMetadataRetriever>()
+        // Sequential MediaCodec decoders. Export walks the timeline in order, so a decoder can
+        // just keep draining forward instead of re-seeking for every frame.
+        val videoDecoders = mutableMapOf<String, VideoFrameDecoder>()
         val lastVideoFrameByClip = mutableMapOf<String, Bitmap>()
         var eglCore: EglCore? = null
         var eglSurface: android.opengl.EGLSurface? = null
@@ -190,6 +193,7 @@ object GpuVideoExporter {
                     val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
                     BitmapFactory.decodeFile(path, opts)?.let { bitmapCache[asset.id] = it }
                 } else if (asset.kind == AssetKind.VIDEO && !videoRetrievers.containsKey(asset.id)) {
+                    videoDecoders.getOrPut(asset.id) { VideoFrameDecoder(path) }
                     val ret = MediaMetadataRetriever()
                     try {
                         ret.setDataSource(path)
@@ -378,7 +382,7 @@ object GpuVideoExporter {
                         adj
                     )
                     val bmp = if (asset.kind == AssetKind.COLOR) null else {
-                        fetchFrameWithFallback(rc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip)
+                        fetchFrameWithFallback(rc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip, videoDecoders)
                     }
                     val flatRgba = if (asset.kind == AssetKind.COLOR) {
                         parseColorRgba(asset.colorHex ?: "#2678ff")
@@ -426,8 +430,8 @@ object GpuVideoExporter {
 
                 if (transitionPair != null && activeTransition != null) {
                     val (outgoingRc, incomingRc, progress) = transitionPair
-                    val outBmp = fetchFrameWithFallback(outgoingRc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip)
-                    val inBmp = fetchFrameWithFallback(incomingRc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip)
+                    val outBmp = fetchFrameWithFallback(outgoingRc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip, videoDecoders)
+                    val inBmp = fetchFrameWithFallback(incomingRc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip, videoDecoders)
                     val outAnim = TimelineEngine.animatedProps(outgoingRc.clip, tSec - outgoingRc.start)
                     val grade = GpuMath.applyAdjustmentIfPresent(
                         GpuMath.resolveGrade(outAnim.filters, activeLook, outAnim.opacity, timeSec = tSec),
@@ -446,8 +450,8 @@ object GpuVideoExporter {
                     drawOverlaysAt(tSec, allActive)
                 } else if (transitionPair != null && activeSimpleTransition != null) {
                     val (outgoingRc, incomingRc, progress) = transitionPair
-                    val outBmp = fetchFrameWithFallback(outgoingRc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip)
-                    val inBmp = fetchFrameWithFallback(incomingRc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip)
+                    val outBmp = fetchFrameWithFallback(outgoingRc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip, videoDecoders)
+                    val inBmp = fetchFrameWithFallback(incomingRc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip, videoDecoders)
                     val outAnim = TimelineEngine.animatedProps(outgoingRc.clip, tSec - outgoingRc.start)
                     val grade = GpuMath.applyAdjustmentIfPresent(
                         GpuMath.resolveGrade(outAnim.filters, activeLook, outAnim.opacity, timeSec = tSec),
@@ -472,7 +476,7 @@ object GpuVideoExporter {
                         val fadeLen = simpleFade.durationSec.coerceAtMost(solo.duration * 0.45)
                         val localT = tSec - solo.start
                         val rem = solo.end - tSec
-                        val bmp = fetchFrameWithFallback(solo, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip)
+                        val bmp = fetchFrameWithFallback(solo, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip, videoDecoders)
                         val anim = TimelineEngine.animatedProps(solo.clip, localT.coerceAtLeast(0.0))
                         val soloAdj = GpuMath.resolveActiveAdjustment(
                             activeLayers = allActive,
@@ -522,7 +526,7 @@ object GpuVideoExporter {
                             layerAdj
                         )
                         val bmp = if (asset.kind == AssetKind.COLOR) null else {
-                            fetchFrameWithFallback(rc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip)
+                            fetchFrameWithFallback(rc, tSec, assetsById, bitmapCache, videoRetrievers, lastVideoFrameByClip, videoDecoders)
                         }
                         val flatRgba = if (asset.kind == AssetKind.COLOR) {
                             parseColorRgba(asset.colorHex ?: "#2678ff")
@@ -619,6 +623,8 @@ object GpuVideoExporter {
             lastVideoFrameByClip.clear()
             bitmapCache.values.forEach { runCatching { it.recycle() } }
             videoRetrievers.values.forEach { runCatching { it.release() } }
+            videoDecoders.values.forEach { runCatching { it.release() } }
+            videoDecoders.clear()
         }
     }
 
@@ -655,15 +661,29 @@ object GpuVideoExporter {
         assetsById: Map<String, MediaAsset>,
         bitmaps: Map<String, Bitmap>,
         retrievers: Map<String, MediaMetadataRetriever>,
-        lastFrames: MutableMap<String, Bitmap>
+        lastFrames: MutableMap<String, Bitmap>,
+        decoders: Map<String, VideoFrameDecoder> = emptyMap()
     ): Bitmap? {
         val asset = rc.clip.assetId?.let { assetsById[it] } ?: return null
         return when (asset.kind) {
             AssetKind.IMAGE -> bitmaps[asset.id]
             AssetKind.VIDEO -> {
-                val ret = retrievers[asset.id] ?: return lastFrames[rc.clip.id]?.takeUnless { it.isRecycled }
                 val localT = (tSec - rc.start).coerceAtLeast(0.0)
                 val targetUs = max(0L, ((rc.clip.trimIn + localT * rc.clip.speed) * 1_000_000.0).toLong())
+
+                // Sequential hardware decode first: the export loop asks for frames in order, so
+                // the decoder drains forward instead of seeking to a keyframe for every frame.
+                val decoder = decoders[asset.id]
+                if (decoder != null && !decoder.isUnavailable) {
+                    val codecFrame = runCatching { decoder.frameAt(targetUs, 1920, 500L) }.getOrNull()
+                    if (codecFrame != null && !codecFrame.isRecycled) {
+                        val prev = lastFrames.put(rc.clip.id, codecFrame)
+                        if (prev != null && prev !== codecFrame && !prev.isRecycled) prev.recycle()
+                        return codecFrame
+                    }
+                }
+
+                val ret = retrievers[asset.id] ?: return lastFrames[rc.clip.id]?.takeUnless { it.isRecycled }
                 val decoded = runCatching {
                     ret.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                         ?: ret.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_PREVIOUS_SYNC)

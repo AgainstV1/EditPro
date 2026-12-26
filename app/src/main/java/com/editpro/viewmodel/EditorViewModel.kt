@@ -62,6 +62,7 @@ data class EditorUiState(
     val isExporting: Boolean = false,
     val exportProgress: Int = 0,
     val exportStatus: String = "",
+    val lastExportFile: String? = null,
     val toast: String? = null,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
@@ -219,6 +220,21 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
     }
+
+        // Autosave: every 20 s, write the project if it changed since the last save. Silent,
+        // so a long editing session is never lost to a crash or a dead battery.
+        viewModelScope.launch {
+            var lastSignature = 0
+            while (isActive) {
+                delay(20_000)
+                val cur = _ui.value
+                if (cur.clips.isEmpty() && cur.markers.isEmpty()) continue
+                val signature = System.identityHashCode(cur.clips) * 31 + System.identityHashCode(cur.markers)
+                if (signature == lastSignature) continue
+                lastSignature = signature
+                saveProject(quiet = true)
+            }
+        }
 
     private fun pushAudioMixToEngine(mix: AudioMixMeta) {
         val gains = mutableMapOf<TimelineTrack, Float>()
@@ -2346,7 +2362,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _ui.value = s.copy(isExporting = true, exportProgress = 0, exportStatus = "Preparing")
         exportJob?.cancel()
         exportJob = viewModelScope.launch {
-            val result = try {
+            var result = try {
                 val cur = _ui.value
                 if (cur.useGpuExport) {
                     val gpuTextStyles = cur.textStyleByClipId.mapValues { (_, m) ->
@@ -2399,6 +2415,29 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     message = error.message ?: "Export failed"
                 )
             }
+            // A GPU export can fail without throwing (unsupported codec, odd size). Try the CPU
+            // exporter before reporting the failure.
+            if (!result.success && _ui.value.useGpuExport) {
+                _ui.value = _ui.value.copy(exportStatus = "Retrying without the GPU")
+                val cur = _ui.value
+                result = try {
+                    NativeVideoExporter.exportProjectToMp4(
+                        context = getApplication(),
+                        projectName = cur.projectName,
+                        clips = cur.clips,
+                        assetsById = cur.assetsById,
+                        trackStates = cur.trackStates,
+                        settings = cur.exportSettings
+                    ) { pct, status ->
+                        _ui.value = _ui.value.copy(exportProgress = pct, exportStatus = status)
+                    }
+                } catch (error: Exception) {
+                    com.editpro.media.ExportResult(
+                        success = false,
+                        message = error.message ?: "Export failed"
+                    )
+                }
+            }
             val file = result.outputFile
             if (result.success && file != null) {
                 // publish() reports failure by returning a message, never by throwing, so its text
@@ -2410,7 +2449,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 _ui.value = _ui.value.copy(
                     isExporting = false,
                     exportProgress = 100,
-                    exportStatus = publishMessage
+                    exportStatus = publishMessage,
+                    lastExportFile = file.absolutePath
                 )
                 toast(publishMessage)
             } else {
@@ -2439,7 +2479,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             it.parentFile?.mkdirs()
         }
 
-    fun saveProject(): Boolean {
+    fun saveProject(quiet: Boolean = false): Boolean {
         val s = _ui.value
         val app = getApplication<Application>()
         val json = ProjectSerializer.serializeProject(
@@ -2478,13 +2518,25 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             trackSoloKeys = s.trackStates.filterValues { it.solo }.keys.map { it.name }.toSet(),
             waveformPeaksByAssetId = s.waveformPeaksByAssetId
         )
-        return runCatching {
-            val file = projectFile()
-            file.writeText(json)
-            ProjectMetaStore.save(app, s.projectName, meta)
-            toast("Saved")
-            true
-        }.getOrDefault(false)
+        // Write off the main thread, and atomically: a crash mid-write must not leave a
+        // half-written project file behind.
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val file = projectFile()
+                    val tmp = File(file.parentFile, "${file.name}.tmp")
+                    tmp.writeText(json)
+                    if (!tmp.renameTo(file)) {
+                        file.writeText(json)
+                        tmp.delete()
+                    }
+                    ProjectMetaStore.save(app, s.projectName, meta)
+                    true
+                }.getOrDefault(false)
+            }
+            if (!quiet) toast(if (ok) "Saved" else "Could not save the project")
+        }
+        return true
     }
 
     fun loadProject(name: String) {

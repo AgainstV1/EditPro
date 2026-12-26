@@ -2405,6 +2405,23 @@ fun PrExportPanel(state: EditorUiState, vm: EditorViewModel) {
             if (state.exportStatus.isNotBlank()) {
                 Text(state.exportStatus, color = PrTheme.TextSecondary, fontSize = 9.5.sp)
             }
+            val exportedPath = state.lastExportFile
+            if (exportedPath != null) {
+                val ctx = LocalContext.current
+                PrCompactButton("Share", onClick = {
+                    runCatching {
+                        val uri = androidx.core.content.FileProvider.getUriForFile(
+                            ctx, "${ctx.packageName}.fileprovider", java.io.File(exportedPath)
+                        )
+                        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "video/mp4"
+                            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        ctx.startActivity(android.content.Intent.createChooser(send, "Share video"))
+                    }
+                })
+            }
         }
     }
 }
