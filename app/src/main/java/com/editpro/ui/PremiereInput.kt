@@ -95,6 +95,8 @@ sealed interface PremiereCommand {
     data object CopyKeyframes : PremiereCommand
     data object PasteKeyframes : PremiereCommand
     data object ToggleLinkSelection : PremiereCommand
+    data class MoveToTrackExtent(val direction: Int) : PremiereCommand
+    data class ExtendToTrackExtent(val direction: Int) : PremiereCommand
 }
 
 /**
@@ -108,7 +110,8 @@ fun mapPremiereShortcut(
     ctrl: Boolean = false,
     shift: Boolean = false,
     alt: Boolean = false,
-    textFieldFocused: Boolean = false
+    textFieldFocused: Boolean = false,
+    clipSelected: Boolean = false
 ): PremiereCommand? {
     val k = key.lowercase()
 
@@ -132,6 +135,8 @@ fun mapPremiereShortcut(
             !shift && k == "z" -> PremiereCommand.Undo
             shift && k == "z" -> PremiereCommand.Redo
             !shift && k == "y" -> PremiereCommand.Redo
+            !shift && (k == "arrowleft" || k == "left") && clipSelected -> PremiereCommand.ExtendToTrackExtent(-1)
+            !shift && (k == "arrowright" || k == "right") && clipSelected -> PremiereCommand.ExtendToTrackExtent(1)
             !shift && k == "k" -> PremiereCommand.AddEdit
             shift && k == "k" -> PremiereCommand.AddEditAllTracks
             shift && k == "m" -> PremiereCommand.PrevMarker
@@ -178,8 +183,10 @@ fun mapPremiereShortcut(
     // Shift-modified navigation, keyframe, marker & zoom chords
     if (shift && !ctrl && !alt) {
         return when {
-            k == "arrowleft" || k == "left" -> PremiereCommand.StepFrames(-5)
-            k == "arrowright" || k == "right" -> PremiereCommand.StepFrames(5)
+            k == "arrowleft" || k == "left" ->
+                if (clipSelected) PremiereCommand.MoveToTrackExtent(-1) else PremiereCommand.StepFrames(-5)
+            k == "arrowright" || k == "right" ->
+                if (clipSelected) PremiereCommand.MoveToTrackExtent(1) else PremiereCommand.StepFrames(5)
             k == "k" -> PremiereCommand.ToggleKeyframe
             k == "m" -> PremiereCommand.NextMarker
             k == "i" -> PremiereCommand.GoToIn
