@@ -297,16 +297,21 @@ fun formatFileSize(bytes: Long): String {
 object TimelineEngine {
 
     fun clipDuration(clip: TimelineClip, assetsById: Map<String, MediaAsset>): Double {
-        val assetDur = clip.assetId?.let { assetsById[it]?.durationSec } ?: 5.0
-        val outPoint = if (clip.trimOut > 0.0) clip.trimOut else assetDur
-        val raw = outPoint - clip.trimIn
-        return max(0.1, raw / max(0.25, min(4.0, clip.speed)))
+        val rawAssetDur = clip.assetId?.let { assetsById[it]?.durationSec } ?: 5.0
+        val assetDur = if (rawAssetDur.isFinite() && rawAssetDur > 0.0) rawAssetDur else 5.0
+        val trimIn = if (clip.trimIn.isFinite()) max(0.0, clip.trimIn) else 0.0
+        val trimOut = if (clip.trimOut.isFinite() && clip.trimOut > 0.0) clip.trimOut else assetDur
+        val speed = if (clip.speed.isFinite()) clip.speed.coerceIn(0.25, 4.0) else 1.0
+        val raw = trimOut - trimIn
+        return max(0.1, raw / speed)
     }
 
     fun sourceSpanDuration(clip: TimelineClip, assetsById: Map<String, MediaAsset>): Double {
-        val assetDur = clip.assetId?.let { assetsById[it]?.durationSec } ?: 5.0
-        val outPoint = if (clip.trimOut > 0.0) clip.trimOut else assetDur
-        return max(0.1, outPoint - clip.trimIn)
+        val rawAssetDur = clip.assetId?.let { assetsById[it]?.durationSec } ?: 5.0
+        val assetDur = if (rawAssetDur.isFinite() && rawAssetDur > 0.0) rawAssetDur else 5.0
+        val trimIn = if (clip.trimIn.isFinite()) max(0.0, clip.trimIn) else 0.0
+        val trimOut = if (clip.trimOut.isFinite() && clip.trimOut > 0.0) clip.trimOut else assetDur
+        return max(0.1, trimOut - trimIn)
     }
 
     fun starts(clips: List<TimelineClip>, assetsById: Map<String, MediaAsset>): List<ResolvedClip> {
@@ -322,19 +327,32 @@ object TimelineEngine {
     /**
      * Returns visible visual clips active at [playheadSec] in deterministic z-order
      * (VIDEO -> VIDEO2 -> OVERLAY, then chronological start).
+     * Uses half-open `[start, end)` when another clip follows immediately on the same track so
+     * exact edit points never double-render or flash the outgoing clip.
      */
     fun activeVisualLayers(
         resolvedClips: List<ResolvedClip>,
         playheadSec: Double,
         trackStates: Map<TimelineTrack, TrackState>
-    ): List<ResolvedClip> = resolvedClips
-        .filter { rc ->
+    ): List<ResolvedClip> {
+        val t = if (playheadSec.isFinite()) playheadSec else 0.0
+        val candidates = resolvedClips.filter { rc ->
             rc.clip.track.isVisual &&
                 trackStates[rc.clip.track]?.hidden != true &&
-                playheadSec >= rc.start &&
-                playheadSec <= rc.end
+                t >= rc.start &&
+                t <= rc.end
         }
-        .sortedWith(compareBy({ it.clip.track.ordinal }, { it.start }))
+        return candidates
+            .filter { rc ->
+                if (t < rc.end) true
+                else candidates.none { other ->
+                    other.clip.id != rc.clip.id &&
+                        other.clip.track == rc.clip.track &&
+                        abs(other.start - rc.end) <= 0.001
+                }
+            }
+            .sortedWith(compareBy({ it.clip.track.ordinal }, { it.start }))
+    }
 
     fun calcProjectDuration(clips: List<TimelineClip>, assetsById: Map<String, MediaAsset>): Double {
         return starts(clips, assetsById).maxOfOrNull { it.end } ?: 0.0
@@ -398,17 +416,21 @@ object TimelineEngine {
      * Exact Newton-Raphson solver for cubic-bezier(x1, y1, x2, y2) velocity curves.
      */
     fun evalCubicBezier(t: Double, x1: Double, y1: Double, x2: Double, y2: Double): Double {
-        val u = t.coerceIn(0.0, 1.0)
+        val u = if (t.isFinite()) t.coerceIn(0.0, 1.0) else 0.0
+        val cx1 = if (x1.isFinite()) x1.coerceIn(0.0, 1.0) else 0.0
+        val cx2 = if (x2.isFinite()) x2.coerceIn(0.0, 1.0) else 1.0
+        val cy1 = if (y1.isFinite()) y1 else 0.0
+        val cy2 = if (y2.isFinite()) y2 else 1.0
         var s = u
-        for (i in 0 until 5) {
+        for (i in 0 until 8) {
             val inv = 1.0 - s
-            val x = 3.0 * inv * inv * s * x1 + 3.0 * inv * s * s * x2 + s * s * s - u
-            val dx = 3.0 * inv * inv * x1 + 6.0 * inv * s * (x2 - x1) + 3.0 * s * s * (1.0 - x2)
-            if (abs(dx) < 1e-4) break
+            val x = 3.0 * inv * inv * s * cx1 + 3.0 * inv * s * s * cx2 + s * s * s - u
+            val dx = 3.0 * inv * inv * cx1 + 6.0 * inv * s * (cx2 - cx1) + 3.0 * s * s * (1.0 - cx2)
+            if (abs(dx) < 1e-5) break
             s = (s - x / dx).coerceIn(0.0, 1.0)
         }
         val inv = 1.0 - s
-        return 3.0 * inv * inv * s * y1 + 3.0 * inv * s * s * y2 + s * s * s
+        return 3.0 * inv * inv * s * cy1 + 3.0 * inv * s * s * cy2 + s * s * s
     }
 
     /**

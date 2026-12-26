@@ -266,24 +266,75 @@ object MediaEngine {
         }
     }
 
+    /** Parsed RIFF/WAVE chunk metadata (handles non-44-byte headers with LIST/INFO/bext/JUNK chunks). */
+    data class WavInfo(
+        val sampleRate: Int,
+        val channels: Int,
+        val bitsPerSample: Int,
+        val dataOffset: Int,
+        val dataSize: Int
+    ) {
+        val bytesPerSample: Int get() = (bitsPerSample / 8).coerceAtLeast(1)
+        val frameSize: Int get() = bytesPerSample * channels.coerceAtLeast(1)
+        val totalFrames: Int get() = if (frameSize > 0) dataSize / frameSize else 0
+    }
+
+    fun parseWavInfo(bytes: ByteArray): WavInfo? {
+        if (bytes.size < 12) return null
+        fun tag(off: Int) = String(bytes, off, 4, Charsets.US_ASCII)
+        if (tag(0) != "RIFF" || tag(8) != "WAVE") return null
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        var sampleRate = 0
+        var channels = 0
+        var bitsPerSample = 0
+        var dataOffset = -1
+        var dataSize = 0
+        var pos = 12
+        while (pos + 8 <= bytes.size) {
+            val id = tag(pos)
+            val chunkSize = buf.getInt(pos + 4)
+            if (chunkSize < 0) break
+            val payloadStart = pos + 8
+            if (id == "fmt " && chunkSize >= 16 && payloadStart + 16 <= bytes.size) {
+                channels = buf.getShort(payloadStart + 2).toInt().coerceIn(1, 8)
+                sampleRate = buf.getInt(payloadStart + 4).coerceAtLeast(8000)
+                bitsPerSample = buf.getShort(payloadStart + 14).toInt()
+            } else if (id == "data" && payloadStart <= bytes.size) {
+                dataOffset = payloadStart
+                dataSize = min(chunkSize, bytes.size - payloadStart).coerceAtLeast(0)
+                if (sampleRate > 0 && channels > 0) break
+            }
+            val next = payloadStart + chunkSize + (chunkSize and 1)
+            if (next <= pos) break
+            pos = next
+        }
+        if (sampleRate <= 0 || channels <= 0 || bitsPerSample != 16 || dataOffset < 0 || dataSize <= 0) {
+            return null
+        }
+        return WavInfo(sampleRate, channels, bitsPerSample, dataOffset, dataSize)
+    }
+
     fun extractAudioWaveformPeaks(audioFile: File, count: Int = 240): List<Float> {
         try {
             if (isRiffWave(audioFile)) {
                 val bytes = audioFile.readBytes()
-                val sampleCount = (bytes.size - 44) / 2
-                if (sampleCount > 0) {
-                    val step = max(1, sampleCount / count)
-                    val buf = ByteBuffer.wrap(bytes, 44, bytes.size - 44).order(ByteOrder.LITTLE_ENDIAN)
+                val info = parseWavInfo(bytes)
+                if (info != null && info.totalFrames > 0) {
+                    val step = max(1, info.totalFrames / count)
+                    val buf = ByteBuffer.wrap(bytes, info.dataOffset, info.dataSize).order(ByteOrder.LITTLE_ENDIAN)
                     val peaks = ArrayList<Float>(count)
                     for (i in 0 until count) {
                         var peak = 0f
                         val start = i * step
-                        val end = min(sampleCount, start + step)
-                        var j = start
-                        while (j < end) {
-                            val sample = buf.getShort(j * 2).toInt() / 32768f
-                            peak = max(peak, abs(sample))
-                            j += 4
+                        val end = min(info.totalFrames, start + step)
+                        var f = start
+                        while (f < end) {
+                            val byteIdx = f * info.frameSize
+                            if (byteIdx + 2 <= info.dataSize) {
+                                val sample = buf.getShort(byteIdx).toInt() / 32768f
+                                peak = max(peak, abs(sample))
+                            }
+                            f += 4
                         }
                         peaks.add(peak.coerceIn(0.02f, 1.0f))
                     }
@@ -316,32 +367,34 @@ object MediaEngine {
             if (isRiffWave(file)) {
                 try {
                     val bytes = file.readBytes()
-                    if (bytes.size > 44) {
-                        val sr = ByteBuffer.wrap(bytes, 24, 4).order(ByteOrder.LITTLE_ENDIAN).int.coerceAtLeast(8000)
-                        val totalSamples = (bytes.size - 44) / 2
-                        val buf = ByteBuffer.wrap(bytes, 44, bytes.size - 44).order(ByteOrder.LITTLE_ENDIAN)
-                        val win = max(1, (sr * 0.05).toInt())
+                    val info = parseWavInfo(bytes)
+                    if (info != null && info.totalFrames > 0) {
+                        val buf = ByteBuffer.wrap(bytes, info.dataOffset, info.dataSize).order(ByteOrder.LITTLE_ENDIAN)
+                        val win = max(1, (info.sampleRate * 0.05).toInt())
                         val peaks = mutableListOf<Double>()
-                        var i = 0
-                        while (i < totalSamples) {
+                        var frame = 0
+                        while (frame < info.totalFrames) {
                             var sumSq = 0.0
-                            val end = min(totalSamples, i + win)
-                            var j = i
+                            val end = min(info.totalFrames, frame + win)
+                            var f = frame
                             var count = 0
-                            while (j < end) {
-                                val s = buf.getShort(j * 2).toDouble() / 32768.0
-                                sumSq += s * s
-                                count++
-                                j += 4
+                            while (f < end) {
+                                val byteIdx = f * info.frameSize
+                                if (byteIdx + 2 <= info.dataSize) {
+                                    val s = buf.getShort(byteIdx).toDouble() / 32768.0
+                                    sumSq += s * s
+                                    count++
+                                }
+                                f += 4
                             }
                             val rms = if (count > 0) sqrt(sumSq / count) else 0.0
                             if (rms > 0.22) {
-                                val tSec = (i.toDouble() / sr) - trimInSec
+                                val tSec = (frame.toDouble() / info.sampleRate) - trimInSec
                                 if (tSec in 0.0..clipDurationSec && (peaks.isEmpty() || tSec - peaks.last() > 0.38)) {
                                     peaks.add(tSec)
                                 }
                             }
-                            i += win
+                            frame += win
                         }
                         if (peaks.size >= 2) {
                             peaks.take(24).forEachIndexed { idx, tSec ->

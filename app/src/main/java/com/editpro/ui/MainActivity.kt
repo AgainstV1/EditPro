@@ -91,7 +91,8 @@ class MainActivity : ComponentActivity() {
                 )
             } else {
                 HomeScreen(
-                    projects = remember(projectVersion) { vm.listProjects() },
+                    projects = remember(projectVersion, state.thumbnailVersion) { vm.listProjects() },
+                    thumbnails = remember(projectVersion, state.thumbnailVersion) { vm.projectThumbnails() },
                     toast = state.toast,
                     onOpen = { name ->
                         vm.loadProject(name)

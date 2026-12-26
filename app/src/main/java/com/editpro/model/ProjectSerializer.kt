@@ -54,6 +54,7 @@ object ProjectSerializer {
                     put("kind", a.kind.id)
                     put("size", a.sizeBytes)
                     put("duration", a.durationSec)
+                    put("durationGuess", a.durationGuess)
                     put("bin", a.bin)
                     put("favorite", a.favorite)
                     if (a.colorHex != null) put("color", a.colorHex)
@@ -66,11 +67,17 @@ object ProjectSerializer {
         return root.toString(2)
     }
 
+    private fun JSONObject.finiteDouble(key: String, fallback: Double): Double {
+        val v = optDouble(key, fallback)
+        return if (v.isFinite()) v else fallback
+    }
+
     fun deserializeProject(rawJson: String): ProjectDocument {
         val obj = JSONObject(rawJson)
         val fmt = obj.optString("format", "")
         require(fmt == "filmcraft-project") { "Not a valid Filmcraft / EditPro project file" }
         val name = obj.optString("name", "Imported Project")
+        val createdAt = obj.optString("createdAt", "").ifBlank { Instant.now().toString() }
         val settingsObj = obj.optJSONObject("settings")
         val settings = ProjectSettings(
             width = settingsObj?.optInt("width", 1280) ?: 1280,
@@ -85,7 +92,7 @@ object ProjectSerializer {
         val markers = (0 until markersArr.length()).mapNotNull { i ->
             markersArr.optJSONObject(i)?.let {
                 TimelineMarker(
-                    time = it.optDouble("time", 0.0),
+                    time = it.finiteDouble("time", 0.0).coerceAtLeast(0.0),
                     label = it.optString("label", "Marker")
                 )
             }
@@ -99,7 +106,8 @@ object ProjectSerializer {
                     mimeType = it.optString("type", ""),
                     kind = AssetKind.fromId(it.optString("kind", "video")),
                     sizeBytes = it.optLong("size", 0L),
-                    durationSec = it.optDouble("duration", 5.0),
+                    durationSec = it.finiteDouble("duration", 5.0).coerceAtLeast(0.0),
+                    durationGuess = it.optBoolean("durationGuess", false),
                     bin = it.optString("bin", "Imported"),
                     favorite = it.optBoolean("favorite", false),
                     colorHex = it.optString("color").takeIf { c -> c.isNotEmpty() },
@@ -110,6 +118,7 @@ object ProjectSerializer {
         }
         return ProjectDocument(
             name = name,
+            createdAt = createdAt,
             settings = settings,
             clips = clips,
             markers = markers,
@@ -230,12 +239,12 @@ object ProjectSerializer {
             id = o.optString("id", generateUid()),
             assetId = assetIdRaw,
             track = TimelineTrack.fromKey(o.optString("track", "video")),
-            startAt = o.optDouble("startAt", 0.0),
-            trimIn = o.optDouble("trimIn", 0.0),
-            trimOut = o.optDouble("trimOut", 5.0),
+            startAt = o.finiteDouble("startAt", 0.0).coerceAtLeast(0.0),
+            trimIn = o.finiteDouble("trimIn", 0.0).coerceAtLeast(0.0),
+            trimOut = o.finiteDouble("trimOut", 5.0).coerceAtLeast(0.0),
             filters = jsonToFilters(filtersObj),
             rig = jsonToRig(rigObj),
-            volume = o.optDouble("volume", 100.0),
+            volume = o.finiteDouble("volume", 100.0).coerceIn(0.0, 200.0),
             text = o.optString("text", ""),
             fontSize = o.optInt("fontSize", 42),
             fontFamily = o.optString("fontFamily", "system-ui"),
@@ -244,22 +253,22 @@ object ProjectSerializer {
             textAlign = o.optString("textAlign", "center"),
             verticalPosition = o.optString("verticalPosition", "center"),
             strokeColor = o.optString("strokeColor", "#000000"),
-            strokeWidth = o.optDouble("strokeWidth", 0.0).toFloat(),
+            strokeWidth = o.finiteDouble("strokeWidth", 0.0).toFloat(),
             shadow = o.optBoolean("shadow", true),
-            opacity = o.optDouble("opacity", 100.0),
-            scale = o.optDouble("scale", 100.0),
-            rotation = o.optDouble("rotation", 0.0),
-            x = o.optDouble("x", 0.0),
-            y = o.optDouble("y", 0.0),
+            opacity = o.finiteDouble("opacity", 100.0).coerceIn(0.0, 100.0),
+            scale = o.finiteDouble("scale", 100.0).coerceAtLeast(1.0),
+            rotation = o.finiteDouble("rotation", 0.0),
+            x = o.finiteDouble("x", 0.0),
+            y = o.finiteDouble("y", 0.0),
             flipH = o.optBoolean("flipH", false),
             flipV = o.optBoolean("flipV", false),
-            fadeOut = o.optDouble("fadeOut", 0.0),
-            fadeInAudio = o.optDouble("fadeInAudio", 0.0),
-            fadeOutAudio = o.optDouble("fadeOutAudio", 0.0),
+            fadeOut = o.finiteDouble("fadeOut", 0.0).coerceAtLeast(0.0),
+            fadeInAudio = o.finiteDouble("fadeInAudio", 0.0).coerceAtLeast(0.0),
+            fadeOutAudio = o.finiteDouble("fadeOutAudio", 0.0).coerceAtLeast(0.0),
             transition = o.optString("transition", "none"),
             transitionOut = o.optString("transitionOut", "none"),
-            transitionDuration = o.optDouble("transitionDuration", 0.45),
-            speed = o.optDouble("speed", 1.0),
+            transitionDuration = o.finiteDouble("transitionDuration", 0.45).coerceAtLeast(0.05),
+            speed = o.finiteDouble("speed", 1.0).coerceIn(0.25, 4.0),
             ease = o.optString("ease", "ease"),
             bezier = bezier,
             curveName = o.optString("curveName", "Cubic Smooth"),
@@ -268,10 +277,10 @@ object ProjectSerializer {
             blendMode = o.optString("blendMode", "normal"),
             cornerRadius = o.optInt("cornerRadius", 0),
             audioEq = audioEq,
-            audioPan = o.optDouble("audioPan", 0.0),
-            audioComp = o.optDouble("audioComp", 0.0),
-            audioDeess = o.optDouble("audioDeess", 0.0),
-            audioReverb = o.optDouble("audioReverb", 0.0),
+            audioPan = o.finiteDouble("audioPan", 0.0).coerceIn(-100.0, 100.0),
+            audioComp = o.finiteDouble("audioComp", 0.0),
+            audioDeess = o.finiteDouble("audioDeess", 0.0),
+            audioReverb = o.finiteDouble("audioReverb", 0.0),
             keyframes = keyframes,
             volumeKeyframes = volumeKeyframes,
             label = o.optString("label", "Clip")
