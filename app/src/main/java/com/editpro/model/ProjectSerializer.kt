@@ -145,6 +145,8 @@ object ProjectSerializer {
         put("verticalPosition", c.verticalPosition)
         put("strokeColor", c.strokeColor)
         put("strokeWidth", c.strokeWidth.toDouble())
+        put("textGlowColor", c.textGlowColor)
+        put("textGlowStrength", c.textGlowStrength.toDouble())
         put("shadow", c.shadow)
         put("opacity", c.opacity)
         put("scale", c.scale)
@@ -254,6 +256,8 @@ object ProjectSerializer {
             verticalPosition = o.optString("verticalPosition", "center"),
             strokeColor = o.optString("strokeColor", "#000000"),
             strokeWidth = o.finiteDouble("strokeWidth", 0.0).toFloat(),
+            textGlowColor = o.optString("textGlowColor", "#000000"),
+            textGlowStrength = o.finiteDouble("textGlowStrength", 0.0).toFloat(),
             shadow = o.optBoolean("shadow", true),
             opacity = o.finiteDouble("opacity", 100.0).coerceIn(0.0, 100.0),
             scale = o.finiteDouble("scale", 100.0).coerceAtLeast(1.0),

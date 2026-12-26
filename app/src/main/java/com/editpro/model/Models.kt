@@ -163,6 +163,10 @@ data class TimelineClip(
     val verticalPosition: String = "center",
     val strokeColor: String = "#000000",
     val strokeWidth: Float = 0f,
+    /** Colour of the glow behind the text, any #RRGGBB. */
+    val textGlowColor: String = "#000000",
+    /** Glow strength, 0 = off. */
+    val textGlowStrength: Float = 0f,
     val shadow: Boolean = true,
     val opacity: Double = 100.0,
     val scale: Double = 100.0,

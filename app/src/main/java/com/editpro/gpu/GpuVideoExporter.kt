@@ -866,6 +866,25 @@ object GpuVideoExporter {
                 canvas.drawRoundRect(rect, radius, radius, bgPaint)
             }
 
+            // Coloured glow: the same text drawn first with a blurred shadow in the glow colour.
+            if (rc.clip.textGlowStrength > 0.001f) {
+                val glowColor = runCatching { Color.parseColor(rc.clip.textGlowColor) }.getOrDefault(Color.WHITE)
+                val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = glowColor
+                    alpha = finalAlphaInt
+                    textSize = textSizePx
+                    this.typeface = typeface
+                    textAlign = align
+                    setShadowLayer(
+                        rc.clip.textGlowStrength.coerceIn(0f, 1f) * 26f * scaleFactor,
+                        0f, 0f, glowColor
+                    )
+                }
+                for (i in lines.indices) {
+                    canvas.drawText(lines[i], anchorX, firstBaselineY + i * lineStep, glowPaint)
+                }
+            }
+
             for (i in lines.indices) {
                 val line = lines[i]
                 val baselineY = firstBaselineY + i * lineStep

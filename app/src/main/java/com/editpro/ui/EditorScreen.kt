@@ -1325,6 +1325,7 @@ private fun PrMonitorOverlays(
 
         Box(modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 12.dp)) {
             Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .align(boxAlignment)
                     .graphicsLayer {
@@ -1347,6 +1348,26 @@ private fun PrMonitorOverlays(
                         } else Modifier
                     )
             ) {
+                if (rc.clip.textGlowStrength > 0.001f) {
+                    val glowColor = remember(rc.clip.textGlowColor) {
+                        runCatching { Color(android.graphics.Color.parseColor(rc.clip.textGlowColor)) }.getOrDefault(Color.White)
+                    }
+                    Text(
+                        text = shownText,
+                        color = glowColor,
+                        fontSize = (rc.clip.fontSize * (anim.scale / 100.0).toFloat() * baseScale).coerceAtLeast(6f).sp,
+                        fontWeight = fontWeight,
+                        fontFamily = fontFamily,
+                        textAlign = align,
+                        style = TextStyle(
+                            shadow = Shadow(
+                                color = glowColor,
+                                offset = Offset.Zero,
+                                blurRadius = rc.clip.textGlowStrength.coerceIn(0f, 1f) * 26f
+                            )
+                        )
+                    )
+                }
                 Text(
                     text = shownText,
                     color = textColor,
