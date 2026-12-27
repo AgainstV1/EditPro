@@ -2514,7 +2514,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val out = withContext(Dispatchers.IO) {
                 val dir = File(getApplication<Application>().filesDir, "ai").apply { mkdirs() }
                 val f = File(dir, "${asset.name.substringBeforeLast('.')}_denoised.wav")
-                runCatching { f.writeBytes(bytes) }.getOrNull()
+                runCatching { f.writeBytes(bytes); f }.getOrNull()
             }
             if (out == null) { toast("Could not save the denoised audio"); return@launch }
             val newAsset = asset.copy(
@@ -2549,7 +2549,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val out = withContext(Dispatchers.IO) {
                 val dir = File(getApplication<Application>().filesDir, "ai").apply { mkdirs() }
                 val f = File(dir, "${asset.name.substringBeforeLast('.')}_cutout.png")
-                runCatching { f.writeBytes(bytes) }.getOrNull()
+                runCatching { f.writeBytes(bytes); f }.getOrNull()
             }
             if (out == null) { toast("Could not save the cutout"); return@launch }
             val newAsset = asset.copy(
