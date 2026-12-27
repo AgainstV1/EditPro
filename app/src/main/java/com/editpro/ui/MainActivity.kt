@@ -175,6 +175,6 @@ class MainActivity : ComponentActivity() {
     private fun startLocalAi() {
         if (!AiPrefs.isEnabled(this)) return
         runCatching { startService(Intent(this, AiBackendService::class.java)) }
-        Thread(name = "ai-wake") { runCatching { LocalAi.wake() } }.start()
+        Thread({ runCatching { LocalAi.wake() } }, "ai-wake").start()
     }
 }
