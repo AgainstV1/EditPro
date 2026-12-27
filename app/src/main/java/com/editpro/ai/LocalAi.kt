@@ -37,7 +37,7 @@ object LocalAi {
     /** Speech to subtitles. Accepts audio or video; the gateway converts with ffmpeg. */
     fun transcribe(file: File): Transcript? {
         val body = post("/transcribe", file.readBytes()) ?: return null
-        val json = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        val json = runCatching { JSONObject(String(body)) }.getOrNull() ?: return null
         val srt = json.optString("srt", "")
         val text = json.optString("text", "")
         if (srt.isBlank() && text.isBlank()) return null
@@ -55,7 +55,7 @@ object LocalAi {
     /** Face boxes in the image, as fractions of width/height. */
     fun faceDetect(file: File): List<FloatArray>? {
         val body = post("/face-detect", file.readBytes()) ?: return null
-        val json = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        val json = runCatching { JSONObject(String(body)) }.getOrNull() ?: return null
         val faces = json.optJSONArray("faces") ?: return emptyList()
         val out = ArrayList<FloatArray>()
         for (i in 0 until faces.length()) {
