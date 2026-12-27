@@ -1553,7 +1553,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             allClips = s.clips,
             assetsById = s.assetsById,
             playhead = s.playheadSec,
-            magneticSnap = s.snapEnabled && !disableSnap
+            magneticSnap = s.snapEnabled && !disableSnap,
+            laneOf = { c -> s.textLaneByClipId[c.id] ?: 0 }
         )
         _ui.value = s.copy(
             clips = s.clips.map { if (it.id == id) it.copy(track = track, startAt = resolved) else it }

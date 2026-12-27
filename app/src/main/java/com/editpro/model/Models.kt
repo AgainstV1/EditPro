@@ -377,12 +377,21 @@ object TimelineEngine {
         allClips: List<TimelineClip>,
         assetsById: Map<String, MediaAsset>,
         playhead: Double,
-        magneticSnap: Boolean
+        magneticSnap: Boolean,
+        /** Text lane of a clip; the two text lanes are separate layers and may overlap. */
+        laneOf: (TimelineClip) -> Int = { 0 }
     ): Double {
         var s = max(0.0, desired)
-        val others = starts(allClips, assetsById)
-            .filter { it.clip.id != clipId && it.clip.track == track }
+        val resolvedAll = starts(allClips, assetsById)
+        val selfLane = allClips.firstOrNull { it.id == clipId }?.let(laneOf) ?: 0
+        val others = resolvedAll
+            .filter {
+                it.clip.id != clipId && it.clip.track == track &&
+                    (track != TimelineTrack.TEXT || laneOf(it.clip) == selfLane)
+            }
             .sortedBy { it.start }
+        // Everything on the other layers: never blocks, only pulls the edge into line.
+        val otherLayers = resolvedAll.filter { it.clip.id != clipId && it.clip.track != track }
 
         if (magneticSnap && scalePxPerSec > 0.0) {
             data class SnapCandidate(val start: Double, val distPx: Double)
@@ -395,10 +404,22 @@ object TimelineEngine {
             val best = candidates.filter { it.distPx <= 11.0 }.minByOrNull { it.distPx }
             if (best != null) {
                 s = max(0.0, best.start)
+            } else {
+                // A lighter pull from the layers above and below: line this clip's head or tail
+                // up with theirs (head to head, tail to tail, or a cut point).
+                val cross = mutableListOf<SnapCandidate>()
+                for (q in otherLayers) {
+                    cross.add(SnapCandidate(q.start, abs((s - q.start) * scalePxPerSec)))
+                    cross.add(SnapCandidate(q.end, abs((s - q.end) * scalePxPerSec)))
+                    cross.add(SnapCandidate(q.start - duration, abs((s + duration - q.start) * scalePxPerSec)))
+                    cross.add(SnapCandidate(q.end - duration, abs((s + duration - q.end) * scalePxPerSec)))
+                }
+                val pull = cross.filter { it.distPx <= 7.0 }.minByOrNull { it.distPx }
+                if (pull != null) s = max(0.0, pull.start)
             }
         }
 
-        // Clips on the same track may touch, but must never overlap.
+        // Clips on the same layer may touch, but must never overlap.
         for (pass in 0 until (others.size + 2)) {
             val hit = others.find { q ->
                 s < q.end - 0.001 && (s + duration) > q.start + 0.001
