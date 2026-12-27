@@ -83,7 +83,7 @@ editor. Both apps are free and open source.
 ## Built with
 
 Kotlin and Jetpack Compose, rendering on the GPU and exporting through Android's own video encoder.
-No ads, no tracking, no internet permission.
+No ads, no tracking. The only connection the app ever makes is to 127.0.0.1, for the optional local AI gateway running on the same device.
 
 ## Licence
 
