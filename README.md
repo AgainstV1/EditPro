@@ -80,6 +80,22 @@ editor. Both apps are free and open source.
 
 ---
 
+## AI
+
+Four small models run on the phone itself, behind a local gateway on `127.0.0.1:8787`. Nothing leaves the device.
+
+| Model | In EditPro |
+| --- | --- |
+| [BlazeFace](https://github.com/google-ai-edge/mediapipe) | finds faces — **Centre on face** |
+| [U²-Net Small (u2netp)](https://github.com/xuebinqin/U-2-Net) | cuts the subject out — **Remove background** |
+| [Whisper Tiny q5_1](https://github.com/ggml-org/whisper.cpp) | speech to subtitles — **Transcribe to captions** |
+| [RNNoise v0.2](https://github.com/xiph/rnnoise) | cleans up the audio — **Denoise audio** |
+
+The backend wakes when EditPro starts (or when the **Local AI on** switch in the Effects panel is
+turned on) and stops when the app is swiped away from recents, or when that switch is turned off.
+
+---
+
 ## Built with
 
 Kotlin and Jetpack Compose, rendering on the GPU and exporting through Android's own video encoder.

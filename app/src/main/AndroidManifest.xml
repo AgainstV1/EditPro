@@ -16,6 +16,10 @@
         android:label="EditPro"
         android:supportsRtl="true"
         android:theme="@style/Theme.EditPro">
+        <service
+            android:name=".ai.AiBackendService"
+            android:exported="false" />
+
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"

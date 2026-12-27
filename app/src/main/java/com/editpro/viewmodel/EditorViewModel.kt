@@ -64,6 +64,8 @@ data class EditorUiState(
     val exportProgress: Int = 0,
     /** Wall clock when the current export started, for the time-left estimate. */
     val exportStartedAtMs: Long = 0L,
+    /** Local AI backend switch: on means the backend runs while the app is open. */
+    val localAiEnabled: Boolean = true,
     val exportStatus: String = "",
     val lastExportFile: String? = null,
     val toast: String? = null,
@@ -192,7 +194,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             keyframePresets = loadedPresets.presets,
             importedEffectIds = scanUserJsonIds("effects"),
             importedTransitionIds = scanUserJsonIds("transitions"),
-            customFonts = loadedFonts
+            customFonts = loadedFonts,
+            localAiEnabled = com.editpro.ai.AiPrefs.isEnabled(getApplication())
         )
         viewModelScope.launch {
             var lastClips: List<TimelineClip>? = null
@@ -2457,6 +2460,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     // ---------------------------------------------------------------- local AI (ai-gateway)
 
+    /** Whether the local AI backend should run while the app is open. */
+    fun setLocalAiEnabled(on: Boolean) {
+        com.editpro.ai.AiPrefs.setEnabled(getApplication(), on)
+        _ui.value = _ui.value.copy(localAiEnabled = on)
+        viewModelScope.launch(Dispatchers.IO) {
+            if (on) com.editpro.ai.LocalAi.wake() else com.editpro.ai.LocalAi.stopBackend()
+        }
+    }
+
     private fun selectedClipFile(): Triple<TimelineClip, MediaAsset, File>? {
         val s = _ui.value
         val clip = s.selectedClip ?: return null
@@ -2506,14 +2518,22 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val (clip, asset, file) = picked
         toast("Denoising…")
         viewModelScope.launch {
-            val bytes = withContext(Dispatchers.IO) { com.editpro.ai.LocalAi.denoise(file) }
-            if (bytes == null || bytes.isEmpty()) {
+            val result = withContext(Dispatchers.IO) { com.editpro.ai.LocalAi.denoise(file) }
+            if (result == null || result.first.isEmpty()) {
                 toast("Denoise failed - is the AI gateway running?")
                 return@launch
             }
+            val (bytes, mime) = result
+            val ext = when {
+                mime.contains("mpeg") -> "mp3"
+                mime.contains("flac") -> "flac"
+                mime.contains("mp4") -> "m4a"
+                mime.contains("ogg") -> "ogg"
+                else -> "wav"
+            }
             val out = withContext(Dispatchers.IO) {
                 val dir = File(getApplication<Application>().filesDir, "ai").apply { mkdirs() }
-                val f = File(dir, "${asset.name.substringBeforeLast('.')}_denoised.wav")
+                val f = File(dir, "${asset.name.substringBeforeLast('.')}_denoised.$ext")
                 runCatching { f.writeBytes(bytes); f }.getOrNull()
             }
             if (out == null) { toast("Could not save the denoised audio"); return@launch }
@@ -2582,11 +2602,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 toast("Face detect failed - is the AI gateway running?")
                 return@launch
             }
-            val best = faces.maxByOrNull { it[2] * it[3] }
+            val best = faces.maxByOrNull { (it[2] - it[0]) * (it[3] - it[1]) }
             if (best == null) { toast("No faces found"); return@launch }
-            // Face centre in 0..1, mapped to the clip's x/y offset (-100..100 is a full frame).
-            val cx = best[0] + best[2] / 2f
-            val cy = best[1] + best[3] / 2f
+            // box_norm: face centre in 0..1, mapped to the clip's x/y offset (-100..100 is a full frame).
+            val cx = (best[0] + best[2]) / 2f
+            val cy = (best[1] + best[3]) / 2f
             snap("Centre on face")
             updateSelected { it.copy(x = (0.5 - cx) * 200.0, y = (0.5 - cy) * 200.0) }
             toast("Centred on face")

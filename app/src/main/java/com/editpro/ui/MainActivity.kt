@@ -19,6 +19,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.editpro.ai.AiBackendService
+import com.editpro.ai.AiPrefs
+import com.editpro.ai.LocalAi
 import com.editpro.viewmodel.EditorViewModel
 
 class MainActivity : ComponentActivity() {
@@ -28,6 +31,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableHighRefreshRate()
         captureBridgeIntent(intent)
+        startLocalAi()
         setContent {
             val vm: EditorViewModel = viewModel()
             val state by vm.ui.collectAsState()
@@ -165,5 +169,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /** Local AI runs with the app: the service watches the recents list, the backend wakes here. */
+    private fun startLocalAi() {
+        if (!AiPrefs.isEnabled(this)) return
+        runCatching { startService(Intent(this, AiBackendService::class.java)) }
+        Thread(name = "ai-wake") { runCatching { LocalAi.wake() } }.start()
     }
 }

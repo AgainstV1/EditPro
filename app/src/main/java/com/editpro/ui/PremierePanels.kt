@@ -52,6 +52,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -1643,6 +1644,10 @@ fun PrEffectsPanel(
 
             PrAccordionSection(title = "Local AI", defaultOpen = false) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Text("Local AI on", color = PrTheme.TextPrimary, fontSize = 10.sp)
+                        Switch(checked = state.localAiEnabled, onCheckedChange = { vm.setLocalAiEnabled(it) })
+                    }
                     PrCompactButton("Transcribe to captions", onClick = { vm.aiTranscribeSelected() })
                     PrCompactButton("Denoise audio", onClick = { vm.aiDenoiseSelected() })
                     PrCompactButton("Remove background", onClick = { vm.aiRemoveBackgroundSelected() })
