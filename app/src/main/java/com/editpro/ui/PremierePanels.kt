@@ -84,6 +84,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -384,6 +388,9 @@ fun PrProjectBinPanel(
         }.getOrNull()
         previewPlayer = mp
     }
+    LaunchedEffect(state.isPlaying) {
+        if (state.isPlaying) stopAudioPreview()
+    }
     DisposableEffect(Unit) {
         onDispose { stopAudioPreview() }
     }
@@ -441,6 +448,16 @@ fun PrProjectBinPanel(
                 PrGlyph(PrIcon.SEARCH, tint = PrTheme.TextMuted, size = 10.dp)
                 Spacer(Modifier.width(5.dp))
                 Box(Modifier.weight(1f)) {
+                    var binSearchFocused by remember { mutableStateOf(false) }
+                    val currentOnTextFocusChanged by rememberUpdatedState(onTextFocusChanged)
+                    DisposableEffect(Unit) {
+                        onDispose {
+                            if (binSearchFocused) {
+                                binSearchFocused = false
+                                currentOnTextFocusChanged(false)
+                            }
+                        }
+                    }
                     if (query.isEmpty()) Text("Search…", color = PrTheme.TextDim, fontSize = 10.sp)
                     BasicTextField(
                         value = query,
@@ -450,7 +467,10 @@ fun PrProjectBinPanel(
                         cursorBrush = SolidColor(PrTheme.BlueBright),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onFocusChanged { onTextFocusChanged(it.isFocused) }
+                            .onFocusChanged {
+                                binSearchFocused = it.isFocused
+                                currentOnTextFocusChanged(it.isFocused)
+                            }
                     )
                 }
             }
@@ -1295,38 +1315,60 @@ fun PrEffectControlsPanel(
                     selectedTemplateId = styleMeta.templateId,
                     onPickTemplate = { vm.applyTitleTemplate(it) }
                 )
+                val titleFocusRequester = remember { FocusRequester() }
+                val titleFocusManager = androidx.compose.ui.platform.LocalFocusManager.current
+                val titleKeyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+                val currentTitleOnFocus by rememberUpdatedState(onTextFocusChanged)
+                var titleFocused by remember(clip.id) { mutableStateOf(false) }
+                var textFieldValue by remember(clip.id) {
+                    mutableStateOf(TextFieldValue(text = clip.text, selection = TextRange(clip.text.length)))
+                }
+                fun doneTitleEditing() {
+                    titleFocused = false
+                    currentTitleOnFocus(false)
+                    titleFocusManager.clearFocus(force = true)
+                    titleKeyboard?.hide()
+                }
+                DisposableEffect(clip.id) {
+                    onDispose {
+                        if (titleFocused) {
+                            titleFocused = false
+                            currentTitleOnFocus(false)
+                        }
+                    }
+                }
+                // Keep TextFieldValue synced if clip.text changes externally (e.g. template pick / undo)
+                LaunchedEffect(clip.id, clip.text) {
+                    if (textFieldValue.text != clip.text) {
+                        textFieldValue = textFieldValue.copy(
+                            text = clip.text,
+                            selection = TextRange(0, clip.text.length)
+                        )
+                    }
+                }
+                // Auto-focus and select the default title word whenever a new text clip is created
+                LaunchedEffect(state.textEditRequestToken, clip.id) {
+                    if (state.textEditRequestToken > 0 && state.selectedClipId == clip.id) {
+                        textFieldValue = TextFieldValue(
+                            text = clip.text,
+                            selection = TextRange(0, clip.text.length)
+                        )
+                        kotlinx.coroutines.delay(16)
+                        runCatching { titleFocusRequester.requestFocus() }
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(PrTheme.RadiusControl))
                         .background(PrTheme.BgInput)
-                        .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
+                        .border(
+                            PrTheme.Hairline,
+                            if (titleFocused) PrTheme.BlueBright else PrTheme.BorderHairline,
+                            RoundedCornerShape(PrTheme.RadiusControl)
+                        )
                         .padding(6.dp)
                 ) {
-                    val titleFocusRequester = remember { FocusRequester() }
-                    var textFieldValue by remember(clip.id) {
-                        mutableStateOf(TextFieldValue(text = clip.text, selection = TextRange(clip.text.length)))
-                    }
-                    // Keep TextFieldValue synced if clip.text changes externally (e.g. template pick / undo)
-                    LaunchedEffect(clip.id, clip.text) {
-                        if (textFieldValue.text != clip.text) {
-                            textFieldValue = textFieldValue.copy(
-                                text = clip.text,
-                                selection = TextRange(0, clip.text.length)
-                            )
-                        }
-                    }
-                    // Auto-focus and select the default title word whenever a new text clip is created
-                    LaunchedEffect(state.textEditRequestToken, clip.id) {
-                        if (state.textEditRequestToken > 0 && state.selectedClipId == clip.id) {
-                            textFieldValue = TextFieldValue(
-                                text = clip.text,
-                                selection = TextRange(0, clip.text.length)
-                            )
-                            kotlinx.coroutines.delay(16)
-                            runCatching { titleFocusRequester.requestFocus() }
-                        }
-                    }
                     BasicTextField(
                         value = textFieldValue,
                         onValueChange = { next ->
@@ -1341,8 +1383,38 @@ fun PrEffectControlsPanel(
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(titleFocusRequester)
-                            .onFocusChanged { onTextFocusChanged(it.isFocused) }
+                            .onFocusChanged {
+                                titleFocused = it.isFocused
+                                currentTitleOnFocus(it.isFocused)
+                            }
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown &&
+                                    isFinishTextEditKey(
+                                        key = when (ev.key) {
+                                            Key.Enter, Key.NumPadEnter -> "enter"
+                                            Key.Escape -> "escape"
+                                            else -> ""
+                                        },
+                                        shift = ev.isShiftPressed,
+                                        ctrl = ev.isCtrlPressed || ev.isMetaPressed,
+                                        alt = ev.isAltPressed
+                                    )
+                                ) {
+                                    doneTitleEditing()
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
                     )
+                }
+                if (titleFocused) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        PrCompactButton(label = "Done (⇧↵)", accent = true, onClick = { doneTitleEditing() })
+                    }
                 }
                 PrParamRow(
                     label = "Size",
@@ -1506,6 +1578,16 @@ fun PrEffectsPanel(
             PrGlyph(PrIcon.SEARCH, tint = PrTheme.TextMuted, size = 10.dp)
             Spacer(Modifier.width(5.dp))
             Box(Modifier.weight(1f)) {
+                var fxSearchFocused by remember { mutableStateOf(false) }
+                val currentFxOnFocus by rememberUpdatedState(onTextFocusChanged)
+                DisposableEffect(Unit) {
+                    onDispose {
+                        if (fxSearchFocused) {
+                            fxSearchFocused = false
+                            currentFxOnFocus(false)
+                        }
+                    }
+                }
                 if (search.isEmpty()) Text("Filter effects & transitions…", color = PrTheme.TextDim, fontSize = 10.sp)
                 BasicTextField(
                     value = search,
@@ -1513,7 +1595,10 @@ fun PrEffectsPanel(
                     singleLine = true,
                     textStyle = TextStyle(color = PrTheme.TextPrimary, fontSize = 10.sp),
                     cursorBrush = SolidColor(PrTheme.BlueBright),
-                    modifier = Modifier.fillMaxWidth().onFocusChanged { onTextFocusChanged(it.isFocused) }
+                    modifier = Modifier.fillMaxWidth().onFocusChanged {
+                        fxSearchFocused = it.isFocused
+                        currentFxOnFocus(it.isFocused)
+                    }
                 )
             }
         }

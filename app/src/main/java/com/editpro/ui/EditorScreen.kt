@@ -108,6 +108,8 @@ fun EditorScreen(
 ) {
     val haptic = LocalHapticFeedback.current
     val focusRequester = remember { FocusRequester() }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val dragController = remember { BinDragController() }
 
     var workspace by remember { mutableStateOf<PremiereWorkspace?>(PremiereWorkspace.EDITING) }
@@ -262,13 +264,22 @@ fun EditorScreen(
         pxPerSec = (viewportPxHint / dur.toFloat()).coerceIn(10f, 180f)
     }
 
+    fun finishTextEditing() {
+        textFieldFocused = false
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    fun selectToolFromAction(tool: PremiereTool, sticky: Boolean = false) {
+        if (tool == PremiereTool.TYPE) vm.addText()
+        if (tool == PremiereTool.PEN) vm.toggleKeyframeAtPlayhead()
+        activeTool = resolveActiveToolAfterCommand(tool, sticky)
+    }
+
     fun handleCommand(cmd: PremiereCommand) {
         when (cmd) {
-            is PremiereCommand.SelectTool -> {
-                activeTool = cmd.tool
-                if (cmd.tool == PremiereTool.TYPE) vm.addText()
-                if (cmd.tool == PremiereTool.PEN) vm.toggleKeyframeAtPlayhead()
-            }
+            is PremiereCommand.SelectTool -> selectToolFromAction(cmd.tool, cmd.sticky)
             is PremiereCommand.SelectWorkspace -> switchWorkspace(cmd.workspace)
             PremiereCommand.TogglePlay -> vm.togglePlay()
             PremiereCommand.ShuttleReverse -> vm.shuttle(-1)
@@ -335,11 +346,18 @@ fun EditorScreen(
             .onPreviewKeyEvent { keyEvent ->
                 if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val keyName = keyEventToName(keyEvent)
+                val ctrl = keyEvent.isCtrlPressed || keyEvent.isMetaPressed
+                val shift = keyEvent.isShiftPressed
+                val alt = keyEvent.isAltPressed
+                if (isFinishTextEditKey(keyName, shift = shift, ctrl = ctrl, alt = alt) && textFieldFocused) {
+                    finishTextEditing()
+                    return@onPreviewKeyEvent true
+                }
                 val cmd = mapPremiereShortcut(
                     key = keyName,
-                    ctrl = keyEvent.isCtrlPressed || keyEvent.isMetaPressed,
-                    shift = keyEvent.isShiftPressed,
-                    alt = keyEvent.isAltPressed,
+                    ctrl = ctrl,
+                    shift = shift,
+                    alt = alt,
                     textFieldFocused = textFieldFocused,
                     clipSelected = state.selectedClipId != null &&
                         (focusedPanel == PremierePanel.TIMELINE || activePullEdge != null)
@@ -450,11 +468,7 @@ fun EditorScreen(
 
                             PrToolRail(
                                 activeTool = activeTool,
-                                onSelectTool = { tool ->
-                                    activeTool = tool
-                                    if (tool == PremiereTool.TYPE) vm.addText()
-                                    if (tool == PremiereTool.PEN) vm.toggleKeyframeAtPlayhead()
-                                }
+                                onSelectTool = { tool -> selectToolFromAction(tool) }
                             )
 
                             Spacer(Modifier.width(3.dp))
@@ -470,7 +484,10 @@ fun EditorScreen(
                                 onToggleSafeMargins = ::toggleSafeMargins,
                                 onScopesUpdated = { scopesData = it },
                                 focused = focusedPanel == PremierePanel.PROGRAM_MONITOR,
-                                onFocus = { focusedPanel = PremierePanel.PROGRAM_MONITOR },
+                                onFocus = {
+                                    if (textFieldFocused) finishTextEditing()
+                                    focusedPanel = PremierePanel.PROGRAM_MONITOR
+                                },
                                 compact = false,
                                 modifier = Modifier.weight(monitorWeight.coerceAtLeast(0.2f)).fillMaxHeight()
                             )
@@ -545,7 +562,10 @@ fun EditorScreen(
                                 onZoomFit = { zoomToFit() },
                                 onViewportWidthMeasured = { timelineViewportPx = it },
                                 focused = focusedPanel == PremierePanel.TIMELINE,
-                                onFocus = { focusedPanel = PremierePanel.TIMELINE },
+                                onFocus = {
+                                    if (textFieldFocused) finishTextEditing()
+                                    focusedPanel = PremierePanel.TIMELINE
+                                },
                                 compact = false,
                                 showAudioMeters = true,
                                 dragController = dragController,
@@ -569,11 +589,7 @@ fun EditorScreen(
                         Row(modifier = Modifier.weight(topSplitFraction.coerceIn(0.36f, 0.68f)).fillMaxWidth()) {
                             PrToolRail(
                                 activeTool = activeTool,
-                                onSelectTool = { tool ->
-                                    activeTool = tool
-                                    if (tool == PremiereTool.TYPE) vm.addText()
-                                    if (tool == PremiereTool.PEN) vm.toggleKeyframeAtPlayhead()
-                                }
+                                onSelectTool = { tool -> selectToolFromAction(tool) }
                             )
                             Spacer(Modifier.width(3.dp))
                             PrProgramMonitor(
@@ -582,7 +598,10 @@ fun EditorScreen(
                                 onToggleSafeMargins = ::toggleSafeMargins,
                                 onScopesUpdated = { scopesData = it },
                                 focused = focusedPanel == PremierePanel.PROGRAM_MONITOR,
-                                onFocus = { focusedPanel = PremierePanel.PROGRAM_MONITOR },
+                                onFocus = {
+                                    if (textFieldFocused) finishTextEditing()
+                                    focusedPanel = PremierePanel.PROGRAM_MONITOR
+                                },
                                 compact = false,
                                 modifier = Modifier.weight(if (workspace != null) 0.62f else 1f).fillMaxHeight()
                             )
@@ -641,7 +660,10 @@ fun EditorScreen(
                             onZoomFit = { zoomToFit() },
                             onViewportWidthMeasured = { timelineViewportPx = it },
                             focused = focusedPanel == PremierePanel.TIMELINE,
-                            onFocus = { focusedPanel = PremierePanel.TIMELINE },
+                            onFocus = {
+                                if (textFieldFocused) finishTextEditing()
+                                focusedPanel = PremierePanel.TIMELINE
+                            },
                             compact = false,
                             showAudioMeters = true,
                             dragController = dragController,
@@ -667,17 +689,16 @@ fun EditorScreen(
                             onToggleSafeMargins = ::toggleSafeMargins,
                             onScopesUpdated = { scopesData = it },
                             focused = focusedPanel == PremierePanel.PROGRAM_MONITOR,
-                            onFocus = { focusedPanel = PremierePanel.PROGRAM_MONITOR },
+                            onFocus = {
+                                if (textFieldFocused) finishTextEditing()
+                                focusedPanel = PremierePanel.PROGRAM_MONITOR
+                            },
                             compact = true,
                             modifier = Modifier.weight(if (workspace != null) 0.38f else 0.54f).fillMaxWidth()
                         )
                         PrToolStrip(
                             activeTool = activeTool,
-                            onSelectTool = { tool ->
-                                activeTool = tool
-                                if (tool == PremiereTool.TYPE) vm.addText()
-                                if (tool == PremiereTool.PEN) vm.toggleKeyframeAtPlayhead()
-                            }
+                            onSelectTool = { tool -> selectToolFromAction(tool) }
                         )
                         PrTimelinePanel(
                             state = state,
@@ -688,7 +709,10 @@ fun EditorScreen(
                             onZoomFit = { zoomToFit() },
                             onViewportWidthMeasured = { timelineViewportPx = it },
                             focused = focusedPanel == PremierePanel.TIMELINE,
-                            onFocus = { focusedPanel = PremierePanel.TIMELINE },
+                            onFocus = {
+                                if (textFieldFocused) finishTextEditing()
+                                focusedPanel = PremierePanel.TIMELINE
+                            },
                             compact = true,
                             showAudioMeters = false,
                             dragController = dragController,
