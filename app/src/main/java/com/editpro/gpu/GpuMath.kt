@@ -336,4 +336,19 @@ object GpuMath {
             .coerceAtLeast(ha)
         return outW to outH
     }
+
+    /**
+     * Computes contain-fit multipliers `(scaleX, scaleY)` so a source of size `[srcW] x [srcH]`
+     * preserves its natural aspect ratio inside a `[dstW] x [dstH]` viewport without stretching.
+     */
+    fun containFitScale(srcW: Int, srcH: Int, dstW: Int, dstH: Int): Pair<Float, Float> {
+        if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) return 1f to 1f
+        val srcAspect = srcW.toFloat() / srcH.toFloat()
+        val dstAspect = dstW.toFloat() / dstH.toFloat()
+        return if (srcAspect >= dstAspect) {
+            1f to (dstAspect / srcAspect)
+        } else {
+            (srcAspect / dstAspect) to 1f
+        }
+    }
 }

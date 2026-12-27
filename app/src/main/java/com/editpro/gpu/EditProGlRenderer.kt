@@ -84,6 +84,14 @@ class EditProGlRenderer {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
     }
 
+    /** Preserves source aspect ratio for decoded bitmaps while skipping 1x1 GPU texture override tokens. */
+    private fun fitScaleForBitmap(bitmap: Bitmap?, viewportW: Int, viewportH: Int): Pair<Float, Float> {
+        if (bitmap == null || bitmap.isRecycled || textureOverrides.containsKey(bitmap)) {
+            return 1f to 1f
+        }
+        return GpuMath.containFitScale(bitmap.width, bitmap.height, viewportW, viewportH)
+    }
+
     /** Draws a single clip layer (flat plane or 3D animation effect) onto the active surface. */
     fun drawClip(
         viewportW: Int,
@@ -108,6 +116,11 @@ class EditProGlRenderer {
 
         val aspect = viewportW.toFloat() / max(1, viewportH).toFloat()
         val useOes = externalTextureId != 0 && bitmap == null && flatColorRgba == null
+        val (fitSx, fitSy) = if (flatColorRgba == null && !useOes) {
+            fitScaleForBitmap(bitmap, viewportW, viewportH)
+        } else {
+            1f to 1f
+        }
         val program = (if (useOes) programOes else program2d) ?: return
         program.use()
 
@@ -144,15 +157,15 @@ class EditProGlRenderer {
             tx = tx * aspect * 2f,
             ty = -ty * 2f,
             rotZDeg = -rotZDeg,
-            scaleX = scaleX,
-            scaleY = scaleY
+            scaleX = scaleX * fitSx,
+            scaleY = scaleY * fitSy
         )
         val mvp = GpuMath.multiply(proj, GpuMath.multiply(view, model))
 
         GLES20.glUniformMatrix4fv(program.uMvpMatrix, 1, false, mvp, 0)
         program.applyGrade(grade)
-        val safeSx = max(0.05f, kotlin.math.abs(scaleX))
-        val safeSy = max(0.05f, kotlin.math.abs(scaleY))
+        val safeSx = max(0.05f, kotlin.math.abs(scaleX * fitSx))
+        val safeSy = max(0.05f, kotlin.math.abs(scaleY * fitSy))
         program.setTexelSize(1f / (max(1, viewportW) * safeSx), 1f / (max(1, viewportH) * safeSy))
         GLES20.glUniform1f(program.uUseLighting, if (is3d) 1f else 0f)
 
@@ -361,13 +374,16 @@ class EditProGlRenderer {
         val from = bindBitmapIfChanged(useSecondary = false, first)
         val to = bindBitmapIfChanged(useSecondary = true, second)
         val shader = fxShader ?: FxShader().also { fxShader = it }
-        val isIdentity = tx == 0f && ty == 0f && rotZDeg == 0f && scaleX == 1f && scaleY == 1f
+        val (fitSx, fitSy) = fitScaleForBitmap(first, viewportW, viewportH)
+        val finalSx = scaleX * fitSx
+        val finalSy = scaleY * fitSy
+        val isIdentity = tx == 0f && ty == 0f && rotZDeg == 0f && finalSx == 1f && finalSy == 1f
         val mvp = if (isIdentity) null else {
             val mat = FloatArray(16)
             android.opengl.Matrix.setIdentityM(mat, 0)
             android.opengl.Matrix.translateM(mat, 0, tx * 2f, -ty * 2f, 0f)
             android.opengl.Matrix.rotateM(mat, 0, -rotZDeg, 0f, 0f, 1f)
-            android.opengl.Matrix.scaleM(mat, 0, scaleX, scaleY, 1f)
+            android.opengl.Matrix.scaleM(mat, 0, finalSx, finalSy, 1f)
             mat
         }
         fun v(vararg x: Float) = x

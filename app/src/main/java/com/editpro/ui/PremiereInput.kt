@@ -45,7 +45,7 @@ enum class PremierePanel {
  * Mapped in [mapPremiereShortcut] so every binding is directly unit-testable on the JVM.
  */
 sealed interface PremiereCommand {
-    data class SelectTool(val tool: PremiereTool) : PremiereCommand
+    data class SelectTool(val tool: PremiereTool, val sticky: Boolean = false) : PremiereCommand
     data class SelectWorkspace(val workspace: PremiereWorkspace) : PremiereCommand
     data object TogglePlay : PremiereCommand
     data object ShuttleReverse : PremiereCommand
@@ -159,7 +159,7 @@ fun mapPremiereShortcut(
         }
     }
 
-    // Alt (+ optional Shift) workspace switching, keyframe toggle, J/L cuts
+    // Alt (+ optional Shift) workspace switching, keyframe toggle, J/L cuts, and sticky tools
     if (alt && !ctrl) {
         return when (k) {
             "1" -> PremiereCommand.SelectWorkspace(PremiereWorkspace.EDITING)
@@ -171,7 +171,12 @@ fun mapPremiereShortcut(
             "s" -> PremiereCommand.ToggleSnap
             "j" -> PremiereCommand.JCut
             "l" -> PremiereCommand.LCut
-            else -> null
+            else -> if (!shift) {
+                PremiereTool.entries.firstOrNull { it.hotkey.equals(k, ignoreCase = true) }
+                    ?.let { PremiereCommand.SelectTool(it, sticky = true) }
+            } else {
+                null
+            }
         }
     }
 
@@ -247,6 +252,28 @@ fun mapPremiereShortcut(
     }
 }
 
+/**
+ * Returns the tool that should remain active after executing a tool selection command.
+ * [PremiereTool.TYPE] is one-shot by default and auto-returns to [PremiereTool.SELECTION]
+ * unless [sticky] is true (e.g. `Alt + T`).
+ */
+fun resolveActiveToolAfterCommand(tool: PremiereTool, sticky: Boolean): PremiereTool =
+    if (tool == PremiereTool.TYPE && !sticky) PremiereTool.SELECTION else tool
+
+/**
+ * True when a key chord should commit/finish text input editing and restore editor shortcuts.
+ * `Shift + Enter` exits typing while letting plain `Enter` insert newlines inside title clips.
+ */
+fun isFinishTextEditKey(
+    key: String,
+    shift: Boolean,
+    ctrl: Boolean = false,
+    alt: Boolean = false
+): Boolean {
+    val k = key.lowercase()
+    return !ctrl && !alt && ((k == "enter" && shift) || k == "escape")
+}
+
 private fun isZoomOutKey(k: String): Boolean = when (k) {
     "-", "_", "minus", "numpadsubtract", "numpad subtract" -> true
     else -> false
@@ -267,7 +294,10 @@ object PremiereShortcutReference {
     val groups: List<Group> = listOf(
         Group(
             "Tools",
-            PremiereTool.entries.map { Entry(it.hotkey, it.label) }
+            PremiereTool.entries.map { Entry(it.hotkey, it.label) } + listOf(
+                Entry("Alt + T", "Keep Type Tool Selected (Sticky)"),
+                Entry("Shift + Enter / Esc", "Done Editing Text (Restore Shortcuts)")
+            )
         ),
         Group(
             "Keyframes",

@@ -295,6 +295,16 @@ fun PrMarkersPanel(
                             fontFamily = FontFamily.Monospace
                         )
                         if (isEditing) {
+                            var labelFocused by remember(idx) { mutableStateOf(false) }
+                            val currentLabelOnFocus by androidx.compose.runtime.rememberUpdatedState(onTextFocusChanged)
+                            androidx.compose.runtime.DisposableEffect(idx) {
+                                onDispose {
+                                    if (labelFocused) {
+                                        labelFocused = false
+                                        currentLabelOnFocus(false)
+                                    }
+                                }
+                            }
                             BasicTextField(
                                 value = editingText,
                                 onValueChange = { editingText = it },
@@ -306,7 +316,8 @@ fun PrMarkersPanel(
                                     .background(PrTheme.BgInput, RoundedCornerShape(2.dp))
                                     .padding(horizontal = 4.dp, vertical = 1.dp)
                                     .onFocusChanged { f ->
-                                        onTextFocusChanged(f.isFocused)
+                                        labelFocused = f.isFocused
+                                        currentLabelOnFocus(f.isFocused)
                                         if (!f.isFocused && editingIndex == idx) {
                                             vm.updateMarkerLabel(idx, editingText)
                                             editingIndex = null
@@ -357,6 +368,16 @@ fun PrMarkersPanel(
 
                     // Inline marker note row
                     if (isEditingNote) {
+                        var noteFocused by remember(idx) { mutableStateOf(false) }
+                        val currentNoteOnFocus by androidx.compose.runtime.rememberUpdatedState(onTextFocusChanged)
+                        androidx.compose.runtime.DisposableEffect(idx) {
+                            onDispose {
+                                if (noteFocused) {
+                                    noteFocused = false
+                                    currentNoteOnFocus(false)
+                                }
+                            }
+                        }
                         BasicTextField(
                             value = editingNoteText,
                             onValueChange = { editingNoteText = it },
@@ -369,7 +390,8 @@ fun PrMarkersPanel(
                                 .border(PrTheme.Hairline, PrTheme.BorderFocus, RoundedCornerShape(3.dp))
                                 .padding(horizontal = 6.dp, vertical = 3.dp)
                                 .onFocusChanged { f ->
-                                    onTextFocusChanged(f.isFocused)
+                                    noteFocused = f.isFocused
+                                    currentNoteOnFocus(f.isFocused)
                                     if (!f.isFocused && editingNoteIndex == idx) {
                                         onMarkerNoteChange(idx, editingNoteText)
                                         editingNoteIndex = null
