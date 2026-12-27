@@ -1641,6 +1641,15 @@ fun PrEffectsPanel(
                 }
             }
 
+            PrAccordionSection(title = "Local AI", defaultOpen = false) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    PrCompactButton("Transcribe to captions", onClick = { vm.aiTranscribeSelected() })
+                    PrCompactButton("Denoise audio", onClick = { vm.aiDenoiseSelected() })
+                    PrCompactButton("Remove background", onClick = { vm.aiRemoveBackgroundSelected() })
+                    PrCompactButton("Centre on face", onClick = { vm.aiCenterOnFace() })
+                }
+            }
+
             PrAccordionSection(title = "Video Looks", defaultOpen = true) {
                 PrEffectListItem(
                     name = "None",

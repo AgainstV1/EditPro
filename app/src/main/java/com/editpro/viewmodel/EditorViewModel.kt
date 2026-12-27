@@ -2455,6 +2455,144 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // ---------------------------------------------------------------- local AI (ai-gateway)
+
+    private fun selectedClipFile(): Triple<TimelineClip, MediaAsset, File>? {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return null
+        val asset = clip.assetId?.let { s.assetsById[it] } ?: return null
+        val path = asset.localPath ?: return null
+        val file = File(path)
+        if (!file.exists()) return null
+        return Triple(clip, asset, file)
+    }
+
+    /** Speech in the selected clip to caption clips on the text track. */
+    fun aiTranscribeSelected() {
+        val picked = selectedClipFile() ?: run { toast("Select an audio or video clip"); return }
+        val (clip, _, file) = picked
+        toast("Transcribing…")
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { com.editpro.ai.LocalAi.transcribe(file) }
+            if (result == null || result.srt.isBlank()) {
+                toast("Transcription failed - is the AI gateway running?")
+                return@launch
+            }
+            val s = _ui.value
+            // Cue times are source time: line them up with where the clip sits on the timeline.
+            val shift = clip.startAt - clip.trimIn
+            val cues = com.editpro.project.SubtitleAndChapterCodec.parseSrt(
+                result.srt, shiftSec = shift, track = TimelineTrack.TEXT
+            )
+            if (cues.isEmpty()) { toast("No speech found"); return@launch }
+            snap("Transcribe (${cues.size})")
+            val laneMap = s.textLaneByClipId.toMutableMap()
+            val styleMap = s.textStyleByClipId.toMutableMap()
+            val captionStyle = TextStyleMeta(bgHex = "#000000", bgAlpha = 0.72f, bgRadiusDp = 6f, shadow = true, templateId = "subtitle-caption")
+            cues.forEach { c -> laneMap[c.id] = 0; styleMap[c.id] = captionStyle }
+            _ui.value = s.copy(
+                clips = s.clips + cues,
+                textLaneByClipId = laneMap,
+                textStyleByClipId = styleMap
+            )
+            recalc()
+            toast("Added ${cues.size} captions")
+        }
+    }
+
+    /** Denoised copy of the selected clip's audio, swapped in for the clip. */
+    fun aiDenoiseSelected() {
+        val picked = selectedClipFile() ?: run { toast("Select an audio or video clip"); return }
+        val (clip, asset, file) = picked
+        toast("Denoising…")
+        viewModelScope.launch {
+            val bytes = withContext(Dispatchers.IO) { com.editpro.ai.LocalAi.denoise(file) }
+            if (bytes == null || bytes.isEmpty()) {
+                toast("Denoise failed - is the AI gateway running?")
+                return@launch
+            }
+            val out = withContext(Dispatchers.IO) {
+                val dir = File(getApplication<Application>().filesDir, "ai").apply { mkdirs() }
+                val f = File(dir, "${asset.name.substringBeforeLast('.')}_denoised.wav")
+                runCatching { f.writeBytes(bytes) }.getOrNull()
+            }
+            if (out == null) { toast("Could not save the denoised audio"); return@launch }
+            val newAsset = asset.copy(
+                id = generateUid(),
+                name = out.name,
+                localPath = out.absolutePath,
+                sizeBytes = out.length(),
+                bin = "Imported"
+            )
+            snap("Denoise audio")
+            val s = _ui.value
+            _ui.value = s.copy(
+                assets = s.assets + newAsset,
+                clips = s.clips.map { if (it.id == clip.id) it.copy(assetId = newAsset.id) else it }
+            )
+            recalc()
+            toast("Denoised")
+        }
+    }
+
+    /** Cut the subject out of the selected image; the transparent PNG replaces it. */
+    fun aiRemoveBackgroundSelected() {
+        val picked = selectedClipFile() ?: run { toast("Select an image clip"); return }
+        val (clip, asset, file) = picked
+        toast("Removing background…")
+        viewModelScope.launch {
+            val bytes = withContext(Dispatchers.IO) { com.editpro.ai.LocalAi.removeBackground(file) }
+            if (bytes == null || bytes.isEmpty()) {
+                toast("Background removal failed - is the AI gateway running?")
+                return@launch
+            }
+            val out = withContext(Dispatchers.IO) {
+                val dir = File(getApplication<Application>().filesDir, "ai").apply { mkdirs() }
+                val f = File(dir, "${asset.name.substringBeforeLast('.')}_cutout.png")
+                runCatching { f.writeBytes(bytes) }.getOrNull()
+            }
+            if (out == null) { toast("Could not save the cutout"); return@launch }
+            val newAsset = asset.copy(
+                id = generateUid(),
+                name = out.name,
+                mimeType = "image/png",
+                localPath = out.absolutePath,
+                sizeBytes = out.length(),
+                bin = "Imported"
+            )
+            snap("Remove background")
+            val s = _ui.value
+            _ui.value = s.copy(
+                assets = s.assets + newAsset,
+                clips = s.clips.map { if (it.id == clip.id) it.copy(assetId = newAsset.id) else it }
+            )
+            recalc()
+            toast("Background removed")
+        }
+    }
+
+    /** Finds the biggest face in the selected clip's frame and centres the clip on it. */
+    fun aiCenterOnFace() {
+        val picked = selectedClipFile() ?: run { toast("Select a clip"); return }
+        val (clip, _, file) = picked
+        toast("Looking for faces…")
+        viewModelScope.launch {
+            val faces = withContext(Dispatchers.IO) { com.editpro.ai.LocalAi.faceDetect(file) }
+            if (faces == null) {
+                toast("Face detect failed - is the AI gateway running?")
+                return@launch
+            }
+            val best = faces.maxByOrNull { it[2] * it[3] }
+            if (best == null) { toast("No faces found"); return@launch }
+            // Face centre in 0..1, mapped to the clip's x/y offset (-100..100 is a full frame).
+            val cx = best[0] + best[2] / 2f
+            val cy = best[1] + best[3] / 2f
+            snap("Centre on face")
+            updateSelected { it.copy(x = (0.5 - cx) * 200.0, y = (0.5 - cy) * 200.0) }
+            toast("Centred on face")
+        }
+    }
+
     fun exportSrtToUri(uri: Uri) {
         viewModelScope.launch {
             val s = _ui.value
