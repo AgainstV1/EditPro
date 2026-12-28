@@ -24,6 +24,10 @@ android {
         versionCode = ciRunNumber ?: 1
         versionName = resolvedVersionName
         buildConfigField("String", "VERSION_DISPLAY", "\"$versionDisplay\"")
+        // whisper-android only ships arm64-v8a; dropping other ABIs avoids duplicate ML runtimes.
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
