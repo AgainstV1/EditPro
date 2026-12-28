@@ -4,7 +4,7 @@
     <!-- Android 8/9 only: writing the exported video to Movies. Android 10+ needs nothing. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
-    <!-- Loopback only: the local AI gateway on 127.0.0.1:8787. Nothing goes to the internet. -->
+    <!-- HTTPS only: optional AI model browsing & downloads from Hugging Face and GitHub. Inference runs offline on-device. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application

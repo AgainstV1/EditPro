@@ -838,6 +838,16 @@ fun EditorScreen(
         if (showShortcuts) {
             PrSearchableShortcutsDialog(onDismiss = { showShortcuts = false })
         }
+        if (state.showAiModelBrowser) {
+            AiModelBrowserDialog(
+                initialTask = state.aiBrowserTask,
+                aiStatus = state.aiStatus,
+                onSelectInstalled = { task, name -> vm.selectInstalledAiModel(task, name) },
+                onDeleteInstalled = { task, name -> vm.deleteInstalledAiModel(task, name) },
+                onModelDownloaded = { task, name -> vm.onAiModelDownloaded(task, name) },
+                onDismiss = { vm.closeAiModelBrowser() }
+            )
+        }
         if (state.showDocExportSheet) {
             val chapterResult = remember(state.markers, state.durationSec, state.markerMetaByTimeKey, state.onlyChapterMarkers) {
                 vm.buildChapterExport()

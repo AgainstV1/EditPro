@@ -82,24 +82,23 @@ editor. Both apps are free and open source.
 
 ## AI
 
-Four small models run on the phone itself, behind a local gateway on `127.0.0.1:8787`. Nothing leaves the device.
+Four small models run **directly inside EditPro** — no Termux or external server setup required. Inference stays 100% on the device.
 
 | Model | In EditPro |
 | --- | --- |
-| [BlazeFace](https://github.com/google-ai-edge/mediapipe) | finds faces — **Centre on face** |
-| [U²-Net Small (u2netp)](https://github.com/xuebinqin/U-2-Net) | cuts the subject out — **Remove background** |
-| [Whisper Tiny q5_1](https://github.com/ggml-org/whisper.cpp) | speech to subtitles — **Transcribe to captions** |
-| [RNNoise v0.2](https://github.com/xiph/rnnoise) | cleans up the audio — **Denoise audio** |
+| [BlazeFace](https://github.com/google-ai-edge/mediapipe) (MediaPipe `.tflite`) | finds faces — **Centre on face** |
+| [U²-Net Small (`u2netp`)](https://github.com/xuebinqin/U-2-Net) (ONNX Runtime `.onnx`) | cuts the subject out — **Remove background** |
+| [Whisper](https://github.com/ggml-org/whisper.cpp) (prebuilt `whisper.cpp` AAR `.bin`) | speech to subtitles — **Transcribe to captions** |
+| Audio Denoise (built-in STFT Wiener + ONNX validation) | cleans up the audio — **Denoise audio** |
 
-The backend wakes when EditPro starts (or when the **Local AI on** switch in the Effects panel is
-turned on) and stops when the app is swiped away from recents, or when that switch is turned off.
+Open **Effects → Local AI** to see the status light (**green** ready, **yellow** loading, **red** off / no models) and tap **Browse** to scan Hugging Face and GitHub for compatible models with their file sizes. Downloaded models are stored in app-private storage (no extra permissions needed), load automatically on launch, and unload when EditPro is swiped away from recents.
 
 ---
 
 ## Built with
 
 Kotlin and Jetpack Compose, rendering on the GPU and exporting through Android's own video encoder.
-No ads, no tracking. The only connection the app ever makes is to 127.0.0.1, for the optional local AI gateway running on the same device.
+No ads, no tracking. Network access is HTTPS-only and used solely when you browse or download optional AI models from Hugging Face or GitHub.
 
 ## Licence
 

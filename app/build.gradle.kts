@@ -11,9 +11,19 @@ android {
         applicationId = "com.editpro"
         minSdk = 26
         targetSdk = 34
+        val releaseTag = (project.findProperty("releaseTag") as String?)?.trim().orEmpty()
+        val ciRunNumber = (project.findProperty("versionCode") as String?)?.toIntOrNull()
+        val baseVersionName = "0.3.0"
+        val resolvedVersionName = releaseTag.removePrefix("v").ifBlank { baseVersionName }
+        val versionDisplay = when {
+            releaseTag.isNotBlank() -> releaseTag
+            ciRunNumber != null -> "v$baseVersionName · run #$ciRunNumber"
+            else -> "v$baseVersionName · dev"
+        }
         // CI passes -PversionCode=<run number> so each build installs over the last one.
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
-        versionName = "0.3.0"
+        versionCode = ciRunNumber ?: 1
+        versionName = resolvedVersionName
+        buildConfigField("String", "VERSION_DISPLAY", "\"$versionDisplay\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -64,7 +74,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
 }
 
@@ -78,6 +91,11 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui-tooling-preview")
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    // On-device AI runtimes (no Termux / external server required)
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.19.2")
+    implementation("com.google.mediapipe:tasks-vision:0.10.18")
+    implementation("dev.ffmpegkit-maintained:whisper-android:1.0.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

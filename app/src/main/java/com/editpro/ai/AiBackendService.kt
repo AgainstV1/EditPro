@@ -3,11 +3,10 @@ package com.editpro.ai
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
-import kotlin.concurrent.thread
 
 /**
- * Keeps the local AI backend tied to the app's life: it runs while EditPro is in the recents
- * list, and stops the backend when the app is swiped away.
+ * Keeps the on-device Local AI models tied to EditPro's lifecycle: models stay warm while
+ * the app is open in recents and are unloaded when the app is swiped away.
  */
 class AiBackendService : Service() {
 
@@ -15,9 +14,9 @@ class AiBackendService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
-    /** The app was removed from the recents list: unload the models and stop the backend. */
+    /** The app was removed from the recents list: unload in-app AI models cleanly. */
     override fun onTaskRemoved(rootIntent: Intent?) {
-        thread(name = "ai-stop") { LocalAi.stopBackend() }
+        LocalAi.stop(applicationContext)
         stopSelf()
         super.onTaskRemoved(rootIntent)
     }

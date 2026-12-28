@@ -1728,15 +1728,59 @@ fun PrEffectsPanel(
             }
 
             PrAccordionSection(title = "Local AI", defaultOpen = false) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("Local AI on", color = PrTheme.TextPrimary, fontSize = 10.sp)
-                        Switch(checked = state.localAiEnabled, onCheckedChange = { vm.setLocalAiEnabled(it) })
+                val aiDotColor = when (state.aiStatus.state) {
+                    com.editpro.ai.AiRuntimeStatus.READY -> Color(0xFF22C55E)
+                    com.editpro.ai.AiRuntimeStatus.LOADING -> Color(0xFFFACC15)
+                    com.editpro.ai.AiRuntimeStatus.OFF -> Color(0xFFEF4444)
+                }
+                val aiStatusLabel = when {
+                    !state.localAiEnabled -> "Off"
+                    state.aiStatus.state == com.editpro.ai.AiRuntimeStatus.LOADING -> "Loading…"
+                    state.aiStatus.state == com.editpro.ai.AiRuntimeStatus.READY -> "Ready"
+                    !state.aiStatus.hasAnyModel -> "No models"
+                    else -> "Off"
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(aiDotColor)
+                        )
+                        Text(
+                            aiStatusLabel,
+                            color = PrTheme.TextPrimary,
+                            fontSize = 10.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (state.aiStatus.hasAnyModel) {
+                            PrCompactButton(
+                                label = "Browse",
+                                onClick = { vm.openAiModelBrowser() }
+                            )
+                        }
+                        Switch(
+                            checked = state.localAiEnabled,
+                            onCheckedChange = { vm.setLocalAiEnabled(it) }
+                        )
                     }
-                    PrCompactButton("Transcribe to captions", onClick = { vm.aiTranscribeSelected() })
-                    PrCompactButton("Denoise audio", onClick = { vm.aiDenoiseSelected() })
-                    PrCompactButton("Remove background", onClick = { vm.aiRemoveBackgroundSelected() })
-                    PrCompactButton("Centre on face", onClick = { vm.aiCenterOnFace() })
+                    if (!state.aiStatus.hasAnyModel) {
+                        PrCompactButton(
+                            label = "Browse Models",
+                            accent = true,
+                            onClick = { vm.openAiModelBrowser() }
+                        )
+                    } else {
+                        PrCompactButton("Transcribe to captions", onClick = { vm.aiTranscribeSelected() })
+                        PrCompactButton("Denoise audio", onClick = { vm.aiDenoiseSelected() })
+                        PrCompactButton("Remove background", onClick = { vm.aiRemoveBackgroundSelected() })
+                        PrCompactButton("Centre on face", onClick = { vm.aiCenterOnFace() })
+                    }
                 }
             }
 

@@ -64,8 +64,11 @@ data class EditorUiState(
     val exportProgress: Int = 0,
     /** Wall clock when the current export started, for the time-left estimate. */
     val exportStartedAtMs: Long = 0L,
-    /** Local AI backend switch: on means the backend runs while the app is open. */
+    /** Local AI switch: on means downloaded on-device models auto-load while the app is open. */
     val localAiEnabled: Boolean = true,
+    val aiStatus: com.editpro.ai.AiStatusSnapshot = com.editpro.ai.AiStatusSnapshot(),
+    val showAiModelBrowser: Boolean = false,
+    val aiBrowserTask: com.editpro.ai.AiTask = com.editpro.ai.AiTask.BACKGROUND,
     val exportStatus: String = "",
     val lastExportFile: String? = null,
     val toast: String? = null,
@@ -195,8 +198,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             importedEffectIds = scanUserJsonIds("effects"),
             importedTransitionIds = scanUserJsonIds("transitions"),
             customFonts = loadedFonts,
-            localAiEnabled = com.editpro.ai.AiPrefs.isEnabled(getApplication())
+            localAiEnabled = com.editpro.ai.AiPrefs.isEnabled(getApplication()),
+            aiStatus = com.editpro.ai.LocalAi.refreshInventory(getApplication())
         )
+        viewModelScope.launch {
+            com.editpro.ai.LocalAi.status.collect { snap ->
+                _ui.value = _ui.value.copy(aiStatus = snap, localAiEnabled = snap.enabled)
+            }
+        }
         viewModelScope.launch {
             var lastClips: List<TimelineClip>? = null
             var lastAssets: List<MediaAsset>? = null
@@ -2459,15 +2468,63 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // ---------------------------------------------------------------- local AI (ai-gateway)
+    // ---------------------------------------------------------------- local AI (in-app)
 
-    /** Whether the local AI backend should run while the app is open. */
+    /** Whether on-device Local AI models should stay loaded while the app is open. */
     fun setLocalAiEnabled(on: Boolean) {
-        com.editpro.ai.AiPrefs.setEnabled(getApplication(), on)
+        val app = getApplication<Application>()
+        com.editpro.ai.AiPrefs.setEnabled(app, on)
         _ui.value = _ui.value.copy(localAiEnabled = on)
         viewModelScope.launch(Dispatchers.IO) {
-            if (on) com.editpro.ai.LocalAi.wake() else com.editpro.ai.LocalAi.stopBackend()
+            if (on) com.editpro.ai.LocalAi.start(app) else com.editpro.ai.LocalAi.stop(app)
         }
+    }
+
+    fun openAiModelBrowser(task: com.editpro.ai.AiTask? = null) {
+        val nextTask = task ?: _ui.value.aiBrowserTask
+        com.editpro.ai.LocalAi.refreshInventory(getApplication())
+        _ui.value = _ui.value.copy(showAiModelBrowser = true, aiBrowserTask = nextTask)
+    }
+
+    fun closeAiModelBrowser() {
+        _ui.value = _ui.value.copy(showAiModelBrowser = false)
+    }
+
+    fun selectInstalledAiModel(task: com.editpro.ai.AiTask, fileName: String) {
+        val app = getApplication<Application>()
+        com.editpro.ai.AiPrefs.setActiveModel(app, task, fileName)
+        viewModelScope.launch(Dispatchers.IO) {
+            com.editpro.ai.LocalAi.reloadTask(app, task)
+        }
+        toast("Using $fileName")
+    }
+
+    fun deleteInstalledAiModel(task: com.editpro.ai.AiTask, fileName: String) {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            com.editpro.ai.AiModelStore.deleteModel(app, task, fileName)
+            com.editpro.ai.LocalAi.reloadTask(app, task)
+        }
+        toast("Deleted $fileName")
+    }
+
+    fun onAiModelDownloaded(task: com.editpro.ai.AiTask, fileName: String) {
+        toast("${task.label} ready ($fileName)")
+    }
+
+    private fun requireAiModelOrBrowse(task: com.editpro.ai.AiTask): Boolean {
+        val app = getApplication<Application>()
+        val file = com.editpro.ai.AiModelStore.resolveActiveModelFile(app, task)
+        if (file == null) {
+            toast("Download a ${task.label} model first")
+            openAiModelBrowser(task)
+            return false
+        }
+        if (!com.editpro.ai.AiPrefs.isEnabled(app)) {
+            com.editpro.ai.AiPrefs.setEnabled(app, true)
+            _ui.value = _ui.value.copy(localAiEnabled = true)
+        }
+        return true
     }
 
     private fun selectedClipFile(): Triple<TimelineClip, MediaAsset, File>? {
@@ -2480,15 +2537,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         return Triple(clip, asset, file)
     }
 
-    /** Speech in the selected clip to caption clips on the text track. */
+    /** Speech in the selected clip to caption clips on the text track (on-device Whisper). */
     fun aiTranscribeSelected() {
+        if (!requireAiModelOrBrowse(com.editpro.ai.AiTask.TRANSCRIBE)) return
         val picked = selectedClipFile() ?: run { toast("Select an audio or video clip"); return }
         val (clip, _, file) = picked
+        val app = getApplication<Application>()
         toast("Transcribing…")
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { com.editpro.ai.LocalAi.transcribe(file) }
+            val result = withContext(Dispatchers.IO) { com.editpro.ai.LocalAi.transcribe(app, file) }
             if (result == null || result.srt.isBlank()) {
-                toast("Transcription failed - is the AI gateway running?")
+                toast("Transcription failed — try another speech model")
                 return@launch
             }
             val s = _ui.value
@@ -2513,34 +2572,30 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /** Denoised copy of the selected clip's audio, swapped in for the clip. */
+    /** Denoised copy of the selected clip's audio, swapped in for the clip (on-device). */
     fun aiDenoiseSelected() {
+        if (!requireAiModelOrBrowse(com.editpro.ai.AiTask.DENOISE)) return
         val picked = selectedClipFile() ?: run { toast("Select an audio or video clip"); return }
         val (clip, asset, file) = picked
+        val app = getApplication<Application>()
         toast("Denoising…")
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { com.editpro.ai.LocalAi.denoise(file) }
+            val result = withContext(Dispatchers.IO) { com.editpro.ai.LocalAi.denoise(app, file) }
             if (result == null || result.first.isEmpty()) {
-                toast("Denoise failed - is the AI gateway running?")
+                toast("Denoise failed — check the audio clip")
                 return@launch
             }
-            val (bytes, mime) = result
-            val ext = when {
-                mime.contains("mpeg") -> "mp3"
-                mime.contains("flac") -> "flac"
-                mime.contains("mp4") -> "m4a"
-                mime.contains("ogg") -> "ogg"
-                else -> "wav"
-            }
+            val (bytes, _) = result
             val out = withContext(Dispatchers.IO) {
-                val dir = File(getApplication<Application>().filesDir, "ai").apply { mkdirs() }
-                val f = File(dir, "${asset.name.substringBeforeLast('.')}_denoised.$ext")
+                val dir = File(app.filesDir, "ai").apply { mkdirs() }
+                val f = File(dir, "${asset.name.substringBeforeLast('.')}_denoised.wav")
                 runCatching { f.writeBytes(bytes); f }.getOrNull()
             }
             if (out == null) { toast("Could not save the denoised audio"); return@launch }
             val newAsset = asset.copy(
                 id = generateUid(),
                 name = out.name,
+                mimeType = "audio/wav",
                 localPath = out.absolutePath,
                 sizeBytes = out.length(),
                 bin = "Imported"
@@ -2556,19 +2611,21 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /** Cut the subject out of the selected image; the transparent PNG replaces it. */
+    /** Cut the subject out of the selected image (on-device ONNX); transparent PNG replaces it. */
     fun aiRemoveBackgroundSelected() {
+        if (!requireAiModelOrBrowse(com.editpro.ai.AiTask.BACKGROUND)) return
         val picked = selectedClipFile() ?: run { toast("Select an image clip"); return }
         val (clip, asset, file) = picked
+        val app = getApplication<Application>()
         toast("Removing background…")
         viewModelScope.launch {
-            val bytes = withContext(Dispatchers.IO) { com.editpro.ai.LocalAi.removeBackground(file) }
+            val bytes = withContext(Dispatchers.IO) { com.editpro.ai.LocalAi.removeBackground(app, file) }
             if (bytes == null || bytes.isEmpty()) {
-                toast("Background removal failed - is the AI gateway running?")
+                toast("Background removal failed — try u2netp.onnx")
                 return@launch
             }
             val out = withContext(Dispatchers.IO) {
-                val dir = File(getApplication<Application>().filesDir, "ai").apply { mkdirs() }
+                val dir = File(app.filesDir, "ai").apply { mkdirs() }
                 val f = File(dir, "${asset.name.substringBeforeLast('.')}_cutout.png")
                 runCatching { f.writeBytes(bytes); f }.getOrNull()
             }
@@ -2592,20 +2649,21 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /** Finds the biggest face in the selected clip's frame and centres the clip on it. */
+    /** Finds the biggest face in the selected clip's frame (on-device BlazeFace) and centres on it. */
     fun aiCenterOnFace() {
+        if (!requireAiModelOrBrowse(com.editpro.ai.AiTask.FACE)) return
         val picked = selectedClipFile() ?: run { toast("Select a clip"); return }
-        val (clip, _, file) = picked
+        val (_, _, file) = picked
+        val app = getApplication<Application>()
         toast("Looking for faces…")
         viewModelScope.launch {
-            val faces = withContext(Dispatchers.IO) { com.editpro.ai.LocalAi.faceDetect(file) }
+            val faces = withContext(Dispatchers.IO) { com.editpro.ai.LocalAi.faceDetect(app, file) }
             if (faces == null) {
-                toast("Face detect failed - is the AI gateway running?")
+                toast("Face detect failed — check the BlazeFace model")
                 return@launch
             }
-            val best = faces.maxByOrNull { (it[2] - it[0]) * (it[3] - it[1]) }
+            val best = com.editpro.ai.AiModels.pickLargestFaceBox(faces)
             if (best == null) { toast("No faces found"); return@launch }
-            // box_norm: face centre in 0..1, mapped to the clip's x/y offset (-100..100 is a full frame).
             val cx = (best[0] + best[2]) / 2f
             val cy = (best[1] + best[3]) / 2f
             snap("Centre on face")
