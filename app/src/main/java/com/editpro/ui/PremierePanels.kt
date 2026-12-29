@@ -91,7 +91,9 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -333,6 +335,8 @@ fun PrProjectBinPanel(
     val vm: EditorViewModel = viewModel()
     val dropBin by rememberUpdatedState(activeImportBin)
     var dropHover by remember { mutableStateOf(false) }
+    var contextMenuAssetId by remember { mutableStateOf<String?>(null) }
+    var renameTarget by remember { mutableStateOf<MediaAsset?>(null) }
 
     // Managed audio preview player for imported audio assets in the Project Bin
     var playingAudioId by remember { mutableStateOf<String?>(null) }

@@ -137,7 +137,7 @@ fun EditorScreen(
         contract = ActivityResultContracts.CreateDocument("application/x-subrip")
     ) { uri -> if (uri != null) vm.exportSrtToUri(uri) }
     var pendingAiImportHintTask by remember { mutableStateOf<com.editpro.ai.AiTask?>(null) }
-    var pendingAmbiguousAiImport by remember { mutableStateOf<Pair<Uri, String>?>(null) }
+    var pendingAmbiguousAiImport by remember { mutableStateOf<Pair<android.net.Uri, String>?>(null) }
     val aiModelPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
