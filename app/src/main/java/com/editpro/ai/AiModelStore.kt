@@ -1,6 +1,8 @@
 package com.editpro.ai
 
 import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -64,6 +66,81 @@ object AiModelStore {
             AiPrefs.setActiveModel(context, task, next)
         }
         return deleted
+    }
+
+    /** Thrown when an imported model file extension/name does not uniquely identify its [AiTask]. */
+    class AmbiguousModelTaskException(val displayName: String) :
+        IllegalArgumentException("Select a model type for $displayName")
+
+    fun queryDisplayName(context: Context, uri: Uri): String {
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val name = c.getString(idx)?.trim()
+                        if (!name.isNullOrBlank()) return name
+                    }
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "model.bin"
+    }
+
+    /**
+     * Copies a user-selected model [Uri] into app-private storage, auto-detecting its [AiTask]
+     * from filename/extension (or using [explicitTask] if supplied), and marks it active.
+     */
+    fun importModelFromUri(
+        context: Context,
+        uri: Uri,
+        explicitTask: AiTask? = null
+    ): Result<InstalledModel> = runCatching {
+        val rawName = queryDisplayName(context, uri)
+        val safeName = AiModels.safeModelFileName(rawName)
+        val task = explicitTask
+            ?: AiModels.inferTaskFromFileName(safeName)
+            ?: throw AmbiguousModelTaskException(safeName)
+        require(AiModels.isCompatibleModelFile(safeName, task)) {
+            "Unsupported file '$safeName' for ${task.label} (${task.extensions.joinToString(", ") { ".$it" }})"
+        }
+        val dir = taskDir(context, task)
+        val finalFile = File(dir, safeName)
+        val partFile = File(dir, "$safeName.part")
+        if (partFile.exists()) partFile.delete()
+        try {
+            val stream = context.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("Could not open selected file")
+            stream.use { input ->
+                partFile.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                    }
+                    out.flush()
+                }
+            }
+            if (partFile.length() <= 0L) {
+                throw IllegalStateException("Selected model file is empty")
+            }
+            if (finalFile.exists()) finalFile.delete()
+            if (!partFile.renameTo(finalFile)) {
+                partFile.copyTo(finalFile, overwrite = true)
+                partFile.delete()
+            }
+            AiPrefs.setActiveModel(context, task, finalFile.name)
+            InstalledModel(
+                task = task,
+                fileName = finalFile.name,
+                absolutePath = finalFile.absolutePath,
+                sizeBytes = finalFile.length()
+            )
+        } catch (t: Throwable) {
+            if (partFile.exists()) partFile.delete()
+            throw t
+        }
     }
 
     /**

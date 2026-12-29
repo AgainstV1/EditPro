@@ -164,7 +164,7 @@ fun PrPanelFrame(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
+                    .horizontalWheelScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 tabs.forEachIndexed { idx, title ->
@@ -267,7 +267,7 @@ fun PrToolStrip(
             .fillMaxWidth()
             .height(34.dp)
             .background(PrTheme.BgPanelHeader)
-            .horizontalScroll(rememberScrollState())
+            .horizontalWheelScroll(rememberScrollState())
             .padding(horizontal = 8.dp)
     ) {
         PremiereTool.entries.forEach { tool ->
@@ -483,7 +483,7 @@ fun PrProjectBinPanel(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
+                .horizontalWheelScroll(rememberScrollState())
         ) {
             PremiereEditOps.BinCategory.entries.forEach { cat ->
                 val count = counts[cat] ?: 0
@@ -524,7 +524,7 @@ fun PrProjectBinPanel(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            modifier = Modifier.fillMaxWidth().horizontalWheelScroll(rememberScrollState())
         ) {
             Text(
                 "${filtered.size}",
@@ -579,12 +579,24 @@ fun PrProjectBinPanel(
                 items(filtered, key = { it.id }) { asset ->
                     val swatch = assetBadgeColor(asset)
                     var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                    Box {
                     Column(
                         modifier = Modifier
                             .onGloballyPositioned { cardCoords = it }
                             .clip(RoundedCornerShape(PrTheme.RadiusControl))
                             .background(PrTheme.BgPanelElevated)
                             .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
+                            .pointerInput(asset.id) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                                            event.changes.forEach { it.consume() }
+                                            contextMenuAssetId = asset.id
+                                        }
+                                    }
+                                }
+                            }
                             .clickable { onAddToTimeline(asset) }
                             // Long-press drag for touch so vertical scrolling stays smooth
                             .pointerInput(asset.id) {
@@ -743,6 +755,21 @@ fun PrProjectBinPanel(
                             )
                         }
                     }
+                    BinAssetContextMenu(
+                        expanded = contextMenuAssetId == asset.id,
+                        asset = asset,
+                        isPlayingAudio = playingAudioId == asset.id,
+                        onDismiss = { contextMenuAssetId = null },
+                        onAddToTimeline = { onAddToTimeline(asset) },
+                        onToggleAudioPreview = { toggleAudioPreview(asset) },
+                        onRename = { renameTarget = asset },
+                        onDuplicate = { vm.duplicateAsset(asset.id) },
+                        onDelete = {
+                            if (playingAudioId == asset.id) stopAudioPreview()
+                            vm.deleteAsset(asset.id)
+                        }
+                    )
+                    }
                 }
             }
         } else {
@@ -751,6 +778,7 @@ fun PrProjectBinPanel(
                     val swatch = assetBadgeColor(asset)
                     var rowCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                     var gripCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                    Box {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -759,6 +787,17 @@ fun PrProjectBinPanel(
                             .clip(RoundedCornerShape(PrTheme.RadiusControl))
                             .background(PrTheme.BgPanelElevated)
                             .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
+                            .pointerInput(asset.id) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                                            event.changes.forEach { it.consume() }
+                                            contextMenuAssetId = asset.id
+                                        }
+                                    }
+                                }
+                            }
                             .clickable { onAddToTimeline(asset) }
                             .pointerInput(asset.id) {
                                 detectDragGesturesAfterLongPress(
@@ -859,9 +898,130 @@ fun PrProjectBinPanel(
                             fontSize = 9.5.sp,
                             fontFamily = FontFamily.Monospace
                         )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "⋯",
+                            color = PrTheme.TextMuted,
+                            fontSize = 11.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .clickable { contextMenuAssetId = asset.id }
+                                .padding(horizontal = 3.dp)
+                        )
+                    }
+                    BinAssetContextMenu(
+                        expanded = contextMenuAssetId == asset.id,
+                        asset = asset,
+                        isPlayingAudio = playingAudioId == asset.id,
+                        onDismiss = { contextMenuAssetId = null },
+                        onAddToTimeline = { onAddToTimeline(asset) },
+                        onToggleAudioPreview = { toggleAudioPreview(asset) },
+                        onRename = { renameTarget = asset },
+                        onDuplicate = { vm.duplicateAsset(asset.id) },
+                        onDelete = {
+                            if (playingAudioId == asset.id) stopAudioPreview()
+                            vm.deleteAsset(asset.id)
+                        }
+                    )
                     }
                 }
             }
+        }
+    }
+
+    val renaming = renameTarget
+    if (renaming != null) {
+        var draft by remember(renaming.id) { mutableStateOf(renaming.name) }
+        val currentOnTextFocus by rememberUpdatedState(onTextFocusChanged)
+        var fieldFocused by remember(renaming.id) { mutableStateOf(false) }
+        DisposableEffect(renaming.id) {
+            onDispose { if (fieldFocused) currentOnTextFocus(false) }
+        }
+        Dialog(onDismissRequest = { renameTarget = null }) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(PrTheme.BgPanel)
+                    .border(PrTheme.Hairline, PrTheme.BorderStrong, RoundedCornerShape(8.dp))
+                    .padding(14.dp)
+            ) {
+                Text("Rename material", color = PrTheme.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(PrTheme.RadiusControl))
+                        .background(PrTheme.BgInput)
+                        .border(PrTheme.Hairline, PrTheme.BorderFocus, RoundedCornerShape(PrTheme.RadiusControl))
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    BasicTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = PrTheme.TextPrimary, fontSize = 11.sp),
+                        cursorBrush = SolidColor(PrTheme.BlueBright),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged {
+                                fieldFocused = it.isFocused
+                                currentOnTextFocus(it.isFocused)
+                            }
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
+                    PrCompactButton("Cancel", onClick = { renameTarget = null })
+                    PrCompactButton("Save", accent = true, onClick = {
+                        vm.renameAsset(renaming.id, draft)
+                        renameTarget = null
+                    })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BinAssetContextMenu(
+    expanded: Boolean,
+    asset: MediaAsset,
+    isPlayingAudio: Boolean,
+    onDismiss: () -> Unit,
+    onAddToTimeline: () -> Unit,
+    onToggleAudioPreview: () -> Unit,
+    onRename: () -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: () -> Unit
+) {
+    PrSquircleMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        cornerRadius = 12.dp
+    ) {
+        PrSquircleMenuItem("Add to Timeline") {
+            onDismiss()
+            onAddToTimeline()
+        }
+        if (asset.kind == AssetKind.AUDIO) {
+            PrSquircleMenuItem(if (isPlayingAudio) "Stop Preview" else "Preview Audio") {
+                onDismiss()
+                onToggleAudioPreview()
+            }
+        }
+        PrSquircleMenuDivider()
+        PrSquircleMenuItem("Rename") {
+            onDismiss()
+            onRename()
+        }
+        PrSquircleMenuItem("Duplicate") {
+            onDismiss()
+            onDuplicate()
+        }
+        PrSquircleMenuDivider()
+        PrSquircleMenuItem("Delete", tint = PrTheme.Danger) {
+            onDismiss()
+            onDelete()
         }
     }
 }
@@ -1232,6 +1392,106 @@ fun PrEffectControlsPanel(
             }
         }
 
+        // Simple Crop (non-destructive GPU/CPU edge crop)
+        if (clip.track.isVisual) {
+            val hasCrop = clip.cropLeft > 0.0 || clip.cropTop > 0.0 || clip.cropRight > 0.0 || clip.cropBottom > 0.0
+            PrAccordionSection(title = "Crop", defaultOpen = hasCrop) {
+                PrParamRow(
+                    label = "Left",
+                    hotText = {
+                        PrHotTextValue(
+                            value = clip.cropLeft.toFloat(),
+                            range = 0f..49f,
+                            defaultValue = 0f,
+                            formatValue = { "${it.roundToInt()}%" },
+                            onDragStart = { vm.snap() },
+                            onValueChange = { v ->
+                                val c = TimelineEngine.clampCrop(v.toDouble(), clip.cropTop, clip.cropRight, clip.cropBottom)
+                                vm.updateSelected { it.copy(cropLeft = c[0], cropRight = c[2]) }
+                            },
+                            onTextFocusChanged = onTextFocusChanged
+                        )
+                    }
+                ) {
+                    PrSlimSlider(clip.cropLeft.toFloat(), 0f..49f) { v ->
+                        val c = TimelineEngine.clampCrop(v.toDouble(), clip.cropTop, clip.cropRight, clip.cropBottom)
+                        vm.updateSelected { it.copy(cropLeft = c[0], cropRight = c[2]) }
+                    }
+                }
+                PrParamRow(
+                    label = "Top",
+                    hotText = {
+                        PrHotTextValue(
+                            value = clip.cropTop.toFloat(),
+                            range = 0f..49f,
+                            defaultValue = 0f,
+                            formatValue = { "${it.roundToInt()}%" },
+                            onDragStart = { vm.snap() },
+                            onValueChange = { v ->
+                                val c = TimelineEngine.clampCrop(clip.cropLeft, v.toDouble(), clip.cropRight, clip.cropBottom)
+                                vm.updateSelected { it.copy(cropTop = c[1], cropBottom = c[3]) }
+                            },
+                            onTextFocusChanged = onTextFocusChanged
+                        )
+                    }
+                ) {
+                    PrSlimSlider(clip.cropTop.toFloat(), 0f..49f) { v ->
+                        val c = TimelineEngine.clampCrop(clip.cropLeft, v.toDouble(), clip.cropRight, clip.cropBottom)
+                        vm.updateSelected { it.copy(cropTop = c[1], cropBottom = c[3]) }
+                    }
+                }
+                PrParamRow(
+                    label = "Right",
+                    hotText = {
+                        PrHotTextValue(
+                            value = clip.cropRight.toFloat(),
+                            range = 0f..49f,
+                            defaultValue = 0f,
+                            formatValue = { "${it.roundToInt()}%" },
+                            onDragStart = { vm.snap() },
+                            onValueChange = { v ->
+                                val c = TimelineEngine.clampCrop(clip.cropLeft, clip.cropTop, v.toDouble(), clip.cropBottom)
+                                vm.updateSelected { it.copy(cropLeft = c[0], cropRight = c[2]) }
+                            },
+                            onTextFocusChanged = onTextFocusChanged
+                        )
+                    }
+                ) {
+                    PrSlimSlider(clip.cropRight.toFloat(), 0f..49f) { v ->
+                        val c = TimelineEngine.clampCrop(clip.cropLeft, clip.cropTop, v.toDouble(), clip.cropBottom)
+                        vm.updateSelected { it.copy(cropLeft = c[0], cropRight = c[2]) }
+                    }
+                }
+                PrParamRow(
+                    label = "Bottom",
+                    hotText = {
+                        PrHotTextValue(
+                            value = clip.cropBottom.toFloat(),
+                            range = 0f..49f,
+                            defaultValue = 0f,
+                            formatValue = { "${it.roundToInt()}%" },
+                            onDragStart = { vm.snap() },
+                            onValueChange = { v ->
+                                val c = TimelineEngine.clampCrop(clip.cropLeft, clip.cropTop, clip.cropRight, v.toDouble())
+                                vm.updateSelected { it.copy(cropTop = c[1], cropBottom = c[3]) }
+                            },
+                            onTextFocusChanged = onTextFocusChanged
+                        )
+                    }
+                ) {
+                    PrSlimSlider(clip.cropBottom.toFloat(), 0f..49f) { v ->
+                        val c = TimelineEngine.clampCrop(clip.cropLeft, clip.cropTop, clip.cropRight, v.toDouble())
+                        vm.updateSelected { it.copy(cropTop = c[1], cropBottom = c[3]) }
+                    }
+                }
+                if (hasCrop) {
+                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth().padding(top = 2.dp)) {
+                        PrCompactButton("Reset Crop", onClick = { vm.resetClipCrop() })
+                    }
+                }
+            }
+        }
+
         // Keyframe Curve Editor (Easing presets + interactive Bezier handles + clipboard/batch)
         PrAccordionSection(title = "Keyframe Curve & Easing", defaultOpen = hasKf) {
             PrKeyframeCurveEditor(
@@ -1496,7 +1756,7 @@ fun PrEffectControlsPanel(
                 }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 2.dp)
+                    modifier = Modifier.fillMaxWidth().horizontalWheelScroll(rememberScrollState()).padding(vertical = 2.dp)
                 ) {
                     allFonts.forEach { font ->
                         val selected = activeFontId == font.id
@@ -1728,6 +1988,16 @@ fun PrEffectsPanel(
             }
 
             PrAccordionSection(title = "Local AI", defaultOpen = false) {
+                var ambigLocalImport by remember { mutableStateOf<Pair<android.net.Uri, String>?>(null) }
+                val localModelPicker = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    if (uri != null) {
+                        vm.importAiModelFromUri(uri, explicitTask = null) { fileName ->
+                            ambigLocalImport = uri to fileName
+                        }
+                    }
+                }
                 val aiDotColor = when (state.aiStatus.state) {
                     com.editpro.ai.AiRuntimeStatus.READY -> Color(0xFF22C55E)
                     com.editpro.ai.AiRuntimeStatus.LOADING -> Color(0xFFFACC15)
@@ -1760,6 +2030,10 @@ fun PrEffectsPanel(
                         )
                         if (state.aiStatus.hasAnyModel) {
                             PrCompactButton(
+                                label = "Import",
+                                onClick = { localModelPicker.launch(arrayOf("*/*")) }
+                            )
+                            PrCompactButton(
                                 label = "Browse",
                                 onClick = { vm.openAiModelBrowser() }
                             )
@@ -1770,16 +2044,54 @@ fun PrEffectsPanel(
                         )
                     }
                     if (!state.aiStatus.hasAnyModel) {
-                        PrCompactButton(
-                            label = "Browse Models",
-                            accent = true,
-                            onClick = { vm.openAiModelBrowser() }
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            PrCompactButton(
+                                label = "Browse Models",
+                                accent = true,
+                                onClick = { vm.openAiModelBrowser() }
+                            )
+                            PrCompactButton(
+                                label = "Import",
+                                onClick = { localModelPicker.launch(arrayOf("*/*")) }
+                            )
+                        }
                     } else {
                         PrCompactButton("Transcribe to captions", onClick = { vm.aiTranscribeSelected() })
                         PrCompactButton("Denoise audio", onClick = { vm.aiDenoiseSelected() })
                         PrCompactButton("Remove background", onClick = { vm.aiRemoveBackgroundSelected() })
                         PrCompactButton("Centre on face", onClick = { vm.aiCenterOnFace() })
+                    }
+                }
+                val ambig = ambigLocalImport
+                if (ambig != null) {
+                    val (ambigUri, ambigName) = ambig
+                    Dialog(onDismissRequest = { ambigLocalImport = null }) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(PrTheme.BgPanel)
+                                .border(PrTheme.Hairline, PrTheme.BorderStrong, RoundedCornerShape(8.dp))
+                                .padding(14.dp)
+                        ) {
+                            Text("What is this model for?", color = PrTheme.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(ambigName, color = PrTheme.TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                com.editpro.ai.AiTask.entries.forEach { task ->
+                                    PrCompactButton(task.label, onClick = {
+                                        ambigLocalImport = null
+                                        vm.importAiModelFromUri(ambigUri, explicitTask = task)
+                                    })
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                                PrCompactButton("Cancel", onClick = { ambigLocalImport = null })
+                            }
+                        }
                     }
                 }
             }
@@ -1823,14 +2135,53 @@ fun PrEffectsPanel(
             }
 
             PrAccordionSection(title = "Color Mattes & Layers", defaultOpen = false) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.horizontalScroll(rememberScrollState())
-                ) {
-                    PrCompactButton("+ Adj Layer", accent = true, onClick = { vm.addAdjustmentLayer() })
-                    PrCompactButton("Black", onClick = { onAddMatte("#09090B", "Black") })
-                    PrCompactButton("Slate", onClick = { onAddMatte("#1E293B", "Slate") })
-                    PrCompactButton("Blue", onClick = { onAddMatte("#0D47A1", "Blue") })
+                val solidColors = listOf(
+                    "#09090B" to "Black",
+                    "#FFFFFF" to "White",
+                    "#1E293B" to "Slate",
+                    "#6B7280" to "Gray",
+                    "#EF4444" to "Red",
+                    "#F97316" to "Orange",
+                    "#EAB308" to "Yellow",
+                    "#22C55E" to "Green",
+                    "#06B6D4" to "Cyan",
+                    "#2563EB" to "Blue",
+                    "#9333EA" to "Purple",
+                    "#EC4899" to "Pink"
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.horizontalWheelScroll(rememberScrollState())
+                    ) {
+                        PrCompactButton("+ Adj Layer", accent = true, onClick = { vm.addAdjustmentLayer() })
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.fillMaxWidth().horizontalWheelScroll(rememberScrollState())
+                    ) {
+                        solidColors.forEach { (hex, label) ->
+                            val swatchColor = runCatching { Color(android.graphics.Color.parseColor(hex)) }
+                                .getOrDefault(PrTheme.Blue)
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .clickable { onAddMatte(hex, label) }
+                                    .padding(horizontal = 2.dp, vertical = 2.dp)
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(22.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(swatchColor)
+                                        .border(PrTheme.Hairline, PrTheme.BorderStrong, RoundedCornerShape(4.dp))
+                                )
+                                Text(label, color = PrTheme.TextMuted, fontSize = 7.5.sp, maxLines = 1)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -2280,7 +2631,7 @@ fun PrAudioPanel(
                 if (sortedVolPts.isNotEmpty()) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        modifier = Modifier.fillMaxWidth().horizontalWheelScroll(rememberScrollState())
                     ) {
                         sortedVolPts.forEachIndexed { idx, pt ->
                             val isSel = state.selectedKeyframeKind == "volume" && state.selectedVolumeKeyframeIndex == idx
@@ -2596,7 +2947,7 @@ fun PrKeyframesPanel(
             if (clip.volumeKeyframes.isNotEmpty()) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    modifier = Modifier.fillMaxWidth().horizontalWheelScroll(rememberScrollState())
                 ) {
                     clip.volumeKeyframes.sortedBy { it.time }.forEachIndexed { idx, pt ->
                         val isSel = state.selectedKeyframeKind == "volume" && state.selectedVolumeKeyframeIndex == idx

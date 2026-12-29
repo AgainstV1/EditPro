@@ -67,6 +67,7 @@ fun AiModelBrowserDialog(
     onSelectInstalled: (AiTask, String) -> Unit,
     onDeleteInstalled: (AiTask, String) -> Unit,
     onModelDownloaded: (AiTask, String) -> Unit,
+    onImportModel: ((AiTask) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current.applicationContext
@@ -131,13 +132,16 @@ fun AiModelBrowserDialog(
                     fontSize = 9.5.sp,
                     fontFamily = FontFamily.Monospace
                 )
+                if (onImportModel != null) {
+                    PrCompactButton("Import", onClick = { onImportModel(selectedTask) })
+                }
                 PrCompactButton("Close", onClick = onDismiss)
             }
 
             // Task filter chips
             Row(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                modifier = Modifier.fillMaxWidth().horizontalWheelScroll(rememberScrollState())
             ) {
                 AiTask.entries.forEach { task ->
                     val active = task == selectedTask

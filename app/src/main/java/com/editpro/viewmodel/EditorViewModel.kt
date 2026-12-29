@@ -929,6 +929,63 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         toast("Added $name")
     }
 
+    /** Removes an imported or matte asset from the Project Bin and cleans up any clips using it. */
+    fun deleteAsset(assetId: String) {
+        val s = _ui.value
+        val asset = s.assets.find { it.id == assetId } ?: return
+        snap("Delete ${asset.name}")
+        val removedClipIds = s.clips.filter { it.assetId == assetId }.map { it.id }.toSet()
+        val remainingClips = s.clips.filterNot { it.assetId == assetId }
+        val nextSelected = s.selectedClipId?.takeUnless { it in removedClipIds }
+        val nextMulti = s.selectedClipIds - removedClipIds
+        _ui.value = s.copy(
+            assets = s.assets.filterNot { it.id == assetId },
+            clips = remainingClips,
+            selectedClipId = nextSelected,
+            selectedClipIds = nextMulti
+        )
+        recalc()
+        // Only remove local copies that live inside EditPro's own filesDir; never touch user originals.
+        val localPath = asset.localPath
+        if (!localPath.isNullOrBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    val filesRoot = getApplication<Application>().filesDir.canonicalPath
+                    val f = File(localPath)
+                    if (f.canonicalPath.startsWith(filesRoot)) f.delete()
+                }
+            }
+        }
+        toast(
+            if (removedClipIds.isEmpty()) "Deleted ${asset.name}"
+            else "Deleted ${asset.name} (${removedClipIds.size} clip${if (removedClipIds.size == 1) "" else "s"} removed)"
+        )
+    }
+
+    /** Renames an asset in the Project Bin (undoable). */
+    fun renameAsset(assetId: String, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        val s = _ui.value
+        val target = s.assets.find { it.id == assetId } ?: return
+        if (target.name == clean) return
+        snap("Rename ${target.name}")
+        _ui.value = s.copy(
+            assets = s.assets.map { if (it.id == assetId) it.copy(name = clean) else it }
+        )
+        toast("Renamed to $clean")
+    }
+
+    /** Duplicates an asset entry in the Project Bin (useful for mattes or alternate trims). */
+    fun duplicateAsset(assetId: String) {
+        val s = _ui.value
+        val target = s.assets.find { it.id == assetId } ?: return
+        val copy = target.copy(id = generateUid(), name = "${target.name} Copy")
+        snap("Duplicate ${target.name}")
+        _ui.value = s.copy(assets = s.assets + copy)
+        toast("Duplicated ${target.name}")
+    }
+
     fun stepFrames(frames: Int) {
         val fps = _ui.value.exportSettings.fps.coerceIn(24, 60)
         seek(_playhead.value + frames.toDouble() / fps)
@@ -1232,6 +1289,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 opacity = src.opacity,
                 flipH = src.flipH,
                 flipV = src.flipV,
+                cropLeft = src.cropLeft,
+                cropTop = src.cropTop,
+                cropRight = src.cropRight,
+                cropBottom = src.cropBottom,
                 filters = src.filters,
                 speed = src.speed
             )
@@ -1278,8 +1339,23 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val clip = s.selectedClip ?: return
         if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
         snap()
-        updateSelected { it.copy(scale = 100.0, x = 0.0, y = 0.0, rotation = 0.0, opacity = 100.0, flipH = false, flipV = false) }
+        updateSelected {
+            it.copy(
+                scale = 100.0, x = 0.0, y = 0.0, rotation = 0.0, opacity = 100.0,
+                flipH = false, flipV = false,
+                cropLeft = 0.0, cropTop = 0.0, cropRight = 0.0, cropBottom = 0.0
+            )
+        }
         toast("Reset Motion: ${clip.label}")
+    }
+
+    fun resetClipCrop() {
+        val s = _ui.value
+        val clip = s.selectedClip ?: return
+        if (s.trackStates[clip.track]?.locked == true) { toast("Track is locked"); return }
+        snap()
+        updateSelected { it.copy(cropLeft = 0.0, cropTop = 0.0, cropRight = 0.0, cropBottom = 0.0) }
+        toast("Reset Crop")
     }
 
     fun resetClipColor() {
@@ -2510,6 +2586,36 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onAiModelDownloaded(task: com.editpro.ai.AiTask, fileName: String) {
         toast("${task.label} ready ($fileName)")
+    }
+
+    /**
+     * Imports a user-chosen model file into app-private storage, auto-detects its task, marks it
+     * active, and immediately loads it. Invokes [onNeedsTaskChoice] when the file name is ambiguous.
+     */
+    fun importAiModelFromUri(
+        uri: Uri,
+        explicitTask: com.editpro.ai.AiTask? = null,
+        onNeedsTaskChoice: (String) -> Unit = {}
+    ) {
+        val app = getApplication<Application>()
+        toast("Importing AI model…")
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                com.editpro.ai.AiModelStore.importModelFromUri(app, uri, explicitTask)
+            }
+            res.onSuccess { installed ->
+                withContext(Dispatchers.IO) {
+                    com.editpro.ai.LocalAi.reloadTask(app, installed.task)
+                }
+                toast("${installed.task.label} ready (${installed.fileName})")
+            }.onFailure { err ->
+                if (err is com.editpro.ai.AiModelStore.AmbiguousModelTaskException) {
+                    onNeedsTaskChoice(err.displayName)
+                } else {
+                    toast(err.message ?: "Model import failed")
+                }
+            }
+        }
     }
 
     private fun requireAiModelOrBrowse(task: com.editpro.ai.AiTask): Boolean {

@@ -436,7 +436,11 @@ object GpuVideoExporter {
                         rotZDeg = anim.rotation.toFloat(),
                         scaleX = sc * (if (rc.clip.flipH) -1f else 1f),
                         scaleY = sc * (if (rc.clip.flipV) -1f else 1f),
-                        grade = overlayGrade
+                        grade = overlayGrade,
+                        cropLeft = (rc.clip.cropLeft / 100.0).toFloat(),
+                        cropTop = (rc.clip.cropTop / 100.0).toFloat(),
+                        cropRight = (rc.clip.cropRight / 100.0).toFloat(),
+                        cropBottom = (rc.clip.cropBottom / 100.0).toFloat()
                     )
                     if (bmp != null || flatRgba != null) renderedVisualDraws++
                 }
@@ -559,7 +563,11 @@ object GpuVideoExporter {
                             rotZDeg = anim.rotation.toFloat(),
                             scaleX = sc * (if (rc.clip.flipH) -1f else 1f),
                             scaleY = sc * (if (rc.clip.flipV) -1f else 1f),
-                            grade = grade
+                            grade = grade,
+                            cropLeft = (rc.clip.cropLeft / 100.0).toFloat(),
+                            cropTop = (rc.clip.cropTop / 100.0).toFloat(),
+                            cropRight = (rc.clip.cropRight / 100.0).toFloat(),
+                            cropBottom = (rc.clip.cropBottom / 100.0).toFloat()
                         )
                         if (bmp != null || flatRgba != null) renderedVisualDraws++
                     }

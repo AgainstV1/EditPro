@@ -595,7 +595,7 @@ fun PrTimelinePanel(
                             .fillMaxWidth()
                             .height(24.dp)
                             .background(PrTheme.BgPanelHeader)
-                            .horizontalScroll(rememberScrollState())
+                            .horizontalWheelScroll(rememberScrollState())
                             .padding(horizontal = 4.dp)
                     ) {
                         PrIconTap(PrIcon.SNAP, tint = if (state.snapEnabled) PrTheme.BlueTimecode else PrTheme.TextMuted, size = 11.dp, activeBg = state.snapEnabled) {

@@ -107,7 +107,11 @@ class EditProGlRenderer {
         grade: GpuMath.GradeUniforms = GpuMath.GradeUniforms(),
         animation: EffectDefinition? = null,
         animProgress: Float = 0f,
-        useSecondaryTexture: Boolean = false
+        useSecondaryTexture: Boolean = false,
+        cropLeft: Float = 0f,
+        cropTop: Float = 0f,
+        cropRight: Float = 0f,
+        cropBottom: Float = 0f
     ) {
         // Never draw an uninitialized black texture when frame decode returned null.
         if (flatColorRgba == null && externalTextureId == 0 && (bitmap == null || bitmap.isRecycled)) {
@@ -167,6 +171,7 @@ class EditProGlRenderer {
         val safeSx = max(0.05f, kotlin.math.abs(scaleX * fitSx))
         val safeSy = max(0.05f, kotlin.math.abs(scaleY * fitSy))
         program.setTexelSize(1f / (max(1, viewportW) * safeSx), 1f / (max(1, viewportH) * safeSy))
+        program.setCrop(cropLeft, cropTop, cropRight, cropBottom)
         GLES20.glUniform1f(program.uUseLighting, if (is3d) 1f else 0f)
 
         if (flatColorRgba != null) {
@@ -453,6 +458,7 @@ class EditProGlRenderer {
         val safeSx = max(0.05f, kotlin.math.abs(scaleX))
         val safeSy = max(0.05f, kotlin.math.abs(scaleY))
         program.setTexelSize(1f / (max(1, viewportW) * safeSx), 1f / (max(1, viewportH) * safeSy))
+        program.setCrop(0f, 0f, 0f, 0f)
         GLES20.glUniform1f(program.uUseLighting, 1f)
         GLES20.glUniform1f(program.uUseFlatColor, 0f)
 

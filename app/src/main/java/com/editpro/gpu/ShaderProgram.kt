@@ -38,6 +38,7 @@ class ShaderProgram(private val externalOes: Boolean = false) {
     val uUseLighting: Int
     val uFlatColor: Int
     val uUseFlatColor: Int
+    val uCrop: Int
 
     init {
         val fragSrc = if (externalOes) {
@@ -90,6 +91,7 @@ class ShaderProgram(private val externalOes: Boolean = false) {
         uUseLighting = GLES20.glGetUniformLocation(prog, "uUseLighting")
         uFlatColor = GLES20.glGetUniformLocation(prog, "uFlatColor")
         uUseFlatColor = GLES20.glGetUniformLocation(prog, "uUseFlatColor")
+        uCrop = GLES20.glGetUniformLocation(prog, "uCrop")
     }
 
     fun use() {
@@ -117,6 +119,16 @@ class ShaderProgram(private val externalOes: Boolean = false) {
 
     fun setTexelSize(dx: Float, dy: Float) {
         GLES20.glUniform2f(uTexelSize, dx, dy)
+    }
+
+    fun setCrop(left: Float, top: Float, right: Float, bottom: Float) {
+        GLES20.glUniform4f(
+            uCrop,
+            left.coerceIn(0f, 0.49f),
+            top.coerceIn(0f, 0.49f),
+            right.coerceIn(0f, 0.49f),
+            bottom.coerceIn(0f, 0.49f)
+        )
     }
 
     fun release() {
@@ -163,7 +175,12 @@ class ShaderProgram(private val externalOes: Boolean = false) {
             uniform float uUseLighting;
             uniform vec4 uFlatColor;
             uniform float uUseFlatColor;
+            uniform vec4 uCrop;
             void main() {
+                if (vTexCoord.x < uCrop.x || vTexCoord.x > (1.0 - uCrop.z) ||
+                    vTexCoord.y < uCrop.y || vTexCoord.y > (1.0 - uCrop.w)) {
+                    discard;
+                }
                 vec4 base = (uUseFlatColor > 0.5)
                     ? uFlatColor
                     : texture2D(uTexture, vTexCoord);

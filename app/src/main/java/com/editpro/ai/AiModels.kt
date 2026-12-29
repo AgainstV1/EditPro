@@ -144,6 +144,31 @@ object AiModels {
         }
     }
 
+    /**
+     * Auto-detects the most likely [AiTask] for a user-imported model file from its extension and name.
+     * Returns `null` when ambiguous (e.g. generic `model.onnx`) so the UI can ask the user once.
+     */
+    fun inferTaskFromFileName(fileName: String): AiTask? {
+        val clean = fileName.substringAfterLast('/').substringBefore('?').lowercase(Locale.US)
+        val ext = clean.substringAfterLast('.', "")
+        return when (ext) {
+            "tflite", "task" -> AiTask.FACE
+            "bin" -> when {
+                isCompatibleModelFile(clean, AiTask.TRANSCRIBE) -> AiTask.TRANSCRIBE
+                clean.contains("rnnoise") || clean.contains("denoise") || clean.contains("weights") -> AiTask.DENOISE
+                else -> null
+            }
+            "onnx" -> when {
+                listOf("u2net", "silueta", "rmbg", "isnet", "modnet", "rembg", "matting", "cutout", "bg", "seg")
+                    .any { clean.contains(it) } -> AiTask.BACKGROUND
+                listOf("nsnet", "dtln", "denoise", "rnnoise", "noise", "deepfilter", "gtcrn", "enhance", "speech")
+                    .any { clean.contains(it) } -> AiTask.DENOISE
+                else -> null
+            }
+            else -> null
+        }
+    }
+
     fun defaultSearchQuery(task: AiTask): String = when (task) {
         AiTask.FACE -> "blazeface tflite"
         AiTask.BACKGROUND -> "u2netp onnx"
