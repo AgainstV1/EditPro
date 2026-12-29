@@ -282,7 +282,8 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
             val ty: Float = 0f,
             val rotZDeg: Float = 0f,
             val scaleX: Float = 1f,
-            val scaleY: Float = 1f
+            val scaleY: Float = 1f,
+            val underLayers: List<LayerDraw> = emptyList()
         ) : PreparedFrame
         data class SimpleTransitionFrame(
             val transition: SimpleTransition,
@@ -300,7 +301,8 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
             val inTy: Float = ty,
             val inRotZDeg: Float = rotZDeg,
             val inScaleX: Float = scaleX,
-            val inScaleY: Float = scaleY
+            val inScaleY: Float = scaleY,
+            val underLayers: List<LayerDraw> = emptyList()
         ) : PreparedFrame
     }
 
@@ -511,6 +513,11 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                     .mapNotNull {
                         buildLayerDraw(it, tSec, assetsById, activeLook, maxW, exact, allActive, adjIds)
                     }
+                val underlays = drawable
+                    .filter { it.clip.id != outRc?.clip?.id && it.clip.id != inRc?.clip?.id && it.clip.track.ordinal < activePerClip.track.ordinal }
+                    .mapNotNull {
+                        buildLayerDraw(it, tSec, assetsById, activeLook, maxW, exact, allActive, adjIds)
+                    }
                 return if (perClip3d != null) {
                     PreparedFrame.Transition(
                         perClip3d, activePerClip.progress, outBmp, inBmp, g, overlays,
@@ -518,7 +525,8 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                         ty = (refAnim.y / 100.0).toFloat(),
                         rotZDeg = refAnim.rotation.toFloat(),
                         scaleX = refSc * (if (refRc.clip.flipH) -1f else 1f),
-                        scaleY = refSc * (if (refRc.clip.flipV) -1f else 1f)
+                        scaleY = refSc * (if (refRc.clip.flipV) -1f else 1f),
+                        underLayers = underlays
                     )
                 } else {
                     PreparedFrame.SimpleTransitionFrame(
@@ -532,7 +540,8 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                         inTy = (inAnim.y / 100.0).toFloat(),
                         inRotZDeg = inAnim.rotation.toFloat(),
                         inScaleX = inSc * (if ((inRc ?: refRc).clip.flipH) -1f else 1f),
-                        inScaleY = inSc * (if ((inRc ?: refRc).clip.flipV) -1f else 1f)
+                        inScaleY = inSc * (if ((inRc ?: refRc).clip.flipV) -1f else 1f),
+                        underLayers = underlays
                     )
                 }
             }
@@ -787,6 +796,29 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
             val doCompare = compareEnabledFlag && surfaceW > 4
             val splitPx = (surfaceW * compareSplitXFlag.coerceIn(0.05f, 0.95f)).roundToInt()
 
+            fun drawUnder(layers: List<LayerDraw>, ungraded: Boolean) {
+                for (layer in layers) {
+                    r.drawClip(
+                        viewportW = surfaceW,
+                        viewportH = surfaceH,
+                        bitmap = layer.bitmap?.takeUnless { it.isRecycled },
+                        flatColorRgba = layer.flatRgba,
+                        tx = layer.tx,
+                        ty = layer.ty,
+                        rotZDeg = layer.rotZDeg,
+                        scaleX = layer.scaleX,
+                        scaleY = layer.scaleY,
+                        grade = if (ungraded) GpuMath.GradeUniforms(opacity = layer.grade.opacity) else layer.grade,
+                        animation = layer.animation,
+                        animProgress = layer.animProgress,
+                        cropLeft = layer.cropLeft,
+                        cropTop = layer.cropTop,
+                        cropRight = layer.cropRight,
+                        cropBottom = layer.cropBottom
+                    )
+                }
+            }
+
             fun drawScene(ungraded: Boolean) {
                 when (frame) {
                     is PreparedFrame.Empty -> Unit
@@ -815,6 +847,7 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                     }
                     is PreparedFrame.Transition -> {
                         val g = if (ungraded) GpuMath.GradeUniforms(opacity = frame.grade.opacity) else frame.grade
+                        drawUnder(frame.underLayers, ungraded)
                         r.drawTransition(
                             viewportW = surfaceW,
                             viewportH = surfaceH,
@@ -851,6 +884,7 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                     }
                     is PreparedFrame.SimpleTransitionFrame -> {
                         val g = if (ungraded) GpuMath.GradeUniforms(opacity = frame.grade.opacity) else frame.grade
+                        drawUnder(frame.underLayers, ungraded)
                         r.drawSimpleTransition(
                             viewportW = surfaceW,
                             viewportH = surfaceH,

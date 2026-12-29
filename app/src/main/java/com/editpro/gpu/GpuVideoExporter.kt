@@ -402,9 +402,14 @@ object GpuVideoExporter {
             val trEffectMap = effects.filter { it.kind == com.editpro.effects.EffectKind.TRANSITION }.associateBy { it.id }
             val simpleTrMap = simpleTransitions.associateBy { it.id }
 
-            fun drawOverlaysAt(tSec: Double, allActive: List<ResolvedClip>, excludeIds: Set<String> = emptySet()) {
+            fun drawOverlaysAt(
+                tSec: Double,
+                allActive: List<ResolvedClip>,
+                excludeIds: Set<String> = emptySet(),
+                onTrack: (TimelineTrack) -> Boolean = { it != TimelineTrack.VIDEO }
+            ) {
                 val overlayLayers = allActive
-                    .filter { it.clip.track != TimelineTrack.VIDEO && it.clip.id !in adjustmentClipIds && it.clip.id !in excludeIds }
+                    .filter { onTrack(it.clip.track) && it.clip.id !in adjustmentClipIds && it.clip.id !in excludeIds }
                 for (rc in overlayLayers) {
                     val asset = rc.clip.assetId?.let { assetsById[it] } ?: continue
                     val localT = tSec - rc.start
@@ -491,6 +496,9 @@ object GpuVideoExporter {
                         GpuMath.resolveGrade(refAnim.filters, activeLook, refAnim.opacity, timeSec = tSec),
                         primaryAdj
                     )
+                    val exIds = listOfNotNull(outRc?.clip?.id, inRc?.clip?.id).toSet()
+                    // Tracks below the transition go down first, or they show as black.
+                    drawOverlaysAt(tSec, allActive, exIds) { it.ordinal < activePerClip.track.ordinal }
                     if (perClip3d != null) {
                         renderer.drawTransition(
                             viewportW = width,
@@ -528,8 +536,7 @@ object GpuVideoExporter {
                         )
                     }
                     if (outBmp != null || inBmp != null) renderedVisualDraws++
-                    val exIds = listOfNotNull(outRc?.clip?.id, inRc?.clip?.id).toSet()
-                    drawOverlaysAt(tSec, allActive, exIds)
+                    drawOverlaysAt(tSec, allActive, exIds) { it.ordinal >= activePerClip.track.ordinal }
                 } else {
                     val layers = allActive.filter { it.clip.id !in adjustmentClipIds }
                     for (rc in layers) {
