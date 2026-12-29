@@ -386,6 +386,18 @@ object NativeVideoExporter {
                 sc * (if (c.flipH) -1f else 1f),
                 sc * squeezeY * (if (c.flipV) -1f else 1f)
             )
+            if (c.cropLeft > 0.0 || c.cropTop > 0.0 || c.cropRight > 0.0 || c.cropBottom > 0.0) {
+                val cl = (c.cropLeft / 100.0).toFloat().coerceIn(0f, 0.49f)
+                val ct = (c.cropTop / 100.0).toFloat().coerceIn(0f, 0.49f)
+                val cr = (c.cropRight / 100.0).toFloat().coerceIn(0f, 0.49f)
+                val cb = (c.cropBottom / 100.0).toFloat().coerceIn(0f, 0.49f)
+                canvas.clipRect(
+                    -width / 2f + width * cl,
+                    -height / 2f + height * ct,
+                    width / 2f - width * cr,
+                    height / 2f - height * cb
+                )
+            }
             if (c.cornerRadius > 0) {
                 val radiusPx = c.cornerRadius * min(width / 1280f, height / 720f)
                 val clipPath = Path().apply {

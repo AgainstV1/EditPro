@@ -3,6 +3,7 @@ name: Build
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
@@ -43,7 +44,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew --no-daemon -PversionCode=${{ github.run_number }} assembleDebug
+        run: ./gradlew --no-daemon -PversionCode=${{ github.run_number }} -PreleaseTag=${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }} assembleDebug
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -65,7 +66,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew --no-daemon -PversionCode=${{ github.run_number }} assembleFast
+        run: ./gradlew --no-daemon -PversionCode=${{ github.run_number }} -PreleaseTag=${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }} assembleFast
 
       - uses: actions/upload-artifact@v4
         with:

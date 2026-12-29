@@ -155,6 +155,10 @@ object ProjectSerializer {
         put("y", c.y)
         put("flipH", c.flipH)
         put("flipV", c.flipV)
+        put("cropLeft", c.cropLeft)
+        put("cropTop", c.cropTop)
+        put("cropRight", c.cropRight)
+        put("cropBottom", c.cropBottom)
         put("fadeOut", c.fadeOut)
         put("fadeInAudio", c.fadeInAudio)
         put("fadeOutAudio", c.fadeOutAudio)
@@ -266,6 +270,10 @@ object ProjectSerializer {
             y = o.finiteDouble("y", 0.0),
             flipH = o.optBoolean("flipH", false),
             flipV = o.optBoolean("flipV", false),
+            cropLeft = o.finiteDouble("cropLeft", 0.0).coerceIn(0.0, 49.0),
+            cropTop = o.finiteDouble("cropTop", 0.0).coerceIn(0.0, 49.0),
+            cropRight = o.finiteDouble("cropRight", 0.0).coerceIn(0.0, 49.0),
+            cropBottom = o.finiteDouble("cropBottom", 0.0).coerceIn(0.0, 49.0),
             fadeOut = o.finiteDouble("fadeOut", 0.0).coerceAtLeast(0.0),
             fadeInAudio = o.finiteDouble("fadeInAudio", 0.0).coerceAtLeast(0.0),
             fadeOutAudio = o.finiteDouble("fadeOutAudio", 0.0).coerceAtLeast(0.0),

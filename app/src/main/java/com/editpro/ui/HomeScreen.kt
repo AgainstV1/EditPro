@@ -58,6 +58,7 @@ fun HomeScreen(
     projects: List<String>,
     toast: String? = null,
     thumbnails: Map<String, Pair<String, Long>> = emptyMap(),
+    versionLabel: String = com.editpro.BuildConfig.VERSION_DISPLAY,
     onOpen: (String) -> Unit,
     onNew: (String) -> Unit,
     onDelete: (String) -> Unit,
@@ -123,32 +124,22 @@ fun HomeScreen(
                     Spacer(Modifier.weight(1f))
 
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(PrTheme.RadiusControl))
                             .background(PrTheme.BgPanelDeep)
                             .border(PrTheme.Hairline, PrTheme.BorderHairline, RoundedCornerShape(PrTheme.RadiusControl))
-                            .padding(8.dp)
+                            .padding(horizontal = 9.dp, vertical = 7.dp)
                     ) {
-                        Text("SHORTCUTS", color = PrTheme.TextDim, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
+                        Text("VERSION", color = PrTheme.TextDim, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
                         Text(
-                            formatShortcutHint("Space · J/K/L · C · V"),
-                            color = PrTheme.TextMuted,
-                            fontSize = 9.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        Text(
-                            formatShortcutHint("Ctrl+K · Q/W · Alt+1..4"),
-                            color = PrTheme.TextMuted,
-                            fontSize = 9.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        Text(
-                            formatShortcutHint("= / - / Shift+Z"),
-                            color = PrTheme.TextMuted,
-                            fontSize = 9.sp,
-                            fontFamily = FontFamily.Monospace
+                            versionLabel,
+                            color = PrTheme.TextSecondary,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -167,13 +158,28 @@ fun HomeScreen(
                         EdLogoBadge(size = 28.dp)
                         Spacer(Modifier.width(10.dp))
                     }
-                    Text(
-                        "EditPro",
-                        color = PrTheme.TextPrimary,
-                        fontSize = if (showSideRail) 20.sp else 17.sp,
-                        fontWeight = FontWeight.SemiBold,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f)
-                    )
+                    ) {
+                        Text(
+                            "EditPro",
+                            color = PrTheme.TextPrimary,
+                            fontSize = if (showSideRail) 20.sp else 17.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (!showSideRail) {
+                            Text(
+                                versionLabel,
+                                color = PrTheme.TextDim,
+                                fontSize = 9.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                     if (!showSideRail) {
                         PrCompactButton("New Project", accent = true, onClick = { newProjectDialog = true })
                     }

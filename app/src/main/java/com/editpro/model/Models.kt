@@ -175,6 +175,10 @@ data class TimelineClip(
     val y: Double = 0.0,
     val flipH: Boolean = false,
     val flipV: Boolean = false,
+    val cropLeft: Double = 0.0,
+    val cropTop: Double = 0.0,
+    val cropRight: Double = 0.0,
+    val cropBottom: Double = 0.0,
     val fadeOut: Double = 0.0,
     val fadeInAudio: Double = 0.0,
     val fadeOutAudio: Double = 0.0,
@@ -299,6 +303,18 @@ fun formatFileSize(bytes: Long): String {
 }
 
 object TimelineEngine {
+
+    /**
+     * Clamps edge crop percentages so each side stays in `0..49%` and opposite pairs never exceed
+     * `95%` (preventing a clip from collapsing to zero width/height).
+     */
+    fun clampCrop(left: Double, top: Double, right: Double, bottom: Double): DoubleArray {
+        val l = left.takeIf { it.isFinite() }?.coerceIn(0.0, 49.0) ?: 0.0
+        val r = right.takeIf { it.isFinite() }?.coerceIn(0.0, minOf(49.0, 95.0 - l)) ?: 0.0
+        val t = top.takeIf { it.isFinite() }?.coerceIn(0.0, 49.0) ?: 0.0
+        val b = bottom.takeIf { it.isFinite() }?.coerceIn(0.0, minOf(49.0, 95.0 - t)) ?: 0.0
+        return doubleArrayOf(l, t, r, b)
+    }
 
     fun clipDuration(clip: TimelineClip, assetsById: Map<String, MediaAsset>): Double {
         val rawAssetDur = clip.assetId?.let { assetsById[it]?.durationSec } ?: 5.0

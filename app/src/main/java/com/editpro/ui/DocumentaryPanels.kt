@@ -95,7 +95,7 @@ fun PrWorkspacePresetStrip(
 ) {
     Row(
         modifier = modifier
-            .horizontalScroll(rememberScrollState())
+            .horizontalWheelScroll(rememberScrollState())
             .padding(horizontal = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -125,7 +125,7 @@ fun PrTitleTemplateStrip(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
+            .horizontalWheelScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -268,7 +268,7 @@ fun PrTextStyleControls(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
+                .horizontalWheelScroll(rememberScrollState())
         ) {
             Text("Anim In", style = PrTheme.ControlLabel, modifier = Modifier.width(44.dp))
             ANIM_OPTIONS.forEach { (id, lbl) ->

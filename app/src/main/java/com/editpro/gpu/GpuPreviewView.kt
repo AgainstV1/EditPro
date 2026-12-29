@@ -261,7 +261,11 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
         val scaleY: Float,
         val grade: GpuMath.GradeUniforms,
         val animation: EffectDefinition? = null,
-        val animProgress: Float = 0f
+        val animProgress: Float = 0f,
+        val cropLeft: Float = 0f,
+        val cropTop: Float = 0f,
+        val cropRight: Float = 0f,
+        val cropBottom: Float = 0f
     )
 
     sealed interface PreparedFrame {
@@ -447,7 +451,11 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                 GpuMath.resolveActiveAdjustment(
                     adjustmentLayers, adjustmentIds, tSec, visual.clip.track.ordinal
                 )
-            )
+            ),
+            cropLeft = (visual.clip.cropLeft / 100.0).toFloat(),
+            cropTop = (visual.clip.cropTop / 100.0).toFloat(),
+            cropRight = (visual.clip.cropRight / 100.0).toFloat(),
+            cropBottom = (visual.clip.cropBottom / 100.0).toFloat()
         )
     }
 
@@ -797,7 +805,11 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                                 scaleY = layer.scaleY,
                                 grade = g,
                                 animation = layer.animation,
-                                animProgress = layer.animProgress
+                                animProgress = layer.animProgress,
+                                cropLeft = layer.cropLeft,
+                                cropTop = layer.cropTop,
+                                cropRight = layer.cropRight,
+                                cropBottom = layer.cropBottom
                             )
                         }
                     }
@@ -829,7 +841,11 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                                 rotZDeg = layer.rotZDeg,
                                 scaleX = layer.scaleX,
                                 scaleY = layer.scaleY,
-                                grade = og
+                                grade = og,
+                                cropLeft = layer.cropLeft,
+                                cropTop = layer.cropTop,
+                                cropRight = layer.cropRight,
+                                cropBottom = layer.cropBottom
                             )
                         }
                     }
@@ -866,7 +882,11 @@ private class GpuPreviewController : TextureView.SurfaceTextureListener {
                                 rotZDeg = layer.rotZDeg,
                                 scaleX = layer.scaleX,
                                 scaleY = layer.scaleY,
-                                grade = og
+                                grade = og,
+                                cropLeft = layer.cropLeft,
+                                cropTop = layer.cropTop,
+                                cropRight = layer.cropRight,
+                                cropBottom = layer.cropBottom
                             )
                         }
                     }

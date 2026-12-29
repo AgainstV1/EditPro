@@ -1,6 +1,8 @@
 package com.editpro.ui
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -206,3 +208,36 @@ fun formatRulerTick(seconds: Double, fps: Int = 30): String {
     val ff = floor((abs(t - floor(t))) * fps.coerceIn(1, 120)).toInt()
     return if (ff == 0) "%02d:%02d:00".format(m, s) else "%02d:%02d:%02d".format(m, s, ff)
 }
+
+/**
+ * Lets vertical desktop mouse-wheel scrolling drive a horizontal [androidx.compose.foundation.ScrollState].
+ * Runs on [androidx.compose.ui.input.pointer.PointerEventPass.Initial] so scrolling works even when
+ * hovering directly over clickable pill/tab buttons.
+ */
+fun androidx.compose.ui.Modifier.mouseWheelHorizontalScroll(
+    scrollState: androidx.compose.foundation.ScrollState,
+    stepPx: Float = 52f
+): androidx.compose.ui.Modifier = this.pointerInput(scrollState) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+            if (event.type == androidx.compose.ui.input.pointer.PointerEventType.Scroll) {
+                val delta = event.changes.firstOrNull()?.scrollDelta ?: continue
+                val dominant = if (abs(delta.x) > abs(delta.y)) delta.x else delta.y
+                if (dominant != 0f) {
+                    val consumed = scrollState.dispatchRawDelta(dominant * stepPx)
+                    if (consumed != 0f) {
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Convenience wrapper combining [mouseWheelHorizontalScroll] with Compose `horizontalScroll`. */
+fun androidx.compose.ui.Modifier.horizontalWheelScroll(
+    scrollState: androidx.compose.foundation.ScrollState
+): androidx.compose.ui.Modifier =
+    this.mouseWheelHorizontalScroll(scrollState)
+        .horizontalScroll(scrollState)

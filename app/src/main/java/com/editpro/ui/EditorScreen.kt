@@ -136,6 +136,23 @@ fun EditorScreen(
     val srtExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/x-subrip")
     ) { uri -> if (uri != null) vm.exportSrtToUri(uri) }
+    var pendingAiImportHintTask by remember { mutableStateOf<com.editpro.ai.AiTask?>(null) }
+    var pendingAmbiguousAiImport by remember { mutableStateOf<Pair<android.net.Uri, String>?>(null) }
+    val aiModelPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val hint = pendingAiImportHintTask
+        pendingAiImportHintTask = null
+        if (uri != null) {
+            vm.importAiModelFromUri(uri, explicitTask = null) { fileName ->
+                if (hint != null) {
+                    vm.importAiModelFromUri(uri, explicitTask = hint)
+                } else {
+                    pendingAmbiguousAiImport = uri to fileName
+                }
+            }
+        }
+    }
 
     // Dock tab states
     var leftTopTab by remember { mutableIntStateOf(0) } // 0=Effect Controls, 1=Effects, 2=Markers, 3=History, 4=Project
@@ -838,6 +855,49 @@ fun EditorScreen(
         if (showShortcuts) {
             PrSearchableShortcutsDialog(onDismiss = { showShortcuts = false })
         }
+        if (state.showAiModelBrowser) {
+            AiModelBrowserDialog(
+                initialTask = state.aiBrowserTask,
+                aiStatus = state.aiStatus,
+                onSelectInstalled = { task, name -> vm.selectInstalledAiModel(task, name) },
+                onDeleteInstalled = { task, name -> vm.deleteInstalledAiModel(task, name) },
+                onModelDownloaded = { task, name -> vm.onAiModelDownloaded(task, name) },
+                onImportModel = { task ->
+                    pendingAiImportHintTask = task
+                    aiModelPicker.launch(arrayOf("*/*"))
+                },
+                onDismiss = { vm.closeAiModelBrowser() }
+            )
+        }
+        val ambigPair = pendingAmbiguousAiImport
+        if (ambigPair != null) {
+            val (ambigUri, ambigName) = ambigPair
+            androidx.compose.ui.window.Dialog(onDismissRequest = { pendingAmbiguousAiImport = null }) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(PrTheme.BgPanel)
+                        .border(PrTheme.Hairline, PrTheme.BorderStrong, RoundedCornerShape(8.dp))
+                        .padding(14.dp)
+                ) {
+                    Text("What is this model for?", color = PrTheme.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(ambigName, color = PrTheme.TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        com.editpro.ai.AiTask.entries.forEach { task ->
+                            PrCompactButton(task.label, accent = false, onClick = {
+                                pendingAmbiguousAiImport = null
+                                vm.importAiModelFromUri(ambigUri, explicitTask = task)
+                            })
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                        PrCompactButton("Cancel", onClick = { pendingAmbiguousAiImport = null })
+                    }
+                }
+            }
+        }
         if (state.showDocExportSheet) {
             val chapterResult = remember(state.markers, state.durationSec, state.markerMetaByTimeKey, state.onlyChapterMarkers) {
                 vm.buildChapterExport()
@@ -929,7 +989,7 @@ private fun PrHeaderBar(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState())
+                modifier = Modifier.weight(1f).horizontalWheelScroll(rememberScrollState())
             ) {
                 PremiereWorkspace.entries.forEach { ws ->
                     val active = ws == workspace

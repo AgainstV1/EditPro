@@ -18,11 +18,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.editpro.ai.AiBackendService
 import com.editpro.ai.AiPrefs
 import com.editpro.ai.LocalAi
 import com.editpro.viewmodel.EditorViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private var pendingBridgeUri by mutableStateOf<Uri?>(null)
@@ -171,10 +174,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Local AI runs with the app: the service watches the recents list, the backend wakes here. */
+    /** Local AI runs inside the app: auto-load downloaded models on launch and unload on task removal. */
     private fun startLocalAi() {
-        if (!AiPrefs.isEnabled(this)) return
+        if (!AiPrefs.isEnabled(this)) {
+            LocalAi.refreshInventory(this)
+            return
+        }
         runCatching { startService(Intent(this, AiBackendService::class.java)) }
-        Thread({ runCatching { LocalAi.wake() } }, "ai-wake").start()
+        LocalAi.refreshInventory(this)
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { LocalAi.start(applicationContext) }
+        }
     }
 }
